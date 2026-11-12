@@ -6,9 +6,6 @@
 # warm pod can be created before its task exists. Claims may add no env
 # (envVarsInjectionPolicy Disallowed): the task's inputs travel only over that call.
 #
-# Nothing claims from it yet: the dispatcher still creates Jobs from
-# dispatcher/kube.py::job_manifest(), which this mirrors, until it switches to claims.
-#
 # __AGENT_IMAGE__ / __AWS_REGION__ / __BEDROCK_DEFAULT_MODEL_ID__ /
 # __SANDBOXD_TOKEN_SHA256__ are substituted by deploy.sh.
 apiVersion: extensions.agents.x-k8s.io/v1beta1
@@ -44,8 +41,8 @@ spec:
           image: __AGENT_IMAGE__
           command: ["/usr/local/bin/sandboxd"]
           args:
-            # Only the digest is here, so code in the pod cannot learn the token; the
-            # dispatcher holds the token itself (Secret sandboxd-token, see deploy.sh).
+            # Only the digest is here, so the pod spec never carries the token; the
+            # dispatcher holds it (Secret sandboxd-token, see deploy.sh).
             - --auth-token-sha256=__SANDBOXD_TOKEN_SHA256__
             - --root-dir=/workspace
             # Ceilings sandboxd enforces whatever the caller asks for. The time limit

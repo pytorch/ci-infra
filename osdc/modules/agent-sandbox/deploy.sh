@@ -195,9 +195,10 @@ if ! kubectl get secret git-proxy-credentials -n "$NAMESPACE" >/dev/null 2>&1; t
 fi
 
 # --- The sandboxd token ---
-# Task pods run sandboxd, which accepts a call only with this bearer token. The pod gets
-# only its SHA-256 digest (substituted into sandbox-template.yaml), so code inside it
-# cannot learn the token; the dispatcher reads the token from the Secret. Minted here on
+# Task pods run sandboxd, which accepts a call only with this bearer token. The pod spec
+# gets only its SHA-256 digest (substituted into sandbox-template.yaml); the dispatcher
+# reads the token from the Secret and sends it on each call, so a claimed pod does see it:
+# task pods are kept apart by sandbox-task-ingress, not by the token alone. Minted here on
 # the first deploy — it is internal to this namespace, unlike the GitHub credential.
 # Rotate by deleting the Secret and redeploying (unclaimed warm pods keep the old digest
 # until they are replaced).
