@@ -23,6 +23,11 @@ spec:
   # Two, so a rolling update doesn't take the entry point away. MAX_CONCURRENT_TASKS is
   # per replica (2 x 6 = 12), which is what the namespace ResourceQuota is sized for.
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: sandbox-dispatcher
@@ -122,6 +127,10 @@ spec:
             runAsNonRoot: true
             runAsUser: 1000
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
           # Small: it waits on the API server, it does no work of its own. The
           # namespace ResourceQuota counts these, so they are sized to leave the task
           # slots intact.
