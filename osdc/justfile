@@ -2224,6 +2224,14 @@ build-agent-sandbox-ami cluster *args:
     echo "existing nodes keep their current AMI until they are recycled:"
     echo "    just recycle-nodes $CLUSTER"
 
+# Bake the Windows GPU AMI (nodepools-windows); set the printed ID as windows.ami_id
+bake-windows-ami cluster:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source "{{UPSTREAM}}/scripts/mise-activate.sh"
+    export CLUSTERS_YAML="{{CLUSTERS_YAML}}"
+    "{{UPSTREAM}}/modules/nodepools-windows/ami/bake.sh" "{{cluster}}"
+
 # Run full integration test against a cluster
 integration-test cluster *args:
     #!/usr/bin/env bash
