@@ -6,25 +6,27 @@ set -euo pipefail
 # Windows Defender, reboot, snapshot, and terminate.
 #
 # Usage:
-#   bake.sh <cluster-id> [--dry-run]
+#   bake.sh <region> [--dry-run]
 #
 # --dry-run only does the (read-only) lookups and prints what it would launch.
 #
-# Region, EKS version and root volume size come from clusters.yaml. The temp
-# instance runs in the account's default VPC with an SSM-only instance profile
-# (osdc-windows-ami-bake, created on first use). Prints the AMI ID last.
+# Bakes into the account of the current AWS credentials, so one AMI serves every
+# Windows cluster in that account and region. The EKS version is the default
+# from clusters.yaml. The temp instance runs in the account's default VPC with
+# an SSM-only instance profile (osdc-windows-ami-bake, created on first use).
+# Prints the AMI ID last.
 
-CLUSTER="${1:?usage: bake.sh <cluster-id> [--dry-run]}"
+REGION="${1:?usage: bake.sh <region> [--dry-run]}"
 DRY_RUN="${2:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CFG="$SCRIPT_DIR/../../../scripts/cluster-config.py"
+CLUSTERS_YAML="${CLUSTERS_YAML:-$SCRIPT_DIR/../../../clusters.yaml}"
 
-REGION=$(uv run "$CFG" "$CLUSTER" region)
-EKS_VERSION=$(uv run "$CFG" "$CLUSTER" eks_version)
+EKS_VERSION=$(uv run --no-project --with pyyaml python3 -c \
+  'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["defaults"]["eks_version"])' "$CLUSTERS_YAML")
 # The snapshot's filesystem is baked at this size, so the node's C: drive is
 # sized correctly on first boot (a 50GB default leaves ~10GB free and evicts pods).
-ROOT_VOLUME_GB=$(uv run "$CFG" "$CLUSTER" windows.volume_size 200)
+ROOT_VOLUME_GB=200
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 PROFILE=osdc-windows-ami-bake
 
@@ -162,7 +164,7 @@ echo "==> checking driver + Defender, resetting EC2Launch state"
 run_ps1 "$SCRIPT_DIR/scripts/finalize.ps1"
 
 echo "==> creating AMI"
-AMI_NAME="windows-gpu-59597-$(date +%Y%m%d%H%M%S)"
+AMI_NAME="osdc-windows-gpu-eks${EKS_VERSION}-$(date +%Y%m%d%H%M%S)"
 AMI_ID=$(aws ec2 create-image \
   --instance-id "$INSTANCE_ID" \
   --name "$AMI_NAME" \
