@@ -20,6 +20,12 @@ spec:
         kubernetes.io/os: windows
         kubernetes.io/arch: amd64
         node.kubernetes.io/windows-build: "10.0.20348"
+      # Windows nodes are tainted os=windows:NoSchedule; the plugin must run there.
+      tolerations:
+        - key: kubernetes.io/os
+          operator: Equal
+          value: windows
+          effect: NoSchedule
       securityContext:
         windowsOptions:
           hostProcess: true
@@ -29,8 +35,10 @@ spec:
         - name: device-plugin-wddm
           image: "index.docker.io/tensorworks/wddm-device-plugin:0.0.1"
           imagePullPolicy: Always
-          # Allow 4 containers to mount each display device simultaneously,
-          # so multiple CI runner pods can share one GPU.
+          # 1 = exclusive: advertise one directx device per physical GPU so each
+          # CI job gets the whole GPU. This matches the NodeOverlay's "1", which
+          # sizes the Windows GPU NodePool for one GPU job per node. Multi-GPU
+          # sharing (several pods per GPU) is deferred to a later change.
           env:
             - name: WDDM_DEVICE_PLUGIN_MULTITENANCY
-              value: "4"
+              value: "1"

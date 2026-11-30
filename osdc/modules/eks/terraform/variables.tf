@@ -122,9 +122,9 @@ variable "windows_instance_type" {
 }
 
 variable "windows_ami_type" {
-  description = "EKS Windows AMI type (WINDOWS_FULL_2025_x86_64 or WINDOWS_CORE_2025_x86_64)"
+  description = "EKS Windows AMI type (WINDOWS_FULL_2022_x86_64 or WINDOWS_CORE_2022_x86_64)"
   type        = string
-  default     = "WINDOWS_FULL_2025_x86_64"
+  default     = "WINDOWS_FULL_2022_x86_64"
 }
 
 variable "windows_volume_size" {

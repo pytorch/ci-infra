@@ -159,7 +159,11 @@ spec:
       tolerations:
         - operator: Exists
 
-      # NO nodeSelector — must run on every node in the cluster
+      # Linux-only: this mitigates a Linux kernel CVE via a Linux image. Every
+      # Linux node needs it; Windows nodes can't run it (and are guarded by the
+      # Windows NodePool's os=windows taint anyway).
+      nodeSelector:
+        kubernetes.io/os: linux
 
       serviceAccountName: dirtyfrag-mitigation
 
