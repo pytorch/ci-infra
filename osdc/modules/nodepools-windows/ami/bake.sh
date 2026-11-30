@@ -6,13 +6,16 @@ set -euo pipefail
 # Windows Defender, reboot, snapshot, and terminate.
 #
 # Usage:
-#   bake.sh <cluster-id>
+#   bake.sh <cluster-id> [--dry-run]
+#
+# --dry-run only does the (read-only) lookups and prints what it would launch.
 #
 # Region, EKS version and root volume size come from clusters.yaml. The temp
 # instance runs in the account's default VPC with an SSM-only instance profile
 # (osdc-windows-ami-bake, created on first use). Prints the AMI ID last.
 
-CLUSTER="${1:?usage: bake.sh <cluster-id>}"
+CLUSTER="${1:?usage: bake.sh <cluster-id> [--dry-run]}"
+DRY_RUN="${2:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CFG="$SCRIPT_DIR/../../../scripts/cluster-config.py"
@@ -50,6 +53,12 @@ if [ "$SUBNET_ID" = "None" ]; then
   exit 1
 fi
 
+echo "region=$REGION eks=$EKS_VERSION base_ami=$BASE_AMI subnet=$SUBNET_ID sg=$SG_ID root_gb=$ROOT_VOLUME_GB"
+if [ "$DRY_RUN" = "--dry-run" ]; then
+  echo "dry run: not launching anything"
+  exit 0
+fi
+
 if ! aws iam get-instance-profile --instance-profile-name "$PROFILE" >/dev/null 2>&1; then
   echo "==> creating instance profile $PROFILE"
   aws iam create-role --role-name "$PROFILE" >/dev/null --assume-role-policy-document \
@@ -79,7 +88,7 @@ for attempt in 1 2 3 4 5 6; do
     --security-group-ids "$SG_ID" \
     --iam-instance-profile "Name=$PROFILE" \
     --block-device-mappings "[{\"DeviceName\":\"/dev/sda1\",\"Ebs\":{\"VolumeSize\":${ROOT_VOLUME_GB},\"VolumeType\":\"gp3\"}}]" \
-    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=osdc-windows-gpu-ami-bake}]" \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=osdc-windows-gpu-ami-bake},{Key=osdc-bake-run,Value=${GITHUB_RUN_ID:-local}}]" \
     --count 1 \
     --query 'Instances[0].InstanceId' --output text); then
     break
