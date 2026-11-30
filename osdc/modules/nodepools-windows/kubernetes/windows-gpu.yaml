@@ -5,8 +5,11 @@
 # consolidation. Deployed by deploy.sh, which substitutes __CLUSTER_NAME__,
 # __AMI_ID__, __AMI_FAMILY__, and __ROLE_NAME__ from the cluster config.
 #
-# The directx.microsoft.com/display taint is added by the device plugin at
-# runtime, not here.
+# Nodes are tainted kubernetes.io/os=windows:NoSchedule so only pods that
+# explicitly tolerate it (the Windows runner, the directx device plugin, and the
+# smoke test) land here; Linux DaemonSets are kept out even if one lacks an OS
+# selector. The directx.microsoft.com/display *resource* comes from the device
+# plugin at runtime, not here.
 ---
 apiVersion: karpenter.k8s.aws/v1
 kind: EC2NodeClass
@@ -51,6 +54,12 @@ spec:
         group: karpenter.k8s.aws
         kind: EC2NodeClass
         name: windows-gpu
+      # Default-deny for Linux workloads: only pods that tolerate this taint
+      # (the Windows runner, device plugin, and smoke test) schedule here.
+      taints:
+        - key: kubernetes.io/os
+          value: windows
+          effect: NoSchedule
       requirements:
         - key: kubernetes.io/os
           operator: In
@@ -69,8 +78,11 @@ spec:
     cpu: "4"
   disruption:
     # Scale to zero: consolidate the node once it has no non-DaemonSet pods.
+    # 5m (not the Linux default of 30s): Windows nodes boot in ~8-10m and pull
+    # multi-GB container images, so a longer idle grace period avoids paying a
+    # full cold start for every burst of jobs.
     consolidationPolicy: WhenEmpty
-    consolidateAfter: 30s
+    consolidateAfter: 5m
 ---
 # Karpenter's scheduler simulates nodes from instance-type data only, so it does
 # not see the directx.microsoft.com/display extended resource registered by the

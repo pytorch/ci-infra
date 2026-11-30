@@ -668,11 +668,8 @@ resource "aws_eks_node_group" "windows" {
     max_size     = max(var.windows_node_count, 1)
   }
 
-  # windows-build matches the TensorWorks directx-device-plugin nodeSelector
-  # (its hardcoded 10.0.20348 must be bumped to 10.0.26100 at deploy time).
-  labels = {
-    "windows-build" = "10.0.26100"
-  }
+  # No custom labels: kubelet already sets node.kubernetes.io/windows-build,
+  # which is what the device-plugin nodeSelector keys off.
 
   launch_template {
     id      = aws_launch_template.windows[0].id

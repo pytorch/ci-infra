@@ -17,6 +17,12 @@ spec:
               directx.microsoft.com/display: 1
       nodeSelector:
         kubernetes.io/os: windows
+      # Windows nodes are tainted os=windows:NoSchedule; the smoke test must run there.
+      tolerations:
+        - key: kubernetes.io/os
+          operator: Equal
+          value: windows
+          effect: NoSchedule
       restartPolicy: Never
   backoffLimit: 0
   ttlSecondsAfterFinished: 300

@@ -56,6 +56,10 @@ spec:
         - key: instance-type
           operator: Exists
           effect: NoSchedule
+      # Linux-only: the node-cache image is Linux and NLD binds fd00::10.
+      # Windows nodes can't run it (and it's disabled entirely on IPv4 clusters).
+      nodeSelector:
+        kubernetes.io/os: linux
       containers:
         - name: node-cache
           image: registry.k8s.io/dns/k8s-dns-node-cache:1.26.8

@@ -31,14 +31,14 @@ if [ -z "$AMI_ID" ]; then
 fi
 
 # Derive the Karpenter amiFamily (Windows2022 / Windows2025 / ...) from the EKS
-# ami_type (e.g. WINDOWS_FULL_2025_x86_64 -> Windows2025).
-AMI_TYPE=$(uv run "$CFG" "$CLUSTER" windows.ami_type "WINDOWS_FULL_2025_x86_64")
+# ami_type (e.g. WINDOWS_FULL_2022_x86_64 -> Windows2022).
+AMI_TYPE=$(uv run "$CFG" "$CLUSTER" windows.ami_type "WINDOWS_FULL_2022_x86_64")
 AMI_FAMILY=$(printf '%s' "$AMI_TYPE" | sed -E 's/.*_(20[0-9]{2})_.*/Windows\1/')
 
 # Node IAM role follows the base eks module convention: <cluster-name>-node-role.
 ROLE_NAME="${CNAME}-node-role"
 
-echo "Deploying Windows GPU NodePool for ${CNAME} (AMI ${AMI_ID}, ${AMI_FAMILY})"
+echo "Deploying Windows NodePools (cpu+gpu) for ${CNAME} (AMI ${AMI_ID}, ${AMI_FAMILY})"
 
 for f in "$MODULE_DIR"/kubernetes/*.yaml; do
   sed -e "s/__CLUSTER_NAME__/${CNAME}/g" \

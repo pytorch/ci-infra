@@ -665,6 +665,17 @@ clusters:
         database:
           cpu: "250m"
           memory: "512Mi"
+    karpenter:
+      # Single controller on the tiny t3a.large base node (shared with Harbor
+      # + ARC controller + listener). The prod default of 4 replicas won't fit.
+      replicas: 1
+      pdb_enabled: false
+      pdb_min_available: 0
+    nodelocaldns:
+      # Skip NLD: it binds the IPv6 ULA fd00::10 and this cluster is IPv4-only
+      # (Windows containers/CNI can't do IPv6). It only ever runs on the Linux
+      # base node anyway, so there's nothing to cache for the Windows workload.
+      enabled: false
     windows:
       enabled: true
       # Managed node group parked at 0: Karpenter (see modules below) provisions
