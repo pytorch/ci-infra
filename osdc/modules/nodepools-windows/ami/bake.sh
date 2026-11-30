@@ -61,8 +61,8 @@ fi
 
 if ! aws iam get-instance-profile --instance-profile-name "$PROFILE" >/dev/null 2>&1; then
   echo "==> creating instance profile $PROFILE"
-  aws iam create-role --role-name "$PROFILE" >/dev/null --assume-role-policy-document \
-    '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+  aws iam create-role --role-name "$PROFILE" --assume-role-policy-document \
+    '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
   aws iam attach-role-policy --role-name "$PROFILE" \
     --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
   aws iam create-instance-profile --instance-profile-name "$PROFILE" >/dev/null
