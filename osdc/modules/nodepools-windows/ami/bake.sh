@@ -174,9 +174,11 @@ echo "    AMI: $AMI_ID"
 
 echo "==> waiting for AMI available"
 # The built-in `aws ec2 wait image-available` gives up after ~10m, which is too
-# short for a 200GB Windows root-volume snapshot. Poll manually for up to 30m.
+# short for a 200GB Windows root-volume snapshot (~12m in LF, ~34m in Meta).
+# Poll manually for up to 90m. Longer would outlast the workflow's 2h role
+# session (the deploy role's max).
 AMI_AVAILABLE=false
-for _ in $(seq 1 60); do
+for _ in $(seq 1 180); do
   STATE=$(aws ec2 describe-images --image-ids "$AMI_ID" \
     --query 'Images[0].State' --output text 2>/dev/null || echo "pending")
   if [ "$STATE" = "available" ]; then
@@ -188,7 +190,7 @@ for _ in $(seq 1 60); do
   sleep 30
 done
 if [ "$AMI_AVAILABLE" != "true" ]; then
-  echo "ERROR: AMI $AMI_ID did not become available within 30m" >&2
+  echo "ERROR: AMI $AMI_ID did not become available within 90m" >&2
   exit 1
 fi
 

@@ -49,7 +49,7 @@ jobs:
     concurrency:
       group: osdc-windows-ami-${{ matrix.account }}-${{ matrix.region }}-${{ github.event_name == 'pull_request' && github.ref || 'bake' }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    timeout-minutes: 110
+    timeout-minutes: 130
     env:
       ACCOUNT: ${{ matrix.account }}
       REGION: ${{ matrix.region }}
@@ -76,7 +76,8 @@ jobs:
         with:
           role-to-assume: ${{ env.ROLE_ARN }}
           aws-region: ${{ matrix.region }}
-          # Bake + AMI wait take ~1h; outlast it so the script can still clean up.
+          # Bake (~10m) + AMI wait (up to 90m); outlast it so the script can still
+          # clean up. 7200 is the deploy role's max session.
           role-duration-seconds: 7200
 
       - name: Bake AMI
