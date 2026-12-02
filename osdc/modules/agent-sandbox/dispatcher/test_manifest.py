@@ -329,3 +329,19 @@ def test_trusted_files_map_a_repository_path_to_a_place_under_home():
 def test_trusted_files_must_be_plain_paths(region, match):
     with pytest.raises(ManifestError, match=match):
         manifest.parse(mutated("sandbox.trusted_files", region), "example")
+
+
+def test_the_deadline_defaults_to_900_seconds_and_may_rise_to_35_minutes():
+    assert manifest.parse(GOOD, "example").deadline_s == manifest.DEFAULT_DEADLINE_S == 900
+    m = manifest.parse(mutated("sandbox.deadline_seconds", manifest.MAX_DEADLINE_S), "example")
+    assert m.deadline_s == 2100
+
+
+@pytest.mark.parametrize("value", [299, 2101, True, "900", 900.0])
+def test_a_deadline_out_of_range_is_an_error(value):
+    with pytest.raises(ManifestError, match="deadline_seconds"):
+        manifest.parse(mutated("sandbox.deadline_seconds", value), "example")
+
+
+def test_the_pr_review_manifest_allows_the_review_its_35_minutes():
+    assert manifest.load_dir(CAPABILITIES)["ciforge-pr-review"].deadline_s == 2100

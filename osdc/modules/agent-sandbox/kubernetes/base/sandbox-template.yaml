@@ -47,7 +47,7 @@ spec:
             - --root-dir=/workspace
             # Ceilings sandboxd enforces whatever the caller asks for. The time limit
             # equals kube.TASK_DEADLINE_S; stdout matches the dispatcher's result cap.
-            - --execute-max-time-limit=900s
+            - --execute-max-time-limit=2100s
             - --execute-max-stdout-limit-bytes=1048576
             - --execute-max-stderr-limit-bytes=65536
           ports:

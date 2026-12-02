@@ -695,3 +695,13 @@ def test_a_failure_before_anything_is_written_gives_no_transcript(fake, tmp_path
     out = outputs(tmp_path)
     assert "execution_file" not in out
     assert "outputs-dir" not in out
+
+
+def test_the_client_outwaits_the_longest_task_deadline():
+    """A waited /run holds the connection for the whole task; timing out first would
+    lose a result the dispatcher is about to send."""
+    import re
+
+    manifest_py = (Path(__file__).resolve().parent.parent / "dispatcher" / "manifest.py").read_text()
+    longest = int(re.search(r"^MAX_DEADLINE_S = (\d+)$", manifest_py, re.M).group(1))
+    assert longest + 120 <= sandbox_client.RUN_TIMEOUT_S

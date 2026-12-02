@@ -77,9 +77,10 @@ def _run_to_completion(
     One deadline covers waiting for a pod (a cold one waits on Karpenter), the run and
     collecting the outputs; the run stops OUTPUT_RESERVE_S early to leave time for that.
     """
-    deadline = time.monotonic() + kube.TASK_DEADLINE_S
+    limit_s = min(grant.deadline_s, kube.TASK_DEADLINE_S)
+    deadline = time.monotonic() + limit_s
     try:
-        kube.create_claim(task_id)
+        kube.create_claim(task_id, limit_s)
     except (kube.ApiError, OSError) as exc:
         return {}, {"dispatch": str(exc)}, []
 
@@ -87,7 +88,7 @@ def _run_to_completion(
         pod_ip = None
         while pod_ip is None:
             if time.monotonic() > deadline:
-                return {}, {"dispatch": f"no sandbox became ready within {kube.TASK_DEADLINE_S}s"}, []
+                return {}, {"dispatch": f"no sandbox became ready within {limit_s}s"}, []
             state, detail = kube.claim_state(task_id)
             if state == "failed":
                 return {}, {"dispatch": f"sandbox failed: {detail}"}, []
@@ -100,12 +101,12 @@ def _run_to_completion(
         # never as env, so they are not bound by env limits or visible in the process list.
         for f in inputs:
             if time.monotonic() > deadline:
-                return {}, {"dispatch": f"task did not finish within {kube.TASK_DEADLINE_S}s"}, []
+                return {}, {"dispatch": f"task did not finish within {limit_s}s"}, []
             sandboxd_files.write_file(pod_ip, f"{INPUT_DIR}/{f.name}", f.data)
 
         remaining = int(deadline - time.monotonic()) - OUTPUT_RESERVE_S
         if remaining < 1:
-            return {}, {"dispatch": f"task did not finish within {kube.TASK_DEADLINE_S}s"}, []
+            return {}, {"dispatch": f"task did not finish within {limit_s}s"}, []
         execution = sandboxd.execute(
             pod_ip,
             command=TASK_COMMAND,
@@ -117,7 +118,7 @@ def _run_to_completion(
             stderr_limit=STDERR_LIMIT,
             rpc_timeout_s=remaining + RPC_GRACE_S,
         )
-        result, errors = _result_of(execution)
+        result, errors = _result_of(execution, limit_s)
         # Whatever the run's outcome: a failed run's transcript is how it gets debugged.
         files, problem = outputs.collect(pod_ip, grant.output_limits.max_total_bytes, deadline)
         if problem:
@@ -129,14 +130,14 @@ def _run_to_completion(
         kube.delete_claim(task_id)
 
 
-def _result_of(execution: sandboxd.Execution) -> tuple[dict, dict]:
+def _result_of(execution: sandboxd.Execution, limit_s: int) -> tuple[dict, dict]:
     """(what the task printed, the dispatcher's errors) for a finished run. task.py exits
     0 whenever it printed a result — including one whose `errors` describe a failed
     clone. A run that timed out or exited non-zero keeps whatever it printed, but the
     failure is recorded as the dispatcher's fact and the run proposes nothing: screening
     checks effects against the Grant, not against whether the run finished."""
     if execution.timed_out:
-        failure = f"task did not finish within {kube.TASK_DEADLINE_S}s"
+        failure = f"task did not finish within {limit_s}s"
     elif execution.exit_code:
         failure = f"task exited {execution.exit_code}"
     else:

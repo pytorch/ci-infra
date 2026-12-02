@@ -83,7 +83,8 @@ N task pods, 3 fit per fleet node, and a pending pod adds one. The ceiling is
   The model works in a loop (`agent/agent_loop.py`) with three read-only tools over the
   checked-out commit — `list_dir`, `read_file`, `search` — until it answers, or 24 turns
   or 600 s run out (`errors.agent`). The 600 s shrinks to what is left of the task's own
-  deadline (`TASK_DEADLINE_S`, passed to the task as `SANDBOX_DEADLINE`, less 30 s), so
+  deadline (the manifest's `sandbox.deadline_seconds`, 900 s by default and at most
+  2100 s, passed to the task as `SANDBOX_DEADLINE`, less 30 s), so
   time lost before the loop no longer lets the loop itself run into the task deadline. It
   does not protect the stages before the loop, and a node clock more than 30 s off can
   defeat the margin. Tools also stop, and the model is told
@@ -186,6 +187,7 @@ sandbox:
     max_total_bytes: 4194304
   output_files:              # optional; the default
     max_total_bytes: 16777216
+  deadline_seconds: 900      # optional, 300..2100: from the request to the result
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
@@ -343,7 +345,8 @@ token() {   # a fresh one per call: they expire within minutes
   curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=agent-service" | jq -r .value
 }
-# -m 900: the call waits for the task, and a cold fleet waits for a Karpenter node.
+# -m 900: the call waits for the task, and a cold fleet waits for a Karpenter node. Use
+# more under a manifest whose sandbox.deadline_seconds is longer than the 900 s default.
 curl -fsS -m 900 -X POST "$SANDBOX/run" -H "Authorization: Bearer $(token)" \
   -H 'Content-Type: application/json' \
   -d '{"manifest":"ciforge-experiments","ref":"main","task":"Summarize the build layout"}'
@@ -657,7 +660,7 @@ token for the dispatcher; the task pod holds no credential at all.
 - **Callers are authenticated, but unbounded.** Every call carries a verified OIDC token
   (see *Enforcement*).
   Quotas are a separate gap that authentication does not close: a caller looping `/run`
-  holds slots for up to the task deadline (`TASK_DEADLINE_S`, 900 s) and keeps every other consumer on
+  holds slots for up to the task deadline (the manifest's, at most 2100 s) and keeps every other consumer on
   `429` — a refusal rather than a hang, but still a denial of service. There is no
   per-caller rate or budget limit; the Grant bounds *what* a call may do, never how many.
 - **A pull request head is untrusted content, and it reaches the prompt.** The

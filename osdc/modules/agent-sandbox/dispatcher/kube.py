@@ -49,12 +49,13 @@ GIT_PROXY = os.environ.get("GIT_PROXY", "")
 # here but not there fetches and gets 403.
 PRIVATE_REPOS = frozenset({"pytorch/ciforge"})
 
-# Covers pod scheduling (including a Karpenter node when the fleet is full or cold), the
-# fetch and diff (each git step bounded at 120s in the task image) and the agent loop
-# (at most 600s). The loop does not assume the rest was quick: the task gets its
-# deadline as SANDBOX_DEADLINE and ends the loop early enough to report. The template's
-# sandboxd --execute-max-time-limit is the same number.
-TASK_DEADLINE_S = int(os.environ.get("TASK_DEADLINE_S", "900"))
+# The longest any task may take: each task's own deadline (the manifest's
+# sandbox.deadline_seconds, at most manifest.MAX_DEADLINE_S) is capped by it. A deadline
+# covers pod scheduling (including a Karpenter node when the fleet is full or cold), the
+# fetch and diff, the agent and collecting outputs. The task gets it as SANDBOX_DEADLINE
+# and ends early enough to report. The template's sandboxd --execute-max-time-limit is
+# the same number, and admissionpolicy.yaml caps a claim's life above it.
+TASK_DEADLINE_S = int(os.environ.get("TASK_DEADLINE_S", "2100"))
 # A claim is deleted as soon as its task returns; its shutdownTime, this long past the
 # deadline, is the backstop for a dispatcher that died mid-task. Short on purpose: a
 # pending pod has no deadline of its own, so this is what bounds an orphan's quota.
@@ -195,7 +196,7 @@ def task_env(grant, deadline: int) -> dict[str, str]:
     }
 
 
-def claim_manifest(task_id: str, now: datetime.datetime | None = None) -> dict:
+def claim_manifest(task_id: str, now: datetime.datetime | None = None, deadline_s: int = TASK_DEADLINE_S) -> dict:
     """The SandboxClaim for one task: the pool and an expiry, nothing about the task.
 
     The task's inputs go to the pod over the sandboxd call, never into the pod spec, so a
@@ -203,7 +204,7 @@ def claim_manifest(task_id: str, now: datetime.datetime | None = None) -> dict:
     holds the dispatcher to exactly this shape.
     """
     now = now or datetime.datetime.now(datetime.UTC)
-    shutdown = now + datetime.timedelta(seconds=TASK_DEADLINE_S + CLAIM_GRACE_S)
+    shutdown = now + datetime.timedelta(seconds=min(deadline_s, TASK_DEADLINE_S) + CLAIM_GRACE_S)
     return {
         "apiVersion": "extensions.agents.x-k8s.io/v1beta1",
         "kind": "SandboxClaim",
@@ -219,8 +220,8 @@ def claim_manifest(task_id: str, now: datetime.datetime | None = None) -> dict:
     }
 
 
-def create_claim(task_id: str) -> None:
-    api_request("POST", CLAIMS_PATH, body=claim_manifest(task_id))
+def create_claim(task_id: str, deadline_s: int = TASK_DEADLINE_S) -> None:
+    api_request("POST", CLAIMS_PATH, body=claim_manifest(task_id, deadline_s=deadline_s))
 
 
 def claim_state(task_id: str) -> tuple[str, str]:

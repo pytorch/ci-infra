@@ -49,6 +49,11 @@ MAX_INPUT_BYTES_CEILING = 8 * 1024 * 1024
 MAX_OUTPUT_BYTES_CEILING = 32 * 1024 * 1024
 # Trusted files: a path in the cloned repository, and where under the task's home it goes.
 # Plain components only, so neither side can climb out of where it belongs.
+# A task's deadline, its whole budget from the request to the result: the default, and the
+# most a manifest may set (about 35 minutes, the time PR review allows a review). kube.TASK_DEADLINE_S, the sandboxd and claim ceiling, must
+# be at least the maximum.
+DEFAULT_DEADLINE_S = 900
+MAX_DEADLINE_S = 2100
 TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
 MAX_TRUSTED_FILES = 16
 
@@ -134,6 +139,9 @@ class Manifest:
     output_limits: OutputLimits = OutputLimits()
     # Files the task gets from the default branch (sandbox.trusted_files).
     trusted_files: tuple[TrustedFile, ...] = ()
+    # Seconds from the request to the result, waiting for a pod included
+    # (sandbox.deadline_seconds).
+    deadline_s: int = DEFAULT_DEADLINE_S
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -289,11 +297,17 @@ def parse(document, expected_name: str) -> Manifest:
         model = _string(model_region["id"], f"{name}.model.id", allow_empty=True)
 
     sandbox = _mapping(
-        top["sandbox"], f"{name}.sandbox", {"repos", "input_files", "output_files", "trusted_files"}, {"repos"}
+        top["sandbox"],
+        f"{name}.sandbox",
+        {"repos", "input_files", "output_files", "trusted_files", "deadline_seconds"},
+        {"repos"},
     )
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
     output_limits = _output_limits(sandbox.get("output_files", {}), f"{name}.sandbox.output_files")
     trusted_files = _trusted_files(sandbox.get("trusted_files", []), f"{name}.sandbox.trusted_files")
+    deadline = sandbox.get("deadline_seconds", DEFAULT_DEADLINE_S)
+    if isinstance(deadline, bool) or not isinstance(deadline, int) or not 300 <= deadline <= MAX_DEADLINE_S:
+        raise ManifestError(f"{name}.sandbox.deadline_seconds: must be an integer in 300..{MAX_DEADLINE_S}")
 
     effects: tuple[EffectSpec, ...] = ()
     if "capabilities" in top:
@@ -319,6 +333,7 @@ def parse(document, expected_name: str) -> Manifest:
         input_limits=input_limits,
         output_limits=output_limits,
         trusted_files=trusted_files,
+        deadline_s=deadline,
     )
 
 

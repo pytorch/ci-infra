@@ -355,3 +355,11 @@ def test_an_unparseable_require_auth_value_crashes_rather_than_disabling_auth(mo
     monkeypatch.setenv("REQUIRE_AUTH", "tru")
     with pytest.raises(RuntimeError, match="REQUIRE_AUTH"):
         http_api._flag("REQUIRE_AUTH", "false")
+
+
+def test_the_grant_carries_the_manifests_deadline():
+    custom = {
+        **MANIFESTS,
+        "ciforge-experiments": dataclasses.replace(MANIFESTS["ciforge-experiments"], deadline_s=2100),
+    }
+    assert authorize_fn(claims(), request(), custom).deadline_s == 2100

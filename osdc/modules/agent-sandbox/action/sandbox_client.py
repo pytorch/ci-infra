@@ -35,9 +35,10 @@ import sandbox_files
 DEFAULT_ENDPOINT = "http://sandbox-agent.ai-sandbox.svc.cluster.local:8080"
 AUDIENCE = "agent-service"
 # A waiting /run holds the connection for the whole task, including a cold node. Longer
-# than the dispatcher's own task deadline (900s) plus its polling grace and cleanup, so
-# the structured "did not finish" answer arrives rather than a client-side timeout.
-RUN_TIMEOUT_S = 1080
+# than the longest task deadline a manifest may set (2100 s) plus the dispatcher's grace
+# and the time to send the output files, so the structured "did not finish" answer
+# arrives rather than a client-side timeout.
+RUN_TIMEOUT_S = 2400
 TOKEN_TIMEOUT_S = 30
 HEALTHZ_TIMEOUT_S = 10
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
