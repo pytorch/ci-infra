@@ -259,15 +259,15 @@ def generate_nodepool_yaml(nodepool_def, module_name, defs_dir=None):
         compactor_label = ""
 
     # ----- GPU vs CPU settings -----
-    # TODO(CVE-2026-31431): the AL2023 aliases / name globs below already track
-    # @latest, so node rotation picks up the fix automatically once AWS ships a
-    # kernel 6.12.85+ AMI. Once rolled out across all nodes, remove
+    # TODO(CVE-2026-31431): the AL2023 aliases / name globs below are pinned to
+    # AL2023_AMI_VERSION, whose kernel (6.12.115 in v20261119) is 6.12.85+. Once
+    # rolled out across all nodes, remove
     # osdc/base/kubernetes/algif-mitigation.yaml.
     # https://explore.alas.aws.amazon.com/CVE-2026-31431.html
-    # TODO(CVE-2026-43284): the AL2023 aliases / name globs below already track
-    # @latest, so node rotation picks up the fix automatically once AWS ships a
-    # kernel with the DirtyFrag fix (6.1.170+ or 6.12.83+). Once rolled out
-    # across all nodes, remove osdc/base/kubernetes/dirtyfrag-mitigation.yaml.
+    # TODO(CVE-2026-43284): the AL2023 aliases / name globs below are pinned to
+    # AL2023_AMI_VERSION, whose kernel carries the DirtyFrag fix (6.12.83+). Once
+    # rolled out across all nodes, remove
+    # osdc/base/kubernetes/dirtyfrag-mitigation.yaml.
     # https://aws.amazon.com/security/security-bulletins/2026-027-aws/
     if is_gpu:
         # Karpenter's alias families are al2/al2023/bottlerocket/windows -- there
@@ -322,8 +322,8 @@ def generate_nodepool_yaml(nodepool_def, module_name, defs_dir=None):
     # containerd). Tags rather than a name glob so the AMI naming scheme can
     # change without touching the nodepool.
     #
-    # Trade-off worth knowing: `alias: al2023@latest` picks up AL2023 CVE fixes
-    # automatically on node rotation; a custom AMI only moves when it is rebuilt.
+    # Trade-off worth knowing: the stock alias picks up AL2023 CVE fixes with an
+    # AL2023_AMI_VERSION bump; a custom AMI only moves when it is rebuilt.
     # The alias also tracks the cluster's Kubernetes version, which tags do not —
     # a def using this knob owns keeping its image in step with an EKS bump.
     ami_selector_tags = nodepool_def.get("ami_selector_tags") or {}

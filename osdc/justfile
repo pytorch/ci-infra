@@ -2198,7 +2198,7 @@ smoke cluster:
 #
 # The ai-sandbox fleet selects this AMI by tag, so it must exist before the fleet
 # can launch a node. Rebuild to pick up AL2023 CVE fixes or a newer gVisor —
-# unlike the al2023@latest fleets, this one only moves when the AMI is rebuilt.
+# unlike the stock fleets (AL2023_AMI_VERSION), this one only moves when the AMI is rebuilt.
 build-agent-sandbox-ami cluster *args:
     #!/usr/bin/env bash
     set -euo pipefail

@@ -59,8 +59,9 @@ keeps the node role out of reach of a compromised agent.
 
 ## Rebuild cadence (the trade-off)
 
-Stock fleets track `alias: al2023@latest` and pick up AL2023 CVE fixes
-automatically on node rotation. **This fleet does not.** It pins whatever
+Stock fleets pick up AL2023 CVE fixes when `AL2023_AMI_VERSION` in
+`modules/nodepools/scripts/python/generate_nodepools.py` is bumped and nodes
+rotate. **This fleet does not.** It pins whatever
 EKS-optimized AL2023 image was current at build time, so security updates land
 only when the AMI is rebuilt.
 

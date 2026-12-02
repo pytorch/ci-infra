@@ -488,13 +488,13 @@ metadata:
   labels:
     osdc.io/module: buildkit
 spec:
-  # TODO(CVE-2026-31431): al2023@latest tracks the newest AL2023 AMI; once node
-  # rotation picks up a kernel 6.12.85+ AMI, remove
+  # TODO(CVE-2026-31431): the pinned AMI below has a 6.12.85+ kernel; once
+  # node rotation has picked it up, remove
   # osdc/base/kubernetes/algif-mitigation.yaml.
   # https://explore.alas.aws.amazon.com/CVE-2026-31431.html
-  # TODO(CVE-2026-43284): al2023@latest tracks the newest AL2023 AMI; once node
-  # rotation picks up a kernel with the DirtyFrag fix (6.1.170+ or 6.12.83+),
-  # remove osdc/base/kubernetes/dirtyfrag-mitigation.yaml.
+  # TODO(CVE-2026-43284): the pinned AMI below has the DirtyFrag fix (6.12.83+);
+  # once node rotation has picked it up, remove
+  # osdc/base/kubernetes/dirtyfrag-mitigation.yaml.
   # https://aws.amazon.com/security/security-bulletins/2026-027-aws/
   # Pinned to one EKS AMI release; see AL2023_AMI_VERSION in
   # nodepools/scripts/python/generate_nodepools.py and keep in step with it.
