@@ -36,13 +36,15 @@ from instance_specs import INSTANCE_SPECS  # noqa: E402
 from nodepool_defs import is_excluded_for_region as _is_excluded_for_region  # noqa: E402
 
 # Pins every stock AL2023 fleet (CPU alias and GPU name glob) to one EKS AMI
-# release. v20260930 ships kernel 6.12.110-135.201, which panics in
-# list_lru_add during page-cache reclaim and reboots the node, killing every
-# job on it: https://github.com/awslabs/amazon-eks-ami/issues/2845
-# v20260923 (kernel 6.12.103-129.197, same NVIDIA 580.178.04 driver) does not.
-# Go back to tracking latest once AWS ships a release with the fix. Keep in
-# step with buildkit/generate_buildkit.py.
-AL2023_AMI_VERSION = "v20260923"
+# release, so a bad kernel cannot roll onto the whole fleet unreviewed: v20260930
+# shipped 6.12.110-135.201, which panicked in list_lru_add during page-cache
+# reclaim (https://github.com/awslabs/amazon-eks-ami/issues/2845, fixed in
+# 6.12.111-136.204 / v20261012). v20261119 runs 6.12.115-140.210 with the same
+# NVIDIA 580.178.04 driver, and carries the AL2023 curl (CVE-2026-92392) and
+# brotli (CVE-2026-111497) fixes. Bump this to pick up AL2023 CVE fixes. Keep in
+# step with buildkit/generate_buildkit.py and base_node_ami_version in
+# clusters.yaml.
+AL2023_AMI_VERSION = "v20261119"
 
 # List of startup taint entries. Each entry is a dict with:
 #   - ``key``, ``value``, ``effect`` (all str) — the Karpenter startupTaint to emit
@@ -257,15 +259,15 @@ def generate_nodepool_yaml(nodepool_def, module_name, defs_dir=None):
         compactor_label = ""
 
     # ----- GPU vs CPU settings -----
-    # TODO(CVE-2026-31431): the AL2023 aliases / name globs below already track
-    # @latest, so node rotation picks up the fix automatically once AWS ships a
-    # kernel 6.12.85+ AMI. Once rolled out across all nodes, remove
+    # TODO(CVE-2026-31431): the AL2023 aliases / name globs below are pinned to
+    # AL2023_AMI_VERSION, whose kernel (6.12.115 in v20261119) is 6.12.85+. Once
+    # rolled out across all nodes, remove
     # osdc/base/kubernetes/algif-mitigation.yaml.
     # https://explore.alas.aws.amazon.com/CVE-2026-31431.html
-    # TODO(CVE-2026-43284): the AL2023 aliases / name globs below already track
-    # @latest, so node rotation picks up the fix automatically once AWS ships a
-    # kernel with the DirtyFrag fix (6.1.170+ or 6.12.83+). Once rolled out
-    # across all nodes, remove osdc/base/kubernetes/dirtyfrag-mitigation.yaml.
+    # TODO(CVE-2026-43284): the AL2023 aliases / name globs below are pinned to
+    # AL2023_AMI_VERSION, whose kernel carries the DirtyFrag fix (6.12.83+). Once
+    # rolled out across all nodes, remove
+    # osdc/base/kubernetes/dirtyfrag-mitigation.yaml.
     # https://aws.amazon.com/security/security-bulletins/2026-027-aws/
     if is_gpu:
         # Karpenter's alias families are al2/al2023/bottlerocket/windows -- there
@@ -320,8 +322,8 @@ def generate_nodepool_yaml(nodepool_def, module_name, defs_dir=None):
     # containerd). Tags rather than a name glob so the AMI naming scheme can
     # change without touching the nodepool.
     #
-    # Trade-off worth knowing: `alias: al2023@latest` picks up AL2023 CVE fixes
-    # automatically on node rotation; a custom AMI only moves when it is rebuilt.
+    # Trade-off worth knowing: the stock alias picks up AL2023 CVE fixes with an
+    # AL2023_AMI_VERSION bump; a custom AMI only moves when it is rebuilt.
     # The alias also tracks the cluster's Kubernetes version, which tags do not —
     # a def using this knob owns keeping its image in step with an EKS bump.
     ami_selector_tags = nodepool_def.get("ami_selector_tags") or {}

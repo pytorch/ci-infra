@@ -30,6 +30,10 @@ Consequence: the driver moves when AWS decides it moves, and we have no lever.
 | nvidia-container-toolkit | `1.20.0` |
 | AMI | `amazon-eks-node-al2023-x86_64-nvidia-{1.35,1.36}-v20260903` |
 
+Since #1139 the GPU fleets are pinned through `AL2023_AMI_VERSION` in
+`modules/nodepools/scripts/python/generate_nodepools.py`, currently `v20261119`,
+which still ships driver `580.178.04`.
+
 AWS driver history across recent EKS AMI releases:
 
 | AMI release | Driver |
@@ -129,8 +133,8 @@ obvious from the outside and that rule out the simpler variants:
 
 What we take on:
 
-- **CVE fixes stop being automatic.** This is the real cost. The glob currently
-  picks up kernel fixes on node rotation with no action — see the base node
+- **CVE fixes need a rebuild, not a bump.** This is the real cost. The stock AMI
+  picks up kernel fixes with a one-line `AL2023_AMI_VERSION` bump — see the base node
   groups in `clusters.yaml`, which were the *only* nodes left unpatched for
   [CVE-2026-64561](https://explore.alas.aws.amazon.com/CVE-2026-64561.html)
   ("Zapscape", fixed by the `base_node_ami_version: "v20260903"` bump in #1062)
@@ -199,7 +203,7 @@ v1.35.6 control plane:
 
 A kubelet newer than the API server is outside the supported skew, so that is
 562 production GPU nodes in an unsupported configuration today. The CPU path is
-unaffected because `alias: al2023@latest` tracks the cluster's Kubernetes
+unaffected because the `al2023@<version>` alias tracks the cluster's Kubernetes
 version.
 
 **us-east-1 is not safe, it is lucky.** The glob resolves to whichever matching

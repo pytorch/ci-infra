@@ -8,8 +8,8 @@
 #
 # The AMI must exist in the cluster's region before this fleet can launch a node:
 #   just build-agent-sandbox-ami <cluster>
-# It pins the AL2023 base, so unlike the al2023@latest fleets it does not pick up
-# CVE fixes on node rotation — rebuild to refresh. See the module README.
+# It pins the AL2023 base, so unlike the stock fleets it does not pick up CVE
+# fixes from an AL2023_AMI_VERSION bump — rebuild to refresh. See the module README.
 #
 # The node-fleet=ai-sandbox taint isolates the pool; agent pods tolerate it via
 # the gvisor RuntimeClass scheduling. Deliberately a single small CPU instance

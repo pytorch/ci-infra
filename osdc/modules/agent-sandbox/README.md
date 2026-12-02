@@ -537,7 +537,7 @@ token for the dispatcher; the task pod holds no credential at all.
   Security-Groups-for-Pods — does not exist yet.
 - **The gVisor AMI must be built per region** before the fleet can launch a node
   (`just build-agent-sandbox-ami <cluster>`), and it pins the AL2023 base — unlike
-  the `al2023@latest` fleets it does not pick up CVE fixes on node rotation.
+  the stock fleets it does not pick up CVE fixes from an `AL2023_AMI_VERSION` bump.
 - **A cold fleet is slow to answer.** Task pods are created per request, so when no
   fleet node has a free slot the caller waits on Karpenter (1–2 minutes) before the
   clone even starts. The warm pool is at 0, so nothing keeps a pod or node warm.
