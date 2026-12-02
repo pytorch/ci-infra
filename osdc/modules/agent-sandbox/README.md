@@ -482,6 +482,39 @@ before any is read, within two minutes, and a task whose
 trusted files cannot be installed stops with `errors.trusted_files` rather than run
 without them.
 
+## Agent harnesses
+
+A manifest's `sandbox.harness` picks what runs the task: `builtin`, this module's own
+agent loop (the default), or `claude-code`. With `claude-code` the task image runs Claude
+Code 2.1.280 (pinned in `agent/Dockerfile`, with the version pytorch's hardened PR review
+pins) from `/workspace/run`:
+
+```
+claude -p --setting-sources user --output-format stream-json --verbose <harness-args> -- <task>
+```
+
+The caller's `harness_args` (a list, at most 64 entries and 16 KiB) are passed through
+unchanged, except that the dispatcher refuses, with 403, the flags the harness's deny-list
+names (`--dangerously-skip-permissions`, `--settings`, `--model` and others; the list and
+the reasons are in [docs/harness-denied-flags.md](docs/harness-denied-flags.md)). That
+list guards against mistakes; the task pod is the boundary. `harness_args` for a `builtin`
+manifest is refused with 403 too.
+
+Claude Code reaches Bedrock through the sigv4 proxy (`CLAUDE_CODE_USE_BEDROCK`,
+`ANTHROPIC_BEDROCK_BASE_URL`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH`), on the manifest's model,
+with sub-agents forced onto the same model and kept in the foreground, and its
+nonessential traffic off. The whole run is returned as `outputs/execution.json` (the
+messages as a JSON array, as claude-code-base-action writes it) and, with `--json-schema`,
+`outputs/structured_output.json`; the action turns these into `execution_file` and
+`structured_output`. The final text is the task's `report`.
+
+`--allowedTools` only pre-approves tools: Claude Code still offers every built-in tool
+and auto-approves shell commands it considers read-only (a sub-agent ran `find` on
+staging without Bash in the list), while writes and network calls are refused in `-p`
+mode. To limit the tool set, pass `--tools`, or `--disallowedTools` as pytorch's review
+does. The task pod can reach any HTTPS endpoint (for the git clone), so allowing Bash also
+allows the network.
+
 ## Writes: proposed in the sandbox, applied outside it
 
 The agent never writes. When its manifest lists `capabilities.effects`, the agent gets a
@@ -678,9 +711,12 @@ token for the dispatcher; the task pod holds no credential at all.
   path, and `git-proxy-ingress` admits every pod labelled `app: sandbox-task` — which is
   every task pod, whatever `Grant.clone_repo` its caller was issued. So a task dispatched
   by one allowed caller can reach any repo on the proxy's allowlist, not just its own.
-  Not reachable today: the task image clones `SANDBOX_REPO` and nothing else, and the
-  model has no tool that runs commands. It becomes reachable the moment a task can
-  execute arbitrary code, which is what the agentic option would add. Closing it means a
+  Not reachable with the built-in agent: the task image clones `SANDBOX_REPO` and nothing
+  else, and that model has no tool that runs commands. It IS reachable under
+  `harness: claude-code` once Claude Code may run shell commands: with `Bash` allowed,
+  and possibly through the read-only commands it auto-approves. Until it is closed, a
+  `claude-code` manifest should pass `--disallowedTools Bash` (as pytorch's review does)
+  or `--tools` without Bash. Closing it means a
   per-claim marker the dispatcher sets and the task cannot forge, or having the dispatcher
   fetch the pack and hand it over — the same shape as the `GITHUB_TOKEN` init-container
   note above.

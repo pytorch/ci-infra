@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
+import math
 import os
 import re
 import subprocess
@@ -27,6 +28,7 @@ import urllib.parse
 import urllib.request
 
 import agent_loop
+import claude_harness
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
 SIGV4_PROXY = os.environ.get("SIGV4_PROXY", "sigv4-proxy.ai-sandbox.svc.cluster.local:8080")
@@ -587,6 +589,27 @@ def loop_time_limit(deadline, now: float) -> float:
     return max(0.0, min(agent_loop.LOOP_DEADLINE_S, at - now - RESULT_MARGIN_S))
 
 
+def harness_time_limit(deadline, now: float) -> float:
+    """Seconds an agent harness may run: up to the task's deadline (SANDBOX_DEADLINE, which
+    the dispatcher always sends), less RESULT_MARGIN_S. Unlike the built-in loop it has no
+    cap of its own. Raises ValueError without a usable deadline."""
+    try:
+        at = float(deadline)
+    except (TypeError, ValueError):
+        raise ValueError(f"no usable deadline: {deadline!r}") from None
+    if not math.isfinite(at):
+        raise ValueError(f"no usable deadline: {deadline!r}")
+    return max(0.0, at - now - RESULT_MARGIN_S)
+
+
+def _harness_args_field(spec: dict) -> list[str]:
+    """The caller's harness arguments: JSON, a list of strings (the dispatcher checked them)."""
+    args = json.loads(spec.get("harness_args") or "[]")
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ValueError("harness_args must be a JSON list of strings")
+    return args
+
+
 def run_task(spec: dict) -> dict:
     """Check out a ref (or a pull request head) and ask Bedrock about it. Never raises —
     each stage's failure is captured so callers see exactly what worked."""
@@ -646,6 +669,24 @@ def run_task(spec: dict) -> dict:
 
         if not model:
             result["errors"]["bedrock"] = "no model configured (set BEDROCK_DEFAULT_MODEL_ID or pass 'model')"
+            return result
+
+        if spec.get("harness") == "claude-code":
+            try:
+                args = _harness_args_field(spec)
+                limit = harness_time_limit(spec.get("deadline"), time.time())
+            except ValueError as exc:
+                result["errors"]["harness"] = _error_text(exc)
+                return result
+            try:
+                outcome = claude_harness.run(task, args, model, limit)
+            except (OSError, ValueError) as exc:
+                # Claude Code could not be started, or its output not written: still an
+                # answer, so task.py prints a result rather than nothing.
+                result["errors"]["harness"] = _error_text(exc)
+                return result
+            result["errors"].update(outcome.pop("errors", {}))
+            result.update(outcome)
             return result
 
         try:
