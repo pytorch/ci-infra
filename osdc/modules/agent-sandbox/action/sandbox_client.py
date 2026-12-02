@@ -185,6 +185,19 @@ def _error_payload(exc: urllib.error.HTTPError) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+# Error keys that do not fail the step, by where they came from.
+WARNING_ERRORS = frozenset({"dispatcher.effects", "dispatcher.outputs", "task.effects"})
+
+
+def _errors(errors, source: str) -> dict:
+    """`errors` keyed `<source>.<key>`; anything but a dict is an error of its own."""
+    if not errors:
+        return {}
+    if not isinstance(errors, dict):
+        return {source: errors}
+    return {f"{source}.{key}": value for key, value in errors.items()}
+
+
 def write_outputs(path: str, outputs: dict[str, str]) -> None:
     """Append to $GITHUB_OUTPUT, using a random heredoc delimiter so a report cannot end
     the value early and inject further outputs."""
@@ -228,27 +241,31 @@ def main(env: dict | None = None, opener=None, token_opener=None) -> int:
     fd, result_file = tempfile.mkstemp(prefix="agent-sandbox-", suffix=".json", dir=env.get("RUNNER_TEMP") or None)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(payload, handle)
-    # The id is task-controlled on a waited run (the result is spread over it), so only a
-    # well-formed one reaches an output or the log: a caller may interpolate the output
-    # into a script.
+    # The dispatcher builds the envelope and nests what the task printed under `result`,
+    # but the id is still checked before it reaches an output or the log: a caller may
+    # interpolate the output into a script.
     task_id = payload.get("task_id")
     well_formed = isinstance(task_id, str) and TASK_ID_RE.fullmatch(task_id) is not None
     outputs = {"task-id": task_id if well_formed else "", "result-file": result_file}
+    result = payload.get("result")
+    result = result if isinstance(result, dict) else {}
     if status == 200:
-        outputs["report"] = str(payload.get("report", ""))
+        outputs["report"] = str(result.get("report", ""))
     output_path = env.get("GITHUB_OUTPUT")
     if output_path:
         write_outputs(output_path, outputs)
 
-    errors = payload.get("errors") or {}
-    errors = errors if isinstance(errors, dict) else {"result": errors}
-    # A rejected proposal is a diagnostic, not a failed run: the effects that passed
-    # screening are still valid, and failing here would stop the apply step.
-    if status == 200 and "effects" in errors:
-        print(
-            f"::warning::{_command_data('some proposed effects were rejected: ' + str(errors['effects']))}", flush=True
-        )
-    fatal = {k: v for k, v in errors.items() if k != "effects"}
+    # The dispatcher's errors, and the task's own under `result`, keyed by where they came
+    # from so a reader can tell "the dispatcher could not run it" from "the clone failed".
+    errors = {**_errors(payload.get("errors"), "dispatcher"), **_errors(result.get("errors"), "task")}
+    # Diagnostics, not a failed run, matching what screening lets through: rejected or
+    # dropped proposals (the accepted effects are still valid) and output files that
+    # could not all be collected (that happens after the agent proposed). Failing here
+    # would stop the apply step.
+    warnings = {k: v for k, v in errors.items() if k in WARNING_ERRORS}
+    if status == 200 and warnings:
+        print(f"::warning::{_command_data('the task finished with warnings: ' + json.dumps(warnings))}", flush=True)
+    fatal = {k: v for k, v in errors.items() if k not in warnings}
     if status == 200 and fatal:
         print(f"::error::{_command_data('the task reported errors: ' + json.dumps(fatal))}", flush=True)
         return 1

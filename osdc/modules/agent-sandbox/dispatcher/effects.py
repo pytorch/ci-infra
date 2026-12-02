@@ -44,40 +44,43 @@ def _text(value, limit_bytes: int) -> str | None:
     return value
 
 
-def screen(result: dict, grant) -> dict:
-    """Replace result["effects"] with the proposals the Grant allows; say why the rest
-    were dropped in result["errors"]["effects"]. Returns the same dict. Never raises: a
-    malformed result must not escape the task lifecycle and strand its slot.
+def screen(result: dict, grant, run_errors: dict | None = None) -> tuple[list | None, str]:
+    """Take the proposals out of the task's result and keep those the Grant allows.
+
+    Returns (accepted, why the rest were dropped). `accepted` is None when the task
+    proposed nothing. `run_errors` are the dispatcher's own errors for the run. Never
+    raises: a malformed result must not escape the task lifecycle and strand its slot.
 
     The commit comes from the GRANT, never from the task: effects are allowed only when
     the caller asked for a commit sha, and only when the task reports having checked out
     exactly that commit. A task claiming another commit gets nothing.
     """
     try:
-        return _screen(result, grant)
+        return _screen(result, grant, run_errors or {})
     except Exception as exc:
-        result.pop("effects", None)
-        result["errors"] = result.get("errors") if isinstance(result.get("errors"), dict) else {}
-        result["errors"]["effects"] = f"effects dropped: {type(exc).__name__}"
-        result["effects"] = []
-        return result
+        if isinstance(result, dict):
+            result.pop("effects", None)
+        return [], f"effects dropped: {type(exc).__name__}"
 
 
-def _screen(result: dict, grant) -> dict:
+def _screen(result: dict, grant, run_errors: dict) -> tuple[list | None, str]:
     proposals = result.pop("effects", None)
     if proposals is None:
-        return result
-    errors = result.get("errors")
-    if not isinstance(errors, dict):
-        # Malformed errors are still errors; keep them, under a key of their own.
-        result["errors"] = {"result": errors} if errors else {}
+        return None, ""
+    task_errors = result.get("errors")
+    # Malformed errors are still errors. The task's own `effects` entry is not: it says
+    # why the task itself dropped proposals. Nor is `outputs`: collecting files after the
+    # run cannot change what the agent saw when it proposed.
+    failed = any(key not in ("effects", "outputs") for key in run_errors) or (
+        any(key != "effects" for key in task_errors) if isinstance(task_errors, dict) else bool(task_errors)
+    )
     allowed = {e.kind: e for e in grant.effects}
     pinned = grant.ref if SHA_RE.fullmatch(grant.ref or "") else ""
     accepted, rejected = [], []
     if not isinstance(proposals, list):
         rejected.append("effects must be a list")
         proposals = []
-    if proposals and any(key != "effects" for key in result["errors"]):
+    if proposals and failed:
         # Only a clean run writes: an agent, model, clone or dispatch error means the
         # proposals were made on an incomplete picture.
         rejected.append("the run reported errors, so its proposals are dropped")
@@ -122,7 +125,4 @@ def _screen(result: dict, grant) -> dict:
                 continue
             effect.update(name=spec.name, conclusion=conclusion, title=title)
         accepted.append(effect)
-    result["effects"] = accepted
-    if rejected:
-        result["errors"]["effects"] = "; ".join(rejected)[:4000]
-    return result
+    return accepted, "; ".join(rejected)[:4000]

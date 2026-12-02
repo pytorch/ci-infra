@@ -44,6 +44,9 @@ MAX_EFFECT_BYTES = 65536
 # ceiling times MAX_CONCURRENT_TASKS (6) must stay well inside its 512Mi limit.
 MAX_INPUT_FILES_CEILING = 256
 MAX_INPUT_BYTES_CEILING = 8 * 1024 * 1024
+# The same for a task's output files, which the dispatcher holds from the end of the run
+# until the /run response is sent: 6 x (8 + 32) MiB stays far inside 512Mi.
+MAX_OUTPUT_BYTES_CEILING = 32 * 1024 * 1024
 
 
 class ManifestError(ValueError):
@@ -58,6 +61,14 @@ class InputLimits:
     max_count: int = 32
     max_bytes: int = 1024 * 1024  # one file
     max_total_bytes: int = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class OutputLimits:
+    """How much a task may return as files from /workspace/outputs. The default leaves
+    room for PR review's transcript, the largest file it returns."""
+
+    max_total_bytes: int = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -104,6 +115,8 @@ class Manifest:
     runner_environments: frozenset[str] = frozenset({"self-hosted"})
     # Files a caller may send with /run (sandbox.input_files).
     input_limits: InputLimits = InputLimits()
+    # Files a task may return (sandbox.output_files).
+    output_limits: OutputLimits = OutputLimits()
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -171,6 +184,12 @@ def _input_limits(value, where: str) -> InputLimits:
     return limits
 
 
+def _output_limits(value, where: str) -> OutputLimits:
+    region = _mapping(value, where, {"max_total_bytes"}, set())
+    total = region.get("max_total_bytes", OutputLimits().max_total_bytes)
+    return OutputLimits(max_total_bytes=_limit(total, f"{where}.max_total_bytes", MAX_OUTPUT_BYTES_CEILING))
+
+
 def _effect(entry, where: str) -> EffectSpec:
     entry = _mapping(entry, where, {"effect", "max_bytes", "name", "conclusions"}, {"effect"})
     kind = _string(entry["effect"], f"{where}.effect")
@@ -233,8 +252,9 @@ def parse(document, expected_name: str) -> Manifest:
         model_region = _mapping(top["model"], f"{name}.model", {"id"}, {"id"})
         model = _string(model_region["id"], f"{name}.model.id", allow_empty=True)
 
-    sandbox = _mapping(top["sandbox"], f"{name}.sandbox", {"repos", "input_files"}, {"repos"})
+    sandbox = _mapping(top["sandbox"], f"{name}.sandbox", {"repos", "input_files", "output_files"}, {"repos"})
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
+    output_limits = _output_limits(sandbox.get("output_files", {}), f"{name}.sandbox.output_files")
 
     effects: tuple[EffectSpec, ...] = ()
     if "capabilities" in top:
@@ -258,6 +278,7 @@ def parse(document, expected_name: str) -> Manifest:
         effects=effects,
         runner_environments=runners,
         input_limits=input_limits,
+        output_limits=output_limits,
     )
 
 

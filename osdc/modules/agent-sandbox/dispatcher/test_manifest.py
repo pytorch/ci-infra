@@ -280,3 +280,24 @@ def test_input_files_out_of_range_or_misspelled_are_errors(region, match):
     """The ceilings exist because the dispatcher holds a task's inputs in memory."""
     with pytest.raises(ManifestError, match=match):
         manifest.parse(mutated("sandbox.input_files", region), "example")
+
+
+def test_output_files_default_to_16_mib_and_may_rise_to_the_ceiling():
+    assert manifest.parse(GOOD, "example").output_limits == manifest.OutputLimits(16 * 1024 * 1024)
+    region = {"max_total_bytes": manifest.MAX_OUTPUT_BYTES_CEILING}
+    assert manifest.parse(mutated("sandbox.output_files", region), "example").output_limits.max_total_bytes == (
+        manifest.MAX_OUTPUT_BYTES_CEILING
+    )
+
+
+@pytest.mark.parametrize(
+    ("region", "match"),
+    [
+        ({"max_total_bytes": manifest.MAX_OUTPUT_BYTES_CEILING + 1}, "must be an integer"),
+        ({"max_total_bytes": 0}, "must be an integer"),
+        ({"max_count": 1}, "unknown key"),
+    ],
+)
+def test_output_files_out_of_range_or_misspelled_are_errors(region, match):
+    with pytest.raises(ManifestError, match=match):
+        manifest.parse(mutated("sandbox.output_files", region), "example")
