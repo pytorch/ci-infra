@@ -3,6 +3,13 @@
 # PyTorch builds — a 56GB node OOM-kills at MAX_JOBS=24, while 768GB comfortably
 # feeds ~192 parallel compile jobs. The hourly incremental build job pins here via
 # nodeSelector NodeType=build (no GpuType label, so reservation/warm pods never land here).
+
+locals {
+  # prod-east1 is the spot-only experimental cluster; its always-on build node sat
+  # idle. The ASG and launch template stay (size 0) so state addresses are unchanged.
+  build_node_count = terraform.workspace == "prod-east1" ? 0 : 1
+}
+
 resource "aws_launch_template" "build_launch_template" {
   name_prefix   = "${var.prefix}-build-"
   image_id      = data.aws_ami.eks_gpu_ami_x86_64.id
@@ -57,9 +64,9 @@ resource "aws_autoscaling_group" "build_nodes" {
   health_check_type         = "EC2"
   health_check_grace_period = 300
 
-  min_size         = 1
-  max_size         = 1
-  desired_capacity = 1
+  min_size         = local.build_node_count
+  max_size         = local.build_node_count
+  desired_capacity = local.build_node_count
 
   launch_template {
     id      = aws_launch_template.build_launch_template.id
