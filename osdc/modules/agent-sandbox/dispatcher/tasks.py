@@ -17,10 +17,12 @@ import os
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 
 import effects
 import kube
 import sandboxd
+import sandboxd_files
 
 # Per replica. The namespace ResourceQuota is the cluster-wide bound — this exists so a
 # caller gets a clean 429 instead of a wall of claims the quota then rejects one by one.
@@ -36,13 +38,26 @@ STDERR_LIMIT = 64 * 1024
 STDERR_QUOTE_CHARS = 500
 # Beyond the task's own time limit: sandboxd waits up to 10s to clean up a timed-out task.
 RPC_GRACE_S = 15
+# Where input files land, relative to sandboxd's root (/workspace): /workspace/inputs/<name>.
+INPUT_DIR = "inputs"
+
+
+@dataclass(frozen=True)
+class InputFile:
+    """A file the caller sent with /run. `name` is a plain file name (http_api checks it)."""
+
+    name: str
+    data: bytes
+    sha256: str
+
 
 _TASKS: dict[str, dict] = {}
 _TASKS_LOCK = threading.Lock()
 
 
-def _run_to_completion(task_id: str, grant) -> dict:
-    """Claim a sandbox, run the task in it, return the result. Never raises.
+def _run_to_completion(task_id: str, grant, inputs: tuple[InputFile, ...] = ()) -> dict:
+    """Claim a sandbox, write the input files into it, run the task, return the result.
+    Never raises.
 
     Underscored because it does not release the slot start_task() reserved; going through
     run_and_record() is what does. A caller that paired start_task() with this one would
@@ -70,6 +85,13 @@ def _run_to_completion(task_id: str, grant) -> dict:
                 pod_ip = detail
             else:
                 time.sleep(POLL_INTERVAL_S)
+
+        # Before the task starts, through sandboxd's file API: the task reads them as files,
+        # never as env, so they are not bound by env limits or visible in the process list.
+        for f in inputs:
+            if time.monotonic() > deadline:
+                return {"errors": {"dispatch": f"task did not finish within {kube.TASK_DEADLINE_S}s"}}
+            sandboxd_files.write_file(pod_ip, f"{INPUT_DIR}/{f.name}", f.data)
 
         remaining = int(deadline - time.monotonic())
         if remaining < 1:
@@ -137,9 +159,10 @@ def _fail(result: dict, why: str) -> dict:
 
 
 def _running_locked() -> int:
-    """Tasks in flight. Callers hold _TASKS_LOCK, which is not reentrant, so this cannot
-    go through slots_in_use()."""
-    return sum(1 for t in _TASKS.values() if t["state"] == "running")
+    """Slots taken: tasks in flight, and finished ones whose response is still being sent
+    (`held`). Callers hold _TASKS_LOCK, which is not reentrant, so this cannot go through
+    slots_in_use()."""
+    return sum(1 for t in _TASKS.values() if t["state"] == "running" or t.get("held"))
 
 
 def _prune_locked(now: float) -> None:
@@ -154,18 +177,40 @@ def _prune_locked(now: float) -> None:
         del _TASKS[tid]
 
 
-def _finish(task_id: str, result: dict) -> None:
+def _finish(task_id: str, result: dict, hold: bool = False) -> None:
     with _TASKS_LOCK:
         # The owner is carried across rather than dropped: this entry replaces the
         # running one, and losing the field here would make every finished task
         # readable by any caller.
         owner = _TASKS.get(task_id, {}).get("owner", "")
-        _TASKS[task_id] = {"state": "done", "result": result, "finished_at": time.monotonic(), "owner": owner}
+        _TASKS[task_id] = {
+            "state": "done",
+            "result": result,
+            "finished_at": time.monotonic(),
+            "owner": owner,
+            "held": hold,
+        }
 
 
 def slots_in_use() -> int:
     with _TASKS_LOCK:
         return _running_locked()
+
+
+def abandon(task_id: str) -> None:
+    """Give back the slot start_task() reserved, for a task that will not run (its upload
+    was refused). Call it only before the task is started: a started task is "running"
+    too, and would be dropped."""
+    with _TASKS_LOCK:
+        if _TASKS.get(task_id, {}).get("state") == "running":
+            del _TASKS[task_id]
+
+
+def release(task_id: str) -> None:
+    """Give back the slot a finished task held while its response was sent (hold=True)."""
+    with _TASKS_LOCK:
+        if task_id in _TASKS:
+            _TASKS[task_id]["held"] = False
 
 
 def start_task(owner: str) -> str | None:
@@ -219,8 +264,10 @@ def status(task_id: str, owner: str) -> dict | None:
         return {"state": "done", "task_id": task_id, **task["result"]}
 
 
-def run_and_record(task_id: str, grant) -> dict:
-    """Run the task and store its result so /status can answer for it afterwards.
+def run_and_record(task_id: str, grant, inputs: tuple[InputFile, ...] = (), hold: bool = False) -> dict:
+    """Run the task and store its result so /status can answer for it afterwards. With
+    `hold`, the task keeps its slot until release(): the caller still holds memory for
+    it (its inputs, the response it is sending).
 
     KNOWN GAP (deferred, see README § Limitations "A slot can leak for the life of the
     pod"): the slot start_task() reserved is released only by reaching _finish() below,
@@ -237,14 +284,24 @@ def run_and_record(task_id: str, grant) -> dict:
     propagates to the caller. Reachability is low, the loss is permanent.
     """
     # Proposed writes are screened against the Grant before anyone can read them back.
-    result = effects.screen(_run_to_completion(task_id, grant), grant)
-    _finish(task_id, result)
+    result = effects.screen(_run_to_completion(task_id, grant, inputs), grant)
+    _finish(task_id, result, hold)
     return result
 
 
-def run_in_background(task_id: str, grant) -> None:
+def run_in_background(task_id: str, grant, handed_over: list) -> None:
+    """Run the task on its own thread. `handed_over` is a one-item list holding the input
+    files, which the thread takes out, so nothing else keeps them; the slot is held until
+    the run has returned and dropped them, so the slot count bounds their memory here too."""
     # KNOWN GAP, and a SEPARATE fix site from run_and_record()'s: if start() itself
     # fails (thread exhaustion, interpreter shutdown) the slot start_task() reserved is
     # already taken and no thread exists to release it. Cleanup has to live here or in
     # the caller, not in the runner.
-    threading.Thread(target=run_and_record, args=(task_id, grant), daemon=True).start()
+
+    def work() -> None:
+        try:
+            run_and_record(task_id, grant, handed_over.pop(), hold=True)
+        finally:
+            release(task_id)
+
+    threading.Thread(target=work, daemon=True).start()
