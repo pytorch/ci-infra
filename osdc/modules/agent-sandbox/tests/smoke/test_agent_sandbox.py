@@ -617,11 +617,12 @@ class TestAgentSandboxNetworkPolicies:
 
     def test_dispatcher_egress_has_no_internet_path(self) -> None:
         """The dispatcher is the component with RBAC, so it is the one that must not be
-        able to reach the internet — only DNS, the API server, and task pods' sandboxd."""
+        able to reach the internet — only DNS, the API server, and task pods' sandboxd
+        (process API on 9090, file API on 8080)."""
         np = run_kubectl(["get", "networkpolicy", "sandbox-dispatcher-egress"], namespace=NAMESPACE)
         rules = np["spec"].get("egress", [])
         ports = {(p.get("protocol", "TCP"), p["port"]) for rule in rules for p in rule.get("ports", [])}
-        assert ports == {("UDP", 53), ("TCP", 53), ("TCP", 443), ("TCP", 9090)}, (
+        assert ports == {("UDP", 53), ("TCP", 53), ("TCP", 443), ("TCP", 8080), ("TCP", 9090)}, (
             f"dispatcher egress must be DNS, the API server and sandboxd; got {sorted(ports)}."
         )
         cidrs = {t["ipBlock"]["cidr"] for rule in rules for t in rule.get("to", []) if "ipBlock" in t}
@@ -630,6 +631,9 @@ class TestAgentSandboxNetworkPolicies:
             f"dispatcher egress must not include a default route — that is an exfiltration path; got {cidrs}."
         )
         sandboxd_rule = next(r for r in rules if any(p["port"] == 9090 for p in r.get("ports", [])))
+        assert {p["port"] for p in sandboxd_rule["ports"]} == {9090, 8080}, (
+            "sandboxd's file API (8080) must go to task pods only, in the same rule as 9090."
+        )
         assert sandboxd_rule["to"] == [{"podSelector": {"matchLabels": {"app": "sandbox-task"}}}]
 
     def test_only_the_dispatcher_can_reach_sandboxd(self) -> None:
@@ -640,7 +644,7 @@ class TestAgentSandboxNetworkPolicies:
         assert np["spec"]["ingress"] == [
             {
                 "from": [{"podSelector": {"matchLabels": {"app": "sandbox-dispatcher"}}}],
-                "ports": [{"protocol": "TCP", "port": 9090}],
+                "ports": [{"protocol": "TCP", "port": 9090}, {"protocol": "TCP", "port": 8080}],
             }
         ]
 
