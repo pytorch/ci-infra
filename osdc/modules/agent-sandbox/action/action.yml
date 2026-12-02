@@ -36,6 +36,14 @@ inputs:
     description: Optional full 40-character lowercase base commit sha; the task is given the diff from it to ref (pass the merge base)
     required: false
     default: ""
+  input-files:
+    description: Runner paths, one per line, sent with the request; each lands at /workspace/inputs/<basename> in the task pod (the manifest's sandbox.input_files caps them)
+    required: false
+    default: ""
+  outputs-dir:
+    description: Where to write the files the task returns from /workspace/outputs (default a new directory under RUNNER_TEMP); only with wait true
+    required: false
+    default: ""
   wait:
     description: "true: wait for the result; false: return the task id at once"
     required: false
@@ -72,8 +80,20 @@ outputs:
     description: The agent's report (only when wait is true). Past 128 KiB it cannot be passed through env; read result-file instead
     value: ${{ steps.run.outputs.report }}
   result-file:
-    description: Path to the full /run response as JSON
+    description: Path to the full /run response envelope as JSON
     value: ${{ steps.run.outputs.result-file }}
+  outputs-dir:
+    description: Directory holding the files the task returned (wait true only)
+    value: ${{ steps.run.outputs.outputs-dir }}
+  conclusion:
+    description: "success or failure, as claude-code-base-action reports it (wait true only)"
+    value: ${{ steps.run.outputs.conclusion }}
+  execution_file:
+    description: Path to the task's outputs/execution.json, when it wrote one (claude-code-base-action's name)
+    value: ${{ steps.run.outputs.execution_file }}
+  structured_output:
+    description: The JSON in the task's outputs/structured_output.json, when it wrote one (claude-code-base-action's name)
+    value: ${{ steps.run.outputs.structured_output }}
 runs:
   using: composite
   steps:
@@ -87,6 +107,8 @@ runs:
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_REF: ${{ inputs.ref }}
         INPUT_BASE: ${{ inputs.base }}
+        INPUT_INPUT_FILES: ${{ inputs.input-files }}
+        INPUT_OUTPUTS_DIR: ${{ inputs.outputs-dir }}
         INPUT_WAIT: ${{ inputs.wait }}
         INPUT_APPLY_EFFECTS: ${{ inputs.apply-effects }}
         INPUT_ENDPOINT: ${{ inputs.endpoint }}

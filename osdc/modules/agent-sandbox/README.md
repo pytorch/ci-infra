@@ -405,7 +405,8 @@ granted but not routed fetches anonymously and 404s, routed but not allowlisted 
 ## Calling it from a workflow
 
 `action/` is a composite action that mints the job's OIDC token, calls `/run` under a
-manifest, and exposes `task-id`, `report` and `result-file` as outputs. It retries only a
+manifest, and exposes `task-id`, `report`, `result-file` (the envelope as JSON) and, on a
+waited run, `outputs-dir`, `conclusion`, `execution_file` and `structured_output`. It retries only a
 `429` (jittered backoff under `max-wait` seconds), never a failure after the task was
 admitted. Pin it by commit sha; it runs with the calling job's identity.
 
@@ -427,6 +428,28 @@ steps:
   - run: jq -r .result.report "$RESULT_FILE" >> "$GITHUB_STEP_SUMMARY"
     env:
       RESULT_FILE: ${{ steps.sandbox.outputs.result-file }}
+```
+
+Input files go up with `input-files` (runner paths, one per line; each lands at
+`/workspace/inputs/<basename>`). On a waited run the files the task left in
+`/workspace/outputs` come back to `outputs-dir` (a fresh directory under `RUNNER_TEMP` by
+default; one you name must be empty), each checked against the size and sha256 the
+envelope lists. The action also sets claude-code-base-action's outputs from them, so a
+workflow can swap that action for this one without changing later steps: `conclusion`,
+`execution_file` (the task's `execution.json`) and `structured_output` (the JSON in its
+`structured_output.json`).
+
+```yaml
+  - uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@<sha>
+    id: review
+    with:
+      manifest: ciforge-pr-review
+      ref: ${{ needs.prepare.outputs.head_sha }}
+      input-files: |
+        /tmp/pr-diff.txt
+        /tmp/pr-comments.json
+      task: Review the change described in /workspace/inputs.
+  - run: jq . "${{ steps.review.outputs.execution_file }}" > /dev/null
 ```
 
 To review a pull request, pass its head sha as `ref` (or `refs/pull/<n>/head`, the ref
