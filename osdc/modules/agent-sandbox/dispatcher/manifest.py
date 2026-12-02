@@ -39,10 +39,25 @@ CHECK_CONCLUSIONS = frozenset({"success", "failure", "neutral"})
 RUNNER_ENVIRONMENTS = frozenset({"self-hosted", "github-hosted"})
 # GitHub's own limits: a comment body and a check-run summary are both capped near 64 KiB.
 MAX_EFFECT_BYTES = 65536
+# What a manifest may raise its input-file limits to. The dispatcher holds a task's inputs
+# in memory from the upload until they are written to the pod, one task per slot, so the
+# ceiling times MAX_CONCURRENT_TASKS (6) must stay well inside its 512Mi limit.
+MAX_INPUT_FILES_CEILING = 256
+MAX_INPUT_BYTES_CEILING = 8 * 1024 * 1024
 
 
 class ManifestError(ValueError):
     """A manifest is malformed or carries a key the schema does not define."""
+
+
+@dataclass(frozen=True)
+class InputLimits:
+    """How many files a caller may send with /run, and how large. The defaults fit
+    PR review with room to spare (its largest measured input set was ~0.4 MB)."""
+
+    max_count: int = 32
+    max_bytes: int = 1024 * 1024  # one file
+    max_total_bytes: int = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -87,6 +102,8 @@ class Manifest:
     # Runners a caller may run on. Self-hosted by default, because /run is reachable only
     # from the OSDC arc-runners until there is a public endpoint.
     runner_environments: frozenset[str] = frozenset({"self-hosted"})
+    # Files a caller may send with /run (sandbox.input_files).
+    input_limits: InputLimits = InputLimits()
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -130,6 +147,28 @@ def _client_repo(entry, where: str) -> ClientRepo:
         repository_id=_string(entry["repository_id"], f"{where}.repository_id", ID_RE),
         repository_owner_id=_string(entry["repository_owner_id"], f"{where}.repository_owner_id", ID_RE),
     )
+
+
+def _limit(value, where: str, ceiling: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value <= ceiling:
+        raise ManifestError(f"{where}: must be an integer in 1..{ceiling}")
+    return value
+
+
+def _input_limits(value, where: str) -> InputLimits:
+    keys = {"max_count", "max_bytes", "max_total_bytes"}
+    region = _mapping(value, where, keys, set())
+    default = InputLimits()
+    limits = InputLimits(
+        max_count=_limit(region.get("max_count", default.max_count), f"{where}.max_count", MAX_INPUT_FILES_CEILING),
+        max_bytes=_limit(region.get("max_bytes", default.max_bytes), f"{where}.max_bytes", MAX_INPUT_BYTES_CEILING),
+        max_total_bytes=_limit(
+            region.get("max_total_bytes", default.max_total_bytes), f"{where}.max_total_bytes", MAX_INPUT_BYTES_CEILING
+        ),
+    )
+    if limits.max_bytes > limits.max_total_bytes:
+        raise ManifestError(f"{where}: max_bytes is larger than max_total_bytes")
+    return limits
 
 
 def _effect(entry, where: str) -> EffectSpec:
@@ -194,7 +233,8 @@ def parse(document, expected_name: str) -> Manifest:
         model_region = _mapping(top["model"], f"{name}.model", {"id"}, {"id"})
         model = _string(model_region["id"], f"{name}.model.id", allow_empty=True)
 
-    sandbox = _mapping(top["sandbox"], f"{name}.sandbox", {"repos"}, {"repos"})
+    sandbox = _mapping(top["sandbox"], f"{name}.sandbox", {"repos", "input_files"}, {"repos"})
+    input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
 
     effects: tuple[EffectSpec, ...] = ()
     if "capabilities" in top:
@@ -217,6 +257,7 @@ def parse(document, expected_name: str) -> Manifest:
         sandbox_repos=tuple(_string_list(sandbox["repos"], f"{name}.sandbox.repos", REPO_RE)),
         effects=effects,
         runner_environments=runners,
+        input_limits=input_limits,
     )
 
 

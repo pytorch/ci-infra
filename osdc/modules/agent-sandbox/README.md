@@ -120,6 +120,23 @@ N task pods, 3 fit per fleet node, and a pending pod adds one. The ceiling is
   Karpenter node. `"wait": false` returns `202 {"task_id"}` instead.
   `top_level` is the clone's real top-level listing, which is also fed to the
   model — an empty one means the report was not grounded in the repo.
+- **Input files.** `POST /run` also takes `multipart/form-data`: the JSON request above
+  as the first part, named `request` (same 64 KiB cap), then one part named `file` per
+  input file, each with a plain `filename` (`[A-Za-z0-9][A-Za-z0-9._-]*`, at most 128
+  characters, no directories). Before the task starts, the dispatcher writes each one to
+  `/workspace/inputs/<filename>` in the task pod through `sandboxd`'s file API (`:8080`),
+  so files are not bound by env or argument limits. The manifest's `sandbox.input_files`
+  caps them: by default 32 files, 1 MiB each, 4 MiB in all. They are checked as they are
+  read, after the caller is authorized and a slot is reserved (so the slot count bounds
+  the memory uploads hold); a file past a cap is a `413`, and the rest of the body is read
+  and dropped so the client still gets the answer. Each file's sha256 is logged with the
+  task.
+
+  ```
+  curl -fsS -m 900 "$SANDBOX/run" -H "Authorization: Bearer $(token)" \
+    -F 'request={"manifest":"ciforge-experiments","task":"Review /workspace/inputs/pr.diff"}' \
+    -F 'file=@pr.diff'
+  ```
 - `GET /status/<task_id>?manifest=<name>` → `{"state":"running"}` or
   `{"state":"done", …result}`. Results are kept in memory for an hour after the task
   finishes. A task is owned by its caller *and* manifest; one belonging to anyone else
@@ -147,6 +164,10 @@ model:
   id: us.anthropic.claude-opus-5-5   # optional; empty = the dispatcher's default
 sandbox:
   repos: [pytorch/ciforge, pytorch/pytorch]   # repos the task may clone; first = default
+  input_files:               # optional; these are the defaults
+    max_count: 32
+    max_bytes: 1048576       # one file
+    max_total_bytes: 4194304
 ```
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a

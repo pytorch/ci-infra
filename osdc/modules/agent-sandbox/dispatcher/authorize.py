@@ -20,7 +20,9 @@ against the Grant so a caller is told it was overruled, and neither reaches the 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+import manifest as manifest_schema
 
 # What an unauthenticated caller gets if REQUIRE_AUTH is rolled back to false.
 # Authenticated callers get their manifest's values instead.
@@ -60,6 +62,9 @@ class Grant:
     # Writes the run may propose (manifest.EffectSpec). Empty for the unauthenticated
     # path and for read-only manifests.
     effects: tuple = ()
+    # How many files the caller may send with /run, and how large. The defaults for the
+    # unauthenticated path.
+    input_limits: manifest_schema.InputLimits = field(default_factory=manifest_schema.InputLimits)
 
     @property
     def owner(self) -> str:
@@ -176,4 +181,5 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         pr=pr,
         base=base,
         effects=manifest.effects,
+        input_limits=manifest.input_limits,
     )
