@@ -25,13 +25,14 @@ import sys
 import time
 
 import metrics as m
-from discovery import build_node_states, discover_managed_nodes
+from discovery import build_node_states, discover_managed_nodes, discover_managed_pools
 from lightkube import ApiError, Client
 from models import LABEL_NODE_FLEET, Config, NodeState
 from packing import _count_spare_nodes, compute_taints, select_reserved_nodes
 from phantom import apply_pending_phantom_load
 from prometheus_client import start_http_server
 from reservations import cleanup_reservations, reconcile_reservations
+from stuck_init import reclaim_stuck_nodes
 from taints import (
     apply_taint,
     check_pending_pods,
@@ -371,6 +372,11 @@ def main() -> int:
         cfg.pending_pod_max_age_seconds,
         cfg.pending_pod_min_age_seconds,
     )
+    log.info(
+        "Stuck-init reclaim: max_age=%ds (0 = off), max_per_hour=%d",
+        cfg.stuck_init_max_age,
+        cfg.stuck_init_max_per_hour,
+    )
 
     # Expose Prometheus metrics on :8080/metrics. Bind ::0 so the socket
     # accepts both IPv6 and IPv4-mapped IPv6 connections — the pod has
@@ -400,6 +406,7 @@ def main() -> int:
     # process memory — restart clears the floor, which is fine because the
     # next reconcile rebuilds it from observed load.
     peak_history: dict[str, list[tuple[float, int]]] = {}
+    reclaim_times: list[float] = []
 
     def handle_signal(signum, frame):
         nonlocal shutdown
@@ -429,6 +436,11 @@ def main() -> int:
         except Exception:
             m.reconcile_cycles_total.labels(status="error").inc()
             log.exception("Reconciliation failed (will retry next cycle)")
+
+        try:
+            reclaim_stuck_nodes(client, cfg, discover_managed_pools(client, cfg), reclaim_times)
+        except Exception:
+            log.exception("Stuck-init reclaim failed (will retry next cycle)")
 
         for _ in range(cfg.interval * 10):
             if shutdown:

@@ -74,6 +74,12 @@ reserved_nodes = Gauge(
     ["nodepool"],
 )
 
+stuck_init_nodes = Gauge(
+    "node_compactor_stuck_init_nodes",
+    "Registered nodes still not initialized past COMPACTOR_STUCK_INIT_MAX_AGE",
+    ["nodepool"],
+)
+
 # --- Counters ---
 
 reconcile_cycles_total = Counter(
@@ -115,6 +121,12 @@ fleet_cooldown_remaining = Gauge(
     "compactor_fleet_cooldown_remaining_seconds",
     "Seconds remaining in fleet cooldown",
     ["fleet"],
+)
+
+stuck_init_reclaims_total = Counter(
+    "node_compactor_stuck_init_reclaims_total",
+    "NodeClaims deleted because their node never finished node-init",
+    ["nodepool", "status"],
 )
 
 # --- Histogram ---
