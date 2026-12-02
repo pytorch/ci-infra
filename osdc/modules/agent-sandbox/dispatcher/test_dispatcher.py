@@ -11,6 +11,7 @@ dispatcher carried, against the same behaviour, which is what makes the split re
 as a move rather than a rewrite.
 """
 
+import dataclasses
 import datetime
 import importlib.util
 import json
@@ -30,6 +31,7 @@ import effects
 import http_api
 import jwt
 import kube
+import manifest
 import oidc
 import pytest
 import sandboxd
@@ -300,6 +302,26 @@ class TestTaskEnv:
         assert set(kube.task_env(a_grant(), 0)) - {"GIT_PROXY"} == reads
 
 
+class TestTrustedFilesEnv:
+    def test_a_grant_without_trusted_files_sends_none(self):
+        assert kube.task_env(a_grant(), 0)["SANDBOX_TRUSTED_FILES"] == ""
+
+    def test_the_manifests_trusted_files_reach_the_task(self):
+        grant = dataclasses.replace(a_grant(), trusted_files=(manifest.TrustedFile("a/b", ".claude/b"),))
+        assert json.loads(kube.task_env(grant, 0)["SANDBOX_TRUSTED_FILES"]) == [{"path": "a/b", "to": ".claude/b"}]
+
+
+class TestWorkspaceLayout:
+    def test_the_task_starts_in_a_directory_the_agent_image_makes(self):
+        """sandboxd needs the cwd to exist; the image makes it, empty, beside the checkout."""
+        dockerfile = (Path(__file__).resolve().parent.parent / "agent" / "Dockerfile").read_text()
+        assert tasks.TASK_CWD == "/workspace/run"
+        made = re.search(r"RUN mkdir -p ([^\\\n]+)", dockerfile).group(1).split()
+        for directory in (tasks.TASK_CWD, "/workspace/repo", "/workspace/inputs", "/workspace/outputs"):
+            assert directory in made
+        assert "ENV HOME=/home/sandbox" in dockerfile
+
+
 class TestGitProxy:
     def _env(self, grant):
         return kube.task_env(grant, 0)
@@ -346,6 +368,7 @@ class TestGitProxy:
             "SIGV4_PROXY",
             "GIT_PROXY",  # an ADDRESS. The credential stays in the proxy.
             "BEDROCK_DEFAULT_MODEL_ID",
+            "SANDBOX_TRUSTED_FILES",  # repository paths from the manifest, no content
             "SANDBOX_REPO",
             "SANDBOX_REF",
             "SANDBOX_TASK",

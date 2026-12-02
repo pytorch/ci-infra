@@ -186,6 +186,9 @@ sandbox:
     max_total_bytes: 4194304
   output_files:              # optional; the default
     max_total_bytes: 16777216
+  trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
+    - path: .agents/skills/pr-review
+      to: .claude/skills/pr-review
 ```
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a
@@ -429,6 +432,27 @@ steps:
 To review a pull request, pass its head sha as `ref` (or `refs/pull/<n>/head`, the ref
 the dispatcher checks out when given a `pr` number) and the merge base as `base`, so the
 agent is given the diff.
+
+## The task's filesystem, and trusted files
+
+`sandboxd`'s root is `/workspace`. The repository is checked out at `/workspace/repo`;
+input files arrive in `/workspace/inputs`; whatever the task leaves in
+`/workspace/outputs` is returned; and the task process starts in `/workspace/run`, which
+is empty. Keeping the working directory apart from the checkout means settings the
+reviewed code ships for an agent harness (its own `.claude/`, say) are not picked up as
+the harness's own.
+
+A manifest can name **trusted files**: paths taken from the **default branch** of the
+repository the task clones, never from the ref under review, and copied under the task's
+home directory (`/home/sandbox`). The pod makes one more depth-1 fetch, of the default
+branch, into the same repository and copies the named files out of git's object store, so
+the checkout stays the commit under review. This is how a review gets its skills: the
+pull request can change `.agents/skills/pr-review` in its own tree, but the copy at
+`~/.claude/skills/pr-review` is the one the repository has accepted. Only regular files
+are copied (a symlink or submodule is refused), at most 512 files and 8 MiB in all, checked
+before any is read, within two minutes, and a task whose
+trusted files cannot be installed stops with `errors.trusted_files` rather than run
+without them.
 
 ## Writes: proposed in the sandbox, applied outside it
 

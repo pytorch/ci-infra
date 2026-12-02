@@ -67,6 +67,8 @@ class Grant:
     input_limits: manifest_schema.InputLimits = field(default_factory=manifest_schema.InputLimits)
     # How much the task may return as files.
     output_limits: manifest_schema.OutputLimits = field(default_factory=manifest_schema.OutputLimits)
+    # Files the task takes from the default branch of `clone_repo` (manifest.TrustedFile).
+    trusted_files: tuple = ()
 
     @property
     def owner(self) -> str:
@@ -185,4 +187,5 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         effects=manifest.effects,
         input_limits=manifest.input_limits,
         output_limits=manifest.output_limits,
+        trusted_files=manifest.trusted_files,
     )

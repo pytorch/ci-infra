@@ -188,6 +188,10 @@ def task_env(grant, deadline: int) -> dict[str, str]:
         # pre-review dispatcher produced.
         "SANDBOX_PR": str(grant.pr) if grant.pr else "",
         "SANDBOX_DEADLINE": str(deadline),
+        # Empty when the manifest lists none, so task.py drops it like the other empties.
+        "SANDBOX_TRUSTED_FILES": json.dumps([{"path": f.path, "to": f.to} for f in grant.trusted_files])
+        if grant.trusted_files
+        else "",
     }
 
 

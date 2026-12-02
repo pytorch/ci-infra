@@ -29,8 +29,13 @@ RUN chmod 0755 /usr/local/bin/sandbox.py /usr/local/bin/agent_loop.py /usr/local
 ENV PYTHONPATH=/usr/local/bin
 
 COPY --from=sandboxd /usr/local/bin/sandboxd /usr/local/bin/sandboxd
-# sandboxd's --root-dir: every task runs with this as its working directory.
-RUN mkdir -p /workspace && chown 1000:1000 /workspace
+# sandboxd's --root-dir. The task starts in run/, kept empty; the repository is checked
+# out to repo/, input files arrive in inputs/, and whatever the task leaves in outputs/
+# is returned. The home directory is where trusted files (the manifest's, from the
+# default branch) go, such as an agent harness's skills under .claude/.
+RUN mkdir -p /workspace/run /workspace/repo /workspace/inputs /workspace/outputs /home/sandbox \
+    && chown -R 1000:1000 /workspace /home/sandbox
+ENV HOME=/home/sandbox
 
 # UID 1000, non-root. The pod securityContext enforces this too.
 USER 1000

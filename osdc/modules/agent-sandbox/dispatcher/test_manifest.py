@@ -301,3 +301,31 @@ def test_output_files_default_to_16_mib_and_may_rise_to_the_ceiling():
 def test_output_files_out_of_range_or_misspelled_are_errors(region, match):
     with pytest.raises(ManifestError, match=match):
         manifest.parse(mutated("sandbox.output_files", region), "example")
+
+
+def test_trusted_files_map_a_repository_path_to_a_place_under_home():
+    region = [{"path": ".agents/skills/pr-review", "to": ".claude/skills/pr-review"}]
+    m = manifest.parse(mutated("sandbox.trusted_files", region), "example")
+    assert m.trusted_files == (manifest.TrustedFile(".agents/skills/pr-review", ".claude/skills/pr-review"),)
+    assert manifest.parse(GOOD, "example").trusted_files == ()
+
+
+@pytest.mark.parametrize(
+    ("region", "match"),
+    [
+        ([{"path": "../x", "to": "a"}], "path"),
+        ([{"path": "a", "to": "/etc/a"}], "to"),
+        ([{"path": "a/./b", "to": "a"}], "path"),
+        ([{"path": "a", "to": "b/.."}], "to"),
+        ([{"path": "a b", "to": "a"}], "path"),
+        ([{"path": "", "to": "a"}], "path"),
+        ([{"path": "a"}], "missing key"),
+        ([{"path": "a", "to": "b", "mode": 1}], "unknown key"),
+        ([{"path": "a", "to": "b"}, {"path": "c", "to": "b"}], "same place"),
+        ([{"path": f"p{i}", "to": f"t{i}"} for i in range(17)], "at most 16"),
+        ({"path": "a", "to": "b"}, "expected a list"),
+    ],
+)
+def test_trusted_files_must_be_plain_paths(region, match):
+    with pytest.raises(ManifestError, match=match):
+        manifest.parse(mutated("sandbox.trusted_files", region), "example")
