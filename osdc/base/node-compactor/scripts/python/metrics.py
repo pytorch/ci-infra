@@ -74,12 +74,6 @@ reserved_nodes = Gauge(
     ["nodepool"],
 )
 
-stuck_init_nodes = Gauge(
-    "node_compactor_stuck_init_nodes",
-    "Registered nodes still not initialized past COMPACTOR_STUCK_INIT_MAX_AGE",
-    ["nodepool"],
-)
-
 # --- Counters ---
 
 reconcile_cycles_total = Counter(

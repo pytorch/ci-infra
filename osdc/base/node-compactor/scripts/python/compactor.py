@@ -372,11 +372,7 @@ def main() -> int:
         cfg.pending_pod_max_age_seconds,
         cfg.pending_pod_min_age_seconds,
     )
-    log.info(
-        "Stuck-init reclaim: max_age=%ds (0 = off), max_per_hour=%d",
-        cfg.stuck_init_max_age,
-        cfg.stuck_init_max_per_hour,
-    )
+    log.info("Stuck-init reclaim: max_age=%ds (0 = off)", cfg.stuck_init_max_age)
 
     # Expose Prometheus metrics on :8080/metrics. Bind ::0 so the socket
     # accepts both IPv6 and IPv4-mapped IPv6 connections — the pod has
@@ -406,7 +402,6 @@ def main() -> int:
     # process memory — restart clears the floor, which is fine because the
     # next reconcile rebuilds it from observed load.
     peak_history: dict[str, list[tuple[float, int]]] = {}
-    reclaim_times: list[float] = []
 
     def handle_signal(signum, frame):
         nonlocal shutdown
@@ -438,7 +433,7 @@ def main() -> int:
             log.exception("Reconciliation failed (will retry next cycle)")
 
         try:
-            reclaim_stuck_nodes(client, cfg, discover_managed_pools(client, cfg), reclaim_times)
+            reclaim_stuck_nodes(client, cfg, discover_managed_pools(client, cfg))
         except Exception:
             log.exception("Stuck-init reclaim failed (will retry next cycle)")
 
