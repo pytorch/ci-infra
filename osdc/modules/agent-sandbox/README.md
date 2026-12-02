@@ -272,10 +272,12 @@ Nothing per-task is in the pod spec, so a pod the controller replaces has nothin
 re-run. If the dispatcher dies mid-task, the call drops and `sandboxd` kills the task; the
 claim expires at its `shutdownTime`.
 
-`sandboxd` runs whatever it is sent, so who can reach it is the boundary:
+`sandboxd` runs whatever it is sent, and its file API on `:8080` reads and writes
+anywhere under `/workspace`, so who can reach it is the boundary:
 
-- **Network:** `sandbox-task-ingress` admits only the dispatcher, on `:9090`.
-- **Token:** `sandboxd` requires a bearer token. The pod spec carries only its SHA-256
+- **Network:** `sandbox-task-ingress` admits only the dispatcher, on `:9090` (processes)
+  and `:8080` (files). The pod never connects to the dispatcher.
+- **Token:** `sandboxd` requires a bearer token on both ports. The pod spec carries only its SHA-256
   digest (in the template); the dispatcher reads the token from the `sandboxd-token`
   Secret, which `deploy.sh` mints on first deploy. One token for all task pods, because a
   warm pod exists before its task. Each call does hand the token to that pod's `sandboxd`,
