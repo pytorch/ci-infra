@@ -77,8 +77,9 @@ jobs:
           role-to-assume: ${{ env.ROLE_ARN }}
           aws-region: ${{ matrix.region }}
           # Bake (~10m) + AMI wait (up to 90m); outlast it so the script can still
-          # clean up. 7200 is the deploy role's max session.
-          role-duration-seconds: 7200
+          # clean up. 7200 is the deploy role's max session. PR dry runs use the
+          # plan role, whose max is 3600 in the Meta account.
+          role-duration-seconds: ${{ github.event_name == 'pull_request' && 3600 || 7200 }}
 
       - name: Bake AMI
         run: |
