@@ -705,3 +705,44 @@ def test_the_client_outwaits_the_longest_task_deadline():
     manifest_py = (Path(__file__).resolve().parent.parent / "dispatcher" / "manifest.py").read_text()
     longest = int(re.search(r"^MAX_DEADLINE_S = (\d+)$", manifest_py, re.M).group(1))
     assert longest + 120 <= sandbox_client.RUN_TIMEOUT_S
+
+
+_BODY_ENV = {"INPUT_MANIFEST": "m", "INPUT_TASK": "t"}
+
+
+def test_harness_args_are_split_like_a_shell():
+    body = sandbox_client.build_body(
+        {
+            **_BODY_ENV,
+            "INPUT_HARNESS_ARGS": '--effort high --allowedTools "Skill,Read(/workspace/repo/**),Agent" --max-turns 60',
+        }
+    )
+    assert body["harness_args"] == [
+        "--effort",
+        "high",
+        "--allowedTools",
+        "Skill,Read(/workspace/repo/**),Agent",
+        "--max-turns",
+        "60",
+    ]
+
+
+def test_multiline_harness_args():
+    body = sandbox_client.build_body(
+        {**_BODY_ENV, "INPUT_HARNESS_ARGS": '--effort high\n--allowedTools "Skill,Agent"\n--max-turns 60\n'}
+    )
+    assert body["harness_args"] == ["--effort", "high", "--allowedTools", "Skill,Agent", "--max-turns", "60"]
+
+
+def test_an_unbalanced_quote_is_a_client_error():
+    with pytest.raises(sandbox_client.ClientError, match="harness-args"):
+        sandbox_client.build_body({**_BODY_ENV, "INPUT_HARNESS_ARGS": '--allowedTools "Skill'})
+
+
+def test_blank_harness_args_send_nothing():
+    assert "harness_args" not in sandbox_client.build_body({**_BODY_ENV, "INPUT_HARNESS_ARGS": "  \n"})
+
+
+def test_backslash_line_continuations_join_like_a_shell():
+    body = sandbox_client.build_body({**_BODY_ENV, "INPUT_HARNESS_ARGS": "--effort high \\\n  --max-turns 60\n"})
+    assert body["harness_args"] == ["--effort", "high", "--max-turns", "60"]

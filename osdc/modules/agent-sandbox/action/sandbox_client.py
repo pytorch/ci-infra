@@ -23,6 +23,7 @@ import os
 import random
 import re
 import secrets
+import shlex
 import sys
 import tempfile
 import time
@@ -106,6 +107,14 @@ def build_body(env: dict) -> dict:
         value = env.get(f"INPUT_{key.upper()}", "").strip()
         if value:
             body[key] = value
+    # Split as a shell would (quotes, and a backslash-newline joining lines, which shlex alone
+    # keeps), and sent as a list so the dispatcher checks and records the exact arguments.
+    harness_args = env.get("INPUT_HARNESS_ARGS", "")
+    if harness_args.strip():
+        try:
+            body["harness_args"] = shlex.split(re.sub(r"\\\r?\n", "", harness_args))
+        except ValueError as exc:
+            raise ClientError(f"input `harness-args` cannot be split into arguments: {exc}") from None
     return body
 
 
