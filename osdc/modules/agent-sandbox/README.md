@@ -65,8 +65,14 @@ N task pods, 3 fit per fleet node, and a pending pod adds one. The ceiling is
 ## Endpoints
 
 - `GET /healthz` → `{"status":"ok","in_flight":int,"capacity":int}`
-- `POST /run` body `{"manifest"?,"repo"?,"ref"?,"pr"?,"base"?,"task"?,"wait"?}` →
-  `{"task_id":str,"cloned":bool,"head_sha":str,"file_count":int,"top_level":[str],"report":str,"errors":{…}}`,
+- `POST /run` body `{"manifest"?,"repo"?,"ref"?,"pr"?,"base"?,"task"?,"wait"?}` → an
+  envelope the dispatcher builds,
+  `{"task_id":str,"state":"done","errors":{…},"effects"?:[…],"inputs":[…],"outputs":[…],"result":{…}}`.
+  Every top-level key is the dispatcher's: `errors` are its own (`dispatch`, `task`,
+  `outputs`, `effects`), `effects` the proposals that passed screening, `inputs` and
+  `outputs` each file's `name`, `bytes` and `sha256`. What the task printed is under
+  `result`, so nothing it prints can stand in for those:
+  `{"cloned":bool,"head_sha":str,"file_count":int,"top_level":[str],"report":str,"errors":{…}}`,
   plus `"pr":int` echoed back when the request carried one, and `changed_files`,
   `changed_files_total` and `diff_truncated` when `base` is given. Name lists are cut to
   256 KiB each (`top_level_total` / `changed_files_total` carry the real counts) so the
@@ -137,9 +143,19 @@ N task pods, 3 fit per fleet node, and a pending pod adds one. The ceiling is
     -F 'request={"manifest":"ciforge-experiments","task":"Review /workspace/inputs/pr.diff"}' \
     -F 'file=@pr.diff'
   ```
-- `GET /status/<task_id>?manifest=<name>` → `{"state":"running"}` or
-  `{"state":"done", …result}`. Results are kept in memory for an hour after the task
-  finishes. A task is owned by its caller *and* manifest; one belonging to anyone else
+- **Output files.** Anything the task writes under `/workspace/outputs` comes back with a
+  waited `/run`. After the run (whatever its outcome, so a failed run's transcript is
+  still there), the dispatcher lists that directory and reads each file through
+  `sandboxd`'s file API, in name order, under the manifest's `sandbox.output_files` cap
+  (16 MiB in all by default, at most 128 files, names of plain path components). The task
+  stops 60 s before the deadline to leave time for this. What could not be collected is
+  said in `errors.outputs`; it does not block effects. With `Accept: multipart/form-data`
+  the response is multipart: the envelope as a part named `envelope`, then one part named
+  `file` per output, its `filename` the path under `outputs/`. Without it, the envelope
+  lists the files but carries no bytes. Nothing is kept after the response: a
+  `"wait": false` caller can see the list on `/status` but not the bytes.
+- `GET /status/<task_id>?manifest=<name>` → `{"state":"running"}` or the envelope, without
+  file bytes. Results are kept in memory for an hour after the task finishes. A task is owned by its caller *and* manifest; one belonging to anyone else
   answers `404`, not `403`, so the endpoint does not confirm that other tasks exist.
 
 ## Who may call, and what a call can do
@@ -168,6 +184,8 @@ sandbox:
     max_count: 32
     max_bytes: 1048576       # one file
     max_total_bytes: 4194304
+  output_files:              # optional; the default
+    max_total_bytes: 16777216
 ```
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a
@@ -403,7 +421,7 @@ steps:
   # log, where a line starting with `::` would be read as a workflow command. Read it
   # from the result file: Linux caps one environment variable at 128 KiB, and a long
   # report passed through `env:` would stop the step from starting.
-  - run: jq -r .report "$RESULT_FILE" >> "$GITHUB_STEP_SUMMARY"
+  - run: jq -r .result.report "$RESULT_FILE" >> "$GITHUB_STEP_SUMMARY"
     env:
       RESULT_FILE: ${{ steps.sandbox.outputs.result-file }}
 ```
@@ -569,19 +587,6 @@ token for the dispatcher; the task pod holds no credential at all.
   task in flight; the caller has to retry.
 - **Output is trusted as-is.** Nothing validates or gates what a task returns before a
   caller acts on it.
-- **A task can overwrite the response fields the endpoints own.** `tasks._last_json_object()`
-  returns the last `{`-prefixed line the task printed that parses as JSON (within
-  `MAX_RESULT_BYTES`), and both payloads spread it *last* — `{"task_id": task_id,
-  **result}` in `http_api.do_POST`, `{"state": "done", "task_id": task_id,
-  **task["result"]}` in `tasks.status`. A task printing
-  `{"task_id": "…", "state": "running"}` therefore replaces what the dispatcher minted:
-  a caller can be told the wrong id, or that a finished task is still running.
-  **This needs a schema decision, not a one-line reorder.** Spreading the result first
-  protects `task_id`/`state` but then silently drops a task's own fields of those
-  names — no merge order preserves both meanings. The two real options are a nested
-  envelope (`{"task_id":…, "state":…, "result": result}`, a breaking change for every
-  caller) or server-fields-last plus an audit of what callers read today. Deferred for
-  that reason; both call sites carry a `KNOWN GAP` comment pointing here.
 - **A slot can leak for the life of the pod.** `run_and_record()` releases the slot
   `start_task()` reserved only by reaching `_finish()`, and nothing holds that if the
   runner raises. `_run_to_completion()` catches `(ApiError, OSError)`, but

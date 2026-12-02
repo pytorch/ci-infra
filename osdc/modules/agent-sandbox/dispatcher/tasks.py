@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import effects
 import kube
+import outputs
 import sandboxd
 import sandboxd_files
 
@@ -40,6 +41,9 @@ STDERR_QUOTE_CHARS = 500
 RPC_GRACE_S = 15
 # Where input files land, relative to sandboxd's root (/workspace): /workspace/inputs/<name>.
 INPUT_DIR = "inputs"
+# Taken off the task's time limit and left for collecting its output files before the
+# deadline, after which the claim soon expires.
+OUTPUT_RESERVE_S = 60
 
 
 @dataclass(frozen=True)
@@ -55,8 +59,11 @@ _TASKS: dict[str, dict] = {}
 _TASKS_LOCK = threading.Lock()
 
 
-def _run_to_completion(task_id: str, grant, inputs: tuple[InputFile, ...] = ()) -> dict:
-    """Claim a sandbox, write the input files into it, run the task, return the result.
+def _run_to_completion(
+    task_id: str, grant, inputs: tuple[InputFile, ...] = ()
+) -> tuple[dict, dict, list[outputs.OutputFile]]:
+    """Claim a sandbox, write the input files into it, run the task, collect its output
+    files. Returns (what the task printed, the dispatcher's own errors, output files).
     Never raises.
 
     Underscored because it does not release the slot start_task() reserved; going through
@@ -64,23 +71,23 @@ def _run_to_completion(task_id: str, grant, inputs: tuple[InputFile, ...] = ()) 
     leave an entry "running" forever, which _prune_locked() never drops and
     _running_locked() counts against MAX_CONCURRENT_TASKS for the life of the pod.
 
-    One deadline covers both waiting for a pod (a cold one waits on Karpenter) and the
-    run.
+    One deadline covers waiting for a pod (a cold one waits on Karpenter), the run and
+    collecting the outputs; the run stops OUTPUT_RESERVE_S early to leave time for that.
     """
     deadline = time.monotonic() + kube.TASK_DEADLINE_S
     try:
         kube.create_claim(task_id)
     except (kube.ApiError, OSError) as exc:
-        return {"errors": {"dispatch": str(exc)}}
+        return {}, {"dispatch": str(exc)}, []
 
     try:
         pod_ip = None
         while pod_ip is None:
             if time.monotonic() > deadline:
-                return {"errors": {"dispatch": f"no sandbox became ready within {kube.TASK_DEADLINE_S}s"}}
+                return {}, {"dispatch": f"no sandbox became ready within {kube.TASK_DEADLINE_S}s"}, []
             state, detail = kube.claim_state(task_id)
             if state == "failed":
-                return {"errors": {"dispatch": f"sandbox failed: {detail}"}}
+                return {}, {"dispatch": f"sandbox failed: {detail}"}, []
             if state == "ready":
                 pod_ip = detail
             else:
@@ -90,12 +97,12 @@ def _run_to_completion(task_id: str, grant, inputs: tuple[InputFile, ...] = ()) 
         # never as env, so they are not bound by env limits or visible in the process list.
         for f in inputs:
             if time.monotonic() > deadline:
-                return {"errors": {"dispatch": f"task did not finish within {kube.TASK_DEADLINE_S}s"}}
+                return {}, {"dispatch": f"task did not finish within {kube.TASK_DEADLINE_S}s"}, []
             sandboxd_files.write_file(pod_ip, f"{INPUT_DIR}/{f.name}", f.data)
 
-        remaining = int(deadline - time.monotonic())
+        remaining = int(deadline - time.monotonic()) - OUTPUT_RESERVE_S
         if remaining < 1:
-            return {"errors": {"dispatch": f"task did not finish within {kube.TASK_DEADLINE_S}s"}}
+            return {}, {"dispatch": f"task did not finish within {kube.TASK_DEADLINE_S}s"}, []
         execution = sandboxd.execute(
             pod_ip,
             command=TASK_COMMAND,
@@ -107,17 +114,24 @@ def _run_to_completion(task_id: str, grant, inputs: tuple[InputFile, ...] = ()) 
             stderr_limit=STDERR_LIMIT,
             rpc_timeout_s=remaining + RPC_GRACE_S,
         )
-        return _result_of(task_id, execution)
+        result, errors = _result_of(execution)
+        # Whatever the run's outcome: a failed run's transcript is how it gets debugged.
+        files, problem = outputs.collect(pod_ip, grant.output_limits.max_total_bytes, deadline)
+        if problem:
+            errors["outputs"] = problem
+        return result, errors, files
     except (kube.ApiError, sandboxd.SandboxdError, OSError) as exc:
-        return {"errors": {"dispatch": str(exc)}}
+        return {}, {"dispatch": str(exc)}, []
     finally:
         kube.delete_claim(task_id)
 
 
-def _result_of(task_id: str, execution: sandboxd.Execution) -> dict:
-    """What a finished run means. task.py exits 0 whenever it printed a result — including
-    one whose `errors` describe a failed clone. A run that timed out or exited non-zero
-    keeps whatever it printed, under the same rule as any failed run (_fail)."""
+def _result_of(execution: sandboxd.Execution) -> tuple[dict, dict]:
+    """(what the task printed, the dispatcher's errors) for a finished run. task.py exits
+    0 whenever it printed a result — including one whose `errors` describe a failed
+    clone. A run that timed out or exited non-zero keeps whatever it printed, but the
+    failure is recorded as the dispatcher's fact and the run proposes nothing: screening
+    checks effects against the Grant, not against whether the run finished."""
     if execution.timed_out:
         failure = f"task did not finish within {kube.TASK_DEADLINE_S}s"
     elif execution.exit_code:
@@ -127,10 +141,13 @@ def _result_of(task_id: str, execution: sandboxd.Execution) -> dict:
     result = _last_json_object(execution.stdout.decode(errors="replace"))
     if result is None:
         if execution.timed_out:
-            return {"errors": {"dispatch": failure}}
+            return {}, {"dispatch": failure}
         stderr = execution.stderr.decode(errors="replace").strip()[-STDERR_QUOTE_CHARS:]
-        return {"errors": {"task": f"task exited {execution.exit_code} without a result: {stderr}"}}
-    return _fail(result, failure) if failure else result
+        return {}, {"task": f"task exited {execution.exit_code} without a result: {stderr}"}
+    if not failure:
+        return result, {}
+    result.pop("effects", None)
+    return result, {"dispatch": failure}
 
 
 def _last_json_object(text: str) -> dict | None:
@@ -140,22 +157,12 @@ def _last_json_object(text: str) -> dict | None:
         line = line.strip()
         if line.startswith("{"):
             try:
-                return json.loads(line)
+                result = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(result, dict):
+                return result
     return None
-
-
-def _fail(result: dict, why: str) -> dict:
-    """A result printed by a run that then failed. The failure is the dispatcher's fact,
-    not the task's: it is recorded over whatever the task printed, and a failed run
-    proposes nothing, because screening checks effects against the Grant, not against
-    whether the run that proposed them finished."""
-    errors = result.get("errors")
-    result["errors"] = errors if isinstance(errors, dict) else {"result": errors}
-    result["errors"]["dispatch"] = why
-    result.pop("effects", None)
-    return result
 
 
 def _running_locked() -> int:
@@ -177,7 +184,7 @@ def _prune_locked(now: float) -> None:
         del _TASKS[tid]
 
 
-def _finish(task_id: str, result: dict, hold: bool = False) -> None:
+def _finish(task_id: str, record: dict, hold: bool = False) -> None:
     with _TASKS_LOCK:
         # The owner is carried across rather than dropped: this entry replaces the
         # running one, and losing the field here would make every finished task
@@ -185,7 +192,7 @@ def _finish(task_id: str, result: dict, hold: bool = False) -> None:
         owner = _TASKS.get(task_id, {}).get("owner", "")
         _TASKS[task_id] = {
             "state": "done",
-            "result": result,
+            "record": record,
             "finished_at": time.monotonic(),
             "owner": owner,
             "held": hold,
@@ -254,20 +261,29 @@ def status(task_id: str, owner: str) -> dict | None:
             return None
         if task["state"] == "running":
             return {"state": "running", "task_id": task_id}
-        # KNOWN GAP (deferred, see README § Limitations "A task can overwrite the
-        # response fields the endpoints own"): task["result"] came from the task pod's
-        # log, and spreading it LAST lets it overwrite "state" and "task_id" — a task
-        # printing {"state": "running"} makes a finished task look unfinished to its own
-        # caller. Reordering alone trades the bug for silently dropping a task's own
-        # fields of those names, so this wants a response-schema decision (envelope vs
-        # server-fields-last plus a caller audit), not a one-line swap here.
-        return {"state": "done", "task_id": task_id, **task["result"]}
+        return _envelope(task_id, task["record"])
 
 
-def run_and_record(task_id: str, grant, inputs: tuple[InputFile, ...] = (), hold: bool = False) -> dict:
-    """Run the task and store its result so /status can answer for it afterwards. With
-    `hold`, the task keeps its slot until release(): the caller still holds memory for
-    it (its inputs, the response it is sending).
+def _envelope(task_id: str, record: dict) -> dict:
+    """The response for a finished task. Every top-level key is the dispatcher's; what the
+    task printed is under `result`, so nothing it prints can stand in for `task_id`,
+    `state` or `errors`."""
+    return {"task_id": task_id, "state": "done", **record}
+
+
+def run_and_record(
+    task_id: str, grant, inputs: tuple[InputFile, ...] = (), hold: bool = False
+) -> tuple[dict, list[outputs.OutputFile]]:
+    """Run the task and store its envelope so /status can answer for it afterwards.
+    Returns the envelope and the task's output files, whose bytes are not kept: /status
+    and later calls see their names, sizes and digests only. With `hold`, the task keeps
+    its slot until release(): the caller still holds memory for it (its inputs, the
+    response it is sending).
+
+    The envelope: `errors` are the dispatcher's own (dispatch, task, outputs, effects);
+    `effects` the proposals that passed screening, when the task made any; `inputs` and
+    `outputs` describe the files that went in and came out; `result` is what the task
+    printed, its own `errors` included.
 
     KNOWN GAP (deferred, see README § Limitations "A slot can leak for the life of the
     pod"): the slot start_task() reserved is released only by reaching _finish() below,
@@ -283,10 +299,17 @@ def run_and_record(task_id: str, grant, inputs: tuple[InputFile, ...] = (), hold
     fix has to decide what a crashed task records and whether the exception still
     propagates to the caller. Reachability is low, the loss is permanent.
     """
+    result, errors, files = _run_to_completion(task_id, grant, inputs)
     # Proposed writes are screened against the Grant before anyone can read them back.
-    result = effects.screen(_run_to_completion(task_id, grant, inputs), grant)
-    _finish(task_id, result, hold)
-    return result
+    accepted, rejected = effects.screen(result, grant, errors)
+    if rejected:
+        errors["effects"] = rejected
+    record = {"errors": errors}
+    if accepted is not None:
+        record["effects"] = accepted
+    record.update(inputs=outputs.describe(inputs), outputs=outputs.describe(files), result=result)
+    _finish(task_id, record, hold)
+    return _envelope(task_id, record), files
 
 
 def run_in_background(task_id: str, grant, handed_over: list) -> None:

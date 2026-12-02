@@ -33,6 +33,7 @@ import kube
 import oidc
 import pytest
 import sandboxd
+import sandboxd_files
 import tasks
 import test_authorize
 import test_oidc
@@ -122,6 +123,8 @@ def fake_k8s(monkeypatch, tmp_path):
         "exit_code": 0,
         "stderr": b"",
         "timed_out": False,
+        # What the task left in /workspace/outputs: name -> bytes, or None for no directory.
+        "outputs": None,
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -178,6 +181,20 @@ def fake_k8s(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(sandboxd, "execute", fake_execute)
+
+    def fake_list(pod_ip, path):
+        if state["outputs"] is None:
+            return None
+        return [sandboxd_files.Entry(name, len(data), False) for name, data in state["outputs"].items()]
+
+    def fake_read(pod_ip, path, max_bytes):
+        data = state["outputs"][path.removeprefix("outputs/")]
+        if len(data) > max_bytes:
+            raise sandboxd_files.TooLarge(f"reading {path}: larger than {max_bytes} bytes")
+        return data
+
+    monkeypatch.setattr(sandboxd_files, "list_files", fake_list)
+    monkeypatch.setattr(sandboxd_files, "read_file", fake_read)
     kube._ssl_context.cache_clear()  # cached across calls; don't leak one between tests
     tasks._TASKS.clear()
     yield state
@@ -411,8 +428,8 @@ class TestPullRequestReview:
 
 class TestRunToCompletion:
     def test_claims_a_sandbox_and_runs_the_task_in_it(self, fake_k8s):
-        result = tasks._run_to_completion("abc123abc123", a_grant(ref="v1"))
-        assert result == {"cloned": True, "report": "ok"}
+        result, errors, files = tasks._run_to_completion("abc123abc123", a_grant(ref="v1"))
+        assert (result, errors, files) == ({"cloned": True, "report": "ok"}, {}, [])
         assert [c["metadata"]["name"] for c in fake_k8s["claims"]] == ["sandbox-task-abc123abc123"]
         (run,) = fake_k8s["executions"]
         assert run["pod_ip"] == "fd00::42"
@@ -420,8 +437,8 @@ class TestRunToCompletion:
         assert run["cwd"] == tasks.TASK_CWD
         deadline = int(run["env"].pop("SANDBOX_DEADLINE"))
         assert run["env"] == {k: v for k, v in kube.task_env(a_grant(ref="v1"), 0).items() if k != "SANDBOX_DEADLINE"}
-        assert time.time() < deadline <= time.time() + kube.TASK_DEADLINE_S
-        assert 0 < run["time_limit_s"] <= kube.TASK_DEADLINE_S
+        assert time.time() < deadline <= time.time() + kube.TASK_DEADLINE_S - tasks.OUTPUT_RESERVE_S
+        assert 0 < run["time_limit_s"] <= kube.TASK_DEADLINE_S - tasks.OUTPUT_RESERVE_S
         assert run["stdout_limit"] == kube.MAX_RESULT_BYTES
 
     def test_deletes_the_claim_after_the_task_returns(self, fake_k8s):
@@ -431,7 +448,7 @@ class TestRunToCompletion:
 
     def test_last_json_line_wins(self, fake_k8s):
         fake_k8s["log"] = 'warning: detached HEAD\n{"cloned": true, "file_count": 3}\n'
-        assert tasks._run_to_completion("abc123abc123", a_grant())["file_count"] == 3
+        assert tasks._run_to_completion("abc123abc123", a_grant())[0]["file_count"] == 3
 
     def test_an_exit_without_a_result_reports_its_code_and_stderr(self, fake_k8s):
         """The detail a pod-level "Pod failed" never carried: the task's own exit status
@@ -439,9 +456,10 @@ class TestRunToCompletion:
         fake_k8s["log"] = ""
         fake_k8s["exit_code"] = 2
         fake_k8s["stderr"] = b"Traceback ...\nKeyError: SANDBOX_REPO is required\n"
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert "exited 2" in result["errors"]["task"]
-        assert "SANDBOX_REPO is required" in result["errors"]["task"]
+        result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert result == {}
+        assert "exited 2" in errors["task"]
+        assert "SANDBOX_REPO is required" in errors["task"]
 
     def test_a_failed_run_proposes_nothing_whatever_it_printed(self, fake_k8s):
         """The failure is the dispatcher's fact, recorded over whatever the task printed."""
@@ -449,32 +467,32 @@ class TestRunToCompletion:
         fake_k8s["log"] = (
             json.dumps({"head_sha": "e" * 40, "errors": {}, "effects": [{"effect": "pr_comment", "body": "x"}]}) + "\n"
         )
-        result = tasks._run_to_completion("abc123456789", a_grant())
+        result, errors, _files = tasks._run_to_completion("abc123456789", a_grant())
         assert "effects" not in result
-        assert result["errors"]["dispatch"] == f"task did not finish within {kube.TASK_DEADLINE_S}s"
+        assert errors["dispatch"] == f"task did not finish within {kube.TASK_DEADLINE_S}s"
 
     def test_a_failed_run_that_did_print_a_result_keeps_it(self, fake_k8s):
         """A task whose clone failed still printed the errors object — that is the
         answer, and it must not be replaced by a generic failure."""
         fake_k8s["log"] = '{"cloned": false, "errors": {"clone": "could not read Username"}}\n'
         fake_k8s["exit_code"] = 1
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert result["errors"]["clone"] == "could not read Username"
-        assert result["errors"]["dispatch"] == "task exited 1"
+        result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert result["errors"] == {"clone": "could not read Username"}, "the task's own errors stay its own"
+        assert errors == {"dispatch": "task exited 1"}
 
     def test_a_task_past_its_time_limit_is_reported_as_such(self, fake_k8s):
         fake_k8s["timed_out"] = True
         fake_k8s["exit_code"] = 137
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert "did not finish" in result["errors"]["dispatch"]
+        _result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert "did not finish" in errors["dispatch"]
 
     def test_an_unreachable_sandboxd_is_reported_not_raised(self, fake_k8s, monkeypatch):
         def boom(pod_ip, **kw):
             raise sandboxd.SandboxdError("sandboxd at [fd00::42]:9090: UNAVAILABLE: connection refused")
 
         monkeypatch.setattr(sandboxd, "execute", boom)
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert "UNAVAILABLE" in result["errors"]["dispatch"]
+        _result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert "UNAVAILABLE" in errors["dispatch"]
         assert any(p.endswith("/sandboxclaims/sandbox-task-abc123abc123") for p in fake_k8s["deleted"])
 
     def test_api_failure_is_reported_not_raised(self, monkeypatch, fake_k8s):
@@ -482,8 +500,8 @@ class TestRunToCompletion:
             raise kube.ApiError("sandboxclaims.extensions.agents.x-k8s.io is forbidden")
 
         monkeypatch.setattr(kube, "create_claim", boom)
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert "forbidden" in result["errors"]["dispatch"]
+        _result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert "forbidden" in errors["dispatch"]
         assert fake_k8s["executions"] == []
 
 
@@ -522,8 +540,8 @@ class TestClaim:
         state, detail = kube.claim_state("abc123abc123")
         assert state == "failed"
         assert reason in detail
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert reason in result["errors"]["dispatch"]
+        _result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert reason in errors["dispatch"]
         assert fake_k8s["executions"] == []
 
     def test_a_transient_failure_keeps_waiting(self, fake_k8s):
@@ -599,9 +617,27 @@ class TestHTTPSurface:
 
     def test_run_waits_and_returns_the_result(self, server):
         body = _post(f"{server}/run", {"task": "hello"})
-        assert body["cloned"] is True
-        assert body["report"] == "ok"
-        assert body["task_id"]
+        assert body == {
+            "task_id": body["task_id"],
+            "state": "done",
+            "errors": {},
+            "inputs": [],
+            "outputs": [],
+            "result": {"cloned": True, "report": "ok"},
+        }
+        assert re.fullmatch(r"[0-9a-f]{12}", body["task_id"])
+
+    @pytest.mark.parametrize("path", ["run", "status"])
+    def test_a_task_cannot_overwrite_the_fields_the_dispatcher_owns(self, server, fake_k8s, path):
+        """What the task prints sits under `result`, so fields of the same names in it
+        cannot change the id or the state the dispatcher reports."""
+        fake_k8s["log"] = '{"task_id": "000000000000", "state": "running", "errors": {"x": 1}, "outputs": [1]}\n'
+        body = _post(f"{server}/run", {"task": "hello"})
+        if path == "status":
+            body = _get(f"{server}/status/{body['task_id']}")
+        assert body["task_id"] != "000000000000"
+        assert (body["state"], body["errors"], body["outputs"]) == ("done", {}, [])
+        assert body["result"]["task_id"] == "000000000000"
 
     def test_the_unauthenticated_caller_cannot_choose_the_repository(self, server):
         """Without a manifest the repository is pinned. A caller naming a different one
@@ -638,7 +674,7 @@ class TestHTTPSurface:
     def test_naming_the_policy_repository_is_still_accepted(self, server):
         """The existing caller sends repo explicitly; it keeps working as long as it
         agrees with policy."""
-        assert _post(f"{server}/run", {"repo": authorize.V1_CLONE_REPO})["report"] == "ok"
+        assert _post(f"{server}/run", {"repo": authorize.V1_CLONE_REPO})["result"]["report"] == "ok"
 
     @pytest.mark.parametrize(
         "body",
@@ -763,7 +799,7 @@ class TestHTTPSurface:
         for _ in range(100):
             status = _get(f"{server}/status/{task_id}")
             if status["state"] == "done":
-                assert status["report"] == "ok"
+                assert status["result"]["report"] == "ok"
                 return
         pytest.fail("async task never reported done")
 
@@ -807,7 +843,7 @@ class TestCapacity:
         for t in threads:
             t.join(20)
         assert len(results) == 3
-        assert {r["report"] for r in results} == {"ok"}
+        assert {r["result"]["report"] for r in results} == {"ok"}
 
     def test_over_capacity_is_429(self, server, monkeypatch):
         """/run is unauthenticated, so the cap is what stops a caller loop turning into
@@ -873,14 +909,14 @@ class TestPolling:
     def test_waits_while_the_sandbox_is_pending(self, fake_k8s, monkeypatch):
         states = iter([("pending", ""), ("pending", ""), ("ready", "fd00::7")])
         monkeypatch.setattr(kube, "claim_state", lambda task_id: next(states))
-        assert tasks._run_to_completion("abc123abc123", a_grant())["report"] == "ok"
+        assert tasks._run_to_completion("abc123abc123", a_grant())[0]["report"] == "ok"
         assert fake_k8s["executions"][0]["pod_ip"] == "fd00::7"
 
     def test_gives_up_when_no_sandbox_is_ready_by_the_deadline(self, fake_k8s, monkeypatch):
         monkeypatch.setattr(kube, "TASK_DEADLINE_S", -1)
         monkeypatch.setattr(kube, "claim_state", lambda task_id: ("pending", ""))
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert "no sandbox became ready" in result["errors"]["dispatch"]
+        _result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert "no sandbox became ready" in errors["dispatch"]
 
     def test_no_time_left_to_run_is_reported(self, fake_k8s, monkeypatch):
         """Ready, but with under a second of the deadline left: not worth starting."""
@@ -891,8 +927,8 @@ class TestPolling:
             return "ready", "fd00::42"
 
         monkeypatch.setattr(kube, "claim_state", ready_late)
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert "did not finish" in result["errors"]["dispatch"]
+        _result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert "did not finish" in errors["dispatch"]
         assert fake_k8s["executions"] == []
 
     def test_output_without_json_is_no_result(self):
@@ -910,8 +946,8 @@ class TestPolling:
             raise kube.ApiError("etcdserver: request timed out")
 
         monkeypatch.setattr(kube, "claim_state", boom)
-        result = tasks._run_to_completion("abc123abc123", a_grant())
-        assert "timed out" in result["errors"]["dispatch"]
+        _result, errors, _files = tasks._run_to_completion("abc123abc123", a_grant())
+        assert "timed out" in errors["dispatch"]
 
     def test_ssl_context_loads_a_present_ca(self, monkeypatch, tmp_path):
         """Without the projected CA loaded, the API server's certificate does not
@@ -1103,7 +1139,7 @@ class TestAuthenticatedSurface:
         return test_oidc.a_token(keys, **{**test_authorize.GOOD_CLAIMS, **overrides})
 
     def test_a_real_token_from_the_allowed_caller_runs_a_task(self, server, signed):
-        assert self._authed_post(server, self._token(signed), self._run(task="hello"))["report"] == "ok"
+        assert self._authed_post(server, self._token(signed), self._run(task="hello"))["result"]["report"] == "ok"
 
     def test_a_token_without_a_manifest_is_403(self, server, signed):
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -1162,15 +1198,15 @@ class TestAuthenticatedSurface:
         """/run and /status were both unauthenticated; fixing only /run would leave the
         results readable."""
         task_id = tasks.start_task("someone-else")
-        tasks._finish(task_id, {"report": "secret"})
+        tasks._finish(task_id, {"result": {"report": "secret"}})
         with pytest.raises(urllib.error.HTTPError) as exc:
             _get(f"{server}/status/{task_id}")
         assert exc.value.code == 404, "another caller's task must look absent, not forbidden"
 
     def test_a_caller_can_read_its_own_task(self, server):
         task_id = tasks.start_task("unauthenticated")
-        tasks._finish(task_id, {"report": "mine"})
-        assert _get(f"{server}/status/{task_id}")["report"] == "mine"
+        tasks._finish(task_id, {"result": {"report": "mine"}})
+        assert _get(f"{server}/status/{task_id}")["result"]["report"] == "mine"
 
     def test_an_authenticated_run_is_readable_back_through_status(self, server, signed):
         """The end-to-end ownership loop, which no other test closes.
@@ -1194,7 +1230,7 @@ class TestAuthenticatedSurface:
         # differently. Note what this does NOT prove: two client entries naming the same
         # repository would share results; test_caller_keys_do_not_collide_across_
         # repositories is what stands between us and that.
-        tasks._finish(task_id, {"report": "mine"})
+        tasks._finish(task_id, {"result": {"report": "mine"}})
         other = tasks.start_task("someone-else")
         tasks._finish(other, {"report": "theirs"})
         with pytest.raises(urllib.error.HTTPError) as exc:

@@ -65,6 +65,8 @@ class Grant:
     # How many files the caller may send with /run, and how large. The defaults for the
     # unauthenticated path.
     input_limits: manifest_schema.InputLimits = field(default_factory=manifest_schema.InputLimits)
+    # How much the task may return as files.
+    output_limits: manifest_schema.OutputLimits = field(default_factory=manifest_schema.OutputLimits)
 
     @property
     def owner(self) -> str:
@@ -182,4 +184,5 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         base=base,
         effects=manifest.effects,
         input_limits=manifest.input_limits,
+        output_limits=manifest.output_limits,
     )
