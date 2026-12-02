@@ -56,6 +56,19 @@ def test_a_good_manifest_parses():
     assert m.sandbox_repos == ("pytorch/pytorch",)
 
 
+def test_the_harness_defaults_to_builtin():
+    assert manifest.parse(GOOD, "example").harness == "builtin"
+
+
+def test_a_manifest_can_pick_claude_code():
+    assert manifest.parse(mutated("sandbox.harness", "claude-code"), "example").harness == "claude-code"
+
+
+def test_an_unknown_harness_is_refused():
+    with pytest.raises(ManifestError, match=r"sandbox\.harness"):
+        manifest.parse(mutated("sandbox.harness", "pi"), "example")
+
+
 def test_model_is_optional_and_empty_means_the_default():
     assert manifest.parse(mutated("model", DELETE), "example").model == ""
     assert manifest.parse(mutated("model", {"id": ""}), "example").model == ""

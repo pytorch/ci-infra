@@ -54,6 +54,8 @@ MAX_OUTPUT_BYTES_CEILING = 32 * 1024 * 1024
 # be at least the maximum.
 DEFAULT_DEADLINE_S = 900
 MAX_DEADLINE_S = 2100
+# The agent harness a task runs (sandbox.harness): the built-in loop or Claude Code.
+HARNESSES = frozenset({"builtin", "claude-code"})
 TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
 MAX_TRUSTED_FILES = 16
 
@@ -142,6 +144,8 @@ class Manifest:
     # Seconds from the request to the result, waiting for a pod included
     # (sandbox.deadline_seconds).
     deadline_s: int = DEFAULT_DEADLINE_S
+    # Which harness runs the task (sandbox.harness).
+    harness: str = "builtin"
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -299,7 +303,7 @@ def parse(document, expected_name: str) -> Manifest:
     sandbox = _mapping(
         top["sandbox"],
         f"{name}.sandbox",
-        {"repos", "input_files", "output_files", "trusted_files", "deadline_seconds"},
+        {"repos", "input_files", "output_files", "trusted_files", "deadline_seconds", "harness"},
         {"repos"},
     )
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
@@ -308,6 +312,9 @@ def parse(document, expected_name: str) -> Manifest:
     deadline = sandbox.get("deadline_seconds", DEFAULT_DEADLINE_S)
     if isinstance(deadline, bool) or not isinstance(deadline, int) or not 300 <= deadline <= MAX_DEADLINE_S:
         raise ManifestError(f"{name}.sandbox.deadline_seconds: must be an integer in 300..{MAX_DEADLINE_S}")
+    harness = _string(sandbox.get("harness", "builtin"), f"{name}.sandbox.harness")
+    if harness not in HARNESSES:
+        raise ManifestError(f"{name}.sandbox.harness: must be one of {sorted(HARNESSES)}")
 
     effects: tuple[EffectSpec, ...] = ()
     if "capabilities" in top:
@@ -334,6 +341,7 @@ def parse(document, expected_name: str) -> Manifest:
         output_limits=output_limits,
         trusted_files=trusted_files,
         deadline_s=deadline,
+        harness=harness,
     )
 
 

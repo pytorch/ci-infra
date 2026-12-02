@@ -274,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
             # result would say so. Keyed on presence, so `"manifest": ""` is refused too.
             if "manifest" in spec:
                 raise oidc.InvalidToken("a request that names a manifest must carry a token")
+            if spec.get("harness_args"):
+                raise authorize.Denied("harness_args needs a manifest that runs a harness")
             return authorize.Grant(
                 caller="unauthenticated",
                 manifest="",
@@ -455,7 +457,7 @@ class Handler(BaseHTTPRequestHandler):
         # log rather than only from the claim that has since been deleted. Input files
         # are recorded by digest, which is what a caller can check its own copies against.
         files = "".join(f"; input {f.name} {len(f.data)} bytes sha256:{f.sha256}" for f in inputs)
-        args = f"; harness_args {json.dumps(list(grant.harness_args))}" if getattr(grant, "harness_args", ()) else ""
+        args = f"; harness_args {json.dumps(list(grant.harness_args))}" if grant.harness_args else ""
         print(
             f"[sandbox-dispatcher] task {task_id} granted to {grant.caller} under "
             f"{grant.manifest or 'no manifest'} ({grant.workflow_ref or 'no workflow'}){files}{args}"
