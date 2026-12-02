@@ -1,0 +1,105 @@
+name: "OSDC: Windows AMI"
+
+# Bakes the Windows GPU AMI (osdc/modules/nodepools-windows/ami) once per
+# account and region; every Windows cluster there uses it as windows.ami_id.
+# PRs only do a dry run (read-only lookups with the plan role).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "osdc/modules/nodepools-windows/ami/**"
+      - ".github/workflows/osdc-windows-ami.yml"
+  pull_request:
+    paths:
+      - "osdc/modules/nodepools-windows/ami/**"
+      - "osdc/clusters.yaml"
+      - ".github/workflows/osdc-windows-ami.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only do the lookups, don't launch anything"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+defaults:
+  run:
+    working-directory: osdc
+
+jobs:
+  bake:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: bake (${{ matrix.account }} ${{ matrix.region }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - account: meta
+            region: us-east-1
+          - account: lf
+            region: us-east-1
+    # PRs only need the plan role, which lives in osdc-staging (like _osdc-plan.yml).
+    environment: ${{ github.event_name == 'pull_request' && 'osdc-staging' || 'osdc-production' }}
+    concurrency:
+      group: osdc-windows-ami-${{ matrix.account }}-${{ matrix.region }}-${{ github.event_name == 'pull_request' && github.ref || 'bake' }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 110
+    env:
+      ACCOUNT: ${{ matrix.account }}
+      REGION: ${{ matrix.region }}
+      DRY_RUN: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && '--dry-run' || '' }}
+      ROLE_ARN: >-
+        ${{ github.event_name == 'pull_request'
+          && (matrix.account == 'lf' && secrets.LF_AWS_PLAN_ROLE_ARN || format('arn:aws:iam::{0}:role/{1}', secrets.META_AWS_ACC_ID, secrets.META_AWS_DEPLOY_PLAN_ROLE))
+          || (matrix.account == 'lf' && secrets.LF_AWS_DEPLOY_ROLE_ARN || format('arn:aws:iam::{0}:role/{1}', secrets.META_AWS_ACC_ID, secrets.META_AWS_DEPLOY_ROLE)) }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Install just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+
+      - name: Install mise
+        uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+        with:
+          version: "2026.5.11"
+          install: true
+          working_directory: osdc
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ matrix.region }}
+          # Bake + AMI wait take ~1h; outlast it so the script can still clean up.
+          role-duration-seconds: 7200
+
+      - name: Bake AMI
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # DRY_RUN is empty or one flag
+          just bake-windows-ami "${REGION}" ${DRY_RUN} 2>&1 | tee bake.log
+          if [ -z "${DRY_RUN}" ]; then
+            echo "${ACCOUNT} ${REGION}: \`$(tail -n 1 bake.log)\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # bake.sh terminates its instance on failure, but not if the job is
+      # killed. Find this run's instance by tag and terminate it.
+      - name: Terminate leftover bake instance
+        if: (cancelled() || failure()) && env.DRY_RUN == ''
+        run: |
+          set -euo pipefail
+          ids=$(aws ec2 describe-instances --region "${REGION}" \
+            --filters "Name=tag:osdc-bake-run,Values=${GITHUB_RUN_ID}" \
+            "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+            --query 'Reservations[].Instances[].InstanceId' --output text)
+          if [ -n "$ids" ]; then
+            echo "Terminating $ids"
+            # shellcheck disable=SC2086 # split the ID list
+            aws ec2 terminate-instances --region "${REGION}" --instance-ids $ids >/dev/null
+          fi
