@@ -117,6 +117,12 @@ fleet_cooldown_remaining = Gauge(
     ["fleet"],
 )
 
+stuck_init_reclaims_total = Counter(
+    "node_compactor_stuck_init_reclaims_total",
+    "NodeClaims deleted because their node never finished node-init",
+    ["nodepool", "status"],
+)
+
 # --- Histogram ---
 
 reconcile_duration_seconds = Histogram(

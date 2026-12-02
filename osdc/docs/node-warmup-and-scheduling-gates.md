@@ -88,6 +88,8 @@ Current registry:
 | `node-init.osdc.io/algif-mitigation` | base (`None`) | `algif-mitigation` DaemonSet |
 | `node-init.osdc.io/dirtyfrag-mitigation` | base (`None`) | `dirtyfrag-mitigation` DaemonSet |
 
+Karpenter never disrupts a node until all its startup taints are gone, so a node whose init DaemonSet fails for good would sit idle forever. node-compactor deletes the NodeClaim of any such node in a managed pool 30 minutes after launch (`COMPACTOR_STUCK_INIT_MAX_AGE`, `0` disables); the `NodeInitTaintStuck` alert fires at 15 minutes.
+
 The taint-remover library (`base/kubernetes/node-taint-remover/lib/taint_remover.py`) is mounted into each consuming DaemonSet's init container as a ConfigMap, runs after the per-DS init script, and uses RFC 6902 JSON Patch (test-then-remove by index) with retry on HTTP 409/422 to be race-safe against concurrent taint mutations by other init DaemonSets and Karpenter.
 
 When removing a CVE-mitigation DaemonSet because its kernel patch has rolled out (see `clusters.yaml` AMI-version gates), the corresponding registry entry MUST be removed in the same change. Leaving the registry entry without the DaemonSet would taint every new node with a taint nothing removes, blocking workload scheduling indefinitely.
