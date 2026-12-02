@@ -36,13 +36,15 @@ from instance_specs import INSTANCE_SPECS  # noqa: E402
 from nodepool_defs import is_excluded_for_region as _is_excluded_for_region  # noqa: E402
 
 # Pins every stock AL2023 fleet (CPU alias and GPU name glob) to one EKS AMI
-# release. v20260930 ships kernel 6.12.110-135.201, which panics in
-# list_lru_add during page-cache reclaim and reboots the node, killing every
-# job on it: https://github.com/awslabs/amazon-eks-ami/issues/2845
-# v20260923 (kernel 6.12.103-129.197, same NVIDIA 580.178.04 driver) does not.
-# Go back to tracking latest once AWS ships a release with the fix. Keep in
-# step with buildkit/generate_buildkit.py.
-AL2023_AMI_VERSION = "v20260923"
+# release, so a bad kernel cannot roll onto the whole fleet unreviewed: v20260930
+# shipped 6.12.110-135.201, which panicked in list_lru_add during page-cache
+# reclaim (https://github.com/awslabs/amazon-eks-ami/issues/2845, fixed in
+# 6.12.111-136.204 / v20261012). v20261119 runs 6.12.115-140.210 with the same
+# NVIDIA 580.178.04 driver, and carries the AL2023 curl (CVE-2026-92392) and
+# brotli (CVE-2026-111497) fixes. Bump this to pick up AL2023 CVE fixes. Keep in
+# step with buildkit/generate_buildkit.py and base_node_ami_version in
+# clusters.yaml.
+AL2023_AMI_VERSION = "v20261119"
 
 # List of startup taint entries. Each entry is a dict with:
 #   - ``key``, ``value``, ``effect`` (all str) — the Karpenter startupTaint to emit
