@@ -223,7 +223,7 @@ resource "aws_lambda_function" "reservation_processor" {
       # Empty = no spot types (on-demand / reserved). Set per-workspace.
       ASG_NAME_PREFIX = "${var.prefix}-gpu-nodes"
       SPOT_GPU_TYPES = lookup({
-        "prod-east1" = "b300,b200,h200,h100,a100,t4,l4,rtxpro6000,cpu-spot"
+        "prod-east1" = "b300,b200,h200,a100,t4,l4,rtxpro6000,cpu-spot"
       }, terraform.workspace, "")
       # Warm-pool tier counts per workspace (JSON object). Staging is the "default"
       # workspace (us-west-1, environment=test) and only has t4 + cpu nodes, so
