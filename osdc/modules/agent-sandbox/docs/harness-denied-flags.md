@@ -1,9 +1,12 @@
-# Why some Claude Code flags are refused
+# Why some harness flags are refused
 
-Callers pass their own Claude Code flags (`harness_args`). We let almost all of them
-through, but refuse a short list (`DENIED_FLAGS` in `dispatcher/harness.py`) that makes no
-sense in the sandbox. This list catches mistakes. It is not what keeps the sandbox safe:
+Callers pass their own harness flags (`harness_args`). We let almost all of them
+through, but refuse a short list per harness (`DENIED_FLAGS` in `dispatcher/harness.py`)
+that makes no sense in the sandbox. Only `claude-code` takes flags today; a new harness
+gets its own list. This list catches mistakes. It is not what keeps the sandbox safe:
 the task pod is.
+
+## claude-code
 
 | Flag | Why it is refused |
 |------|-------------------|
@@ -16,7 +19,7 @@ the task pod is.
 | `--model`, `--fallback-model` | The manifest picks the model. |
 | `-p`, `--print`, `--output-format`, `--input-format` | The sandbox sets these. Reading the result (`execution.json`, `structured_output.json`) depends on them. |
 
-A flag is refused in both forms, `--flag value` and `--flag=value`, with HTTP 400.
+A flag is refused in both forms, `--flag value` and `--flag=value`, with HTTP 403.
 
 Allowed on purpose: `--tools`, `--allowedTools`, `--disallowedTools`, `--max-turns`,
 `--effort`, `--add-dir`, `--append-system-prompt`, `--agents`, `--json-schema`,

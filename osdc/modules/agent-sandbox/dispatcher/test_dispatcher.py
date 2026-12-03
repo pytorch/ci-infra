@@ -854,9 +854,9 @@ class TestHTTPSurface:
         assert exc.value.code == 403
         assert not fake_k8s["claims"]
 
-    def test_a_denied_harness_arg_is_400_before_taking_a_slot(self, server, fake_k8s):
+    def test_malformed_harness_args_are_400_before_taking_a_slot(self, server, fake_k8s):
         with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(f"{server}/run", {"task": "hi", "harness_args": ["--dangerously-skip-permissions"]})
+            _post(f"{server}/run", {"task": "hi", "harness_args": "--effort high"})
         assert exc.value.code == 400
         assert not fake_k8s["claims"]
         assert tasks.slots_in_use() == 0

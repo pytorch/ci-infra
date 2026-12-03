@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+import harness
 import manifest as manifest_schema
 
 # What an unauthenticated caller gets if REQUIRE_AUTH is rolled back to false.
@@ -182,6 +183,10 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     harness_args = tuple(request.get("harness_args", ()))
     if harness_args and manifest.harness == "builtin":
         raise Denied(f"manifest {manifest.name} runs the built-in agent, which takes no harness_args")
+    try:
+        harness.check_denied(manifest.harness, harness_args)
+    except ValueError as exc:
+        raise Denied(str(exc)) from None
 
     return Grant(
         caller=client.repository,

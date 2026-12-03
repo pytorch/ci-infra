@@ -1,4 +1,4 @@
-"""Unit tests for harness.check_args: the shape and deny-list of a request's harness_args."""
+"""Unit tests for harness: the shape of a request's harness_args, and each harness's deny-list."""
 
 import harness
 import pytest
@@ -17,27 +17,33 @@ def test_accepts_the_review_args():
         "--permission-mode=plan",
     ]
     assert harness.check_args(args) == tuple(args)
+    harness.check_denied("claude-code", tuple(args))
 
 
 def test_accepts_an_empty_list():
     assert harness.check_args([]) == ()
 
 
-@pytest.mark.parametrize("flag", sorted(harness.DENIED_FLAGS))
+@pytest.mark.parametrize("flag", sorted(harness.DENIED_FLAGS["claude-code"]))
 def test_refuses_each_denied_flag(flag):
-    for args in ([flag, "x"], [f"{flag}=x"]):
+    for args in ((flag, "x"), (f"{flag}=x",)):
         with pytest.raises(ValueError, match=flag):
-            harness.check_args(args)
+            harness.check_denied("claude-code", args)
 
 
 @pytest.mark.parametrize("args", [["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"]])
 def test_refuses_bypass_permissions(args):
     with pytest.raises(ValueError, match="bypassPermissions"):
-        harness.check_args(args)
+        harness.check_denied("claude-code", tuple(args))
 
 
 def test_permission_mode_without_a_value_is_not_refused():
-    assert harness.check_args(["--permission-mode"]) == ("--permission-mode",)
+    harness.check_denied("claude-code", ("--permission-mode",))
+
+
+def test_the_deny_list_belongs_to_the_harness():
+    """Another harness has its own flags: Claude Code's list does not apply to it."""
+    harness.check_denied("some-other-harness", ("--model", "x"))
 
 
 @pytest.mark.parametrize(

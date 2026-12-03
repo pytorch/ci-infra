@@ -1,33 +1,40 @@
 """The caller's arguments for the agent harness (`harness_args` on /run).
 
-They go to Claude Code as given, with a fixed deny-list of flags that are plainly wrong in
-the sandbox: ones that turn permissions off, load settings, plugins or MCP servers from
-outside the request, or override what the sandbox sets (model, output format). The list
-guards against mistakes; the task pod, not this list, is the security boundary.
-Why each flag is on the list: docs/harness-denied-flags.md.
+They go to the harness as given. `check_args` checks their shape, before the manifest is
+known; `check_denied` refuses the flags the manifest's harness lists in DENIED_FLAGS,
+ones that are plainly wrong in the sandbox. The list guards against mistakes; the task pod,
+not this list, is the security boundary. Why each flag is listed:
+docs/harness-denied-flags.md. A new harness that takes arguments gets its own entry.
 """
 
 MAX_ARGS = 64
 MAX_ARGS_BYTES = 16 * 1024
 
-DENIED_FLAGS = frozenset(
-    {
-        "--dangerously-skip-permissions",
-        "--allow-dangerously-skip-permissions",
-        "--settings",
-        "--setting-sources",
-        "--mcp-config",
-        "--plugin-dir",
-        "--plugin-url",
-        "--remote-control",
-        "--model",
-        "--fallback-model",
-        "-p",
-        "--print",
-        "--output-format",
-        "--input-format",
-    }
-)
+# Per harness: flags refused whatever their value.
+DENIED_FLAGS = {
+    "claude-code": frozenset(
+        {
+            "--dangerously-skip-permissions",
+            "--allow-dangerously-skip-permissions",
+            "--settings",
+            "--setting-sources",
+            "--mcp-config",
+            "--plugin-dir",
+            "--plugin-url",
+            "--remote-control",
+            "--model",
+            "--fallback-model",
+            "-p",
+            "--print",
+            "--output-format",
+            "--input-format",
+        }
+    ),
+}
+# Per harness: flags refused only with these values.
+DENIED_VALUES = {
+    "claude-code": {"--permission-mode": frozenset({"bypassPermissions"})},
+}
 
 
 def check_args(value: object) -> tuple[str, ...]:
@@ -44,12 +51,19 @@ def check_args(value: object) -> tuple[str, ...]:
         raise ValueError(f"'harness_args' is longer than {MAX_ARGS_BYTES} bytes")
     if any("\x00" in a for a in value):
         raise ValueError("'harness_args' may not contain a NUL byte (no process argument can)")
-    for i, arg in enumerate(value):
-        name, eq, inline = arg.partition("=")
-        if name in DENIED_FLAGS:
-            raise ValueError(f"'harness_args' may not pass {name}")
-        if name == "--permission-mode":
-            mode = inline if eq else (value[i + 1] if i + 1 < len(value) else "")
-            if mode == "bypassPermissions":
-                raise ValueError("'harness_args' may not pass --permission-mode bypassPermissions")
     return tuple(value)
+
+
+def check_denied(harness: str, args: tuple[str, ...]) -> None:
+    """ValueError naming the first argument `harness` refuses, in `--flag value` or
+    `--flag=value` form."""
+    flags = DENIED_FLAGS.get(harness, frozenset())
+    values = DENIED_VALUES.get(harness, {})
+    for i, arg in enumerate(args):
+        name, eq, inline = arg.partition("=")
+        if name in flags:
+            raise ValueError(f"the {harness} harness does not take {name}")
+        if name in values:
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+            if value in values[name]:
+                raise ValueError(f"the {harness} harness does not take {name} {value}")
