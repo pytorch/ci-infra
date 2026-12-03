@@ -238,7 +238,7 @@ resource "aws_lambda_function" "reservation_processor" {
       # its CPU ASGs burst via cluster-autoscaler instead (max_instance_count).
       # Setting {} also makes the reconciler delete the remaining unclaimed warm pods.
       WARM_POOL_TARGETS = lookup({
-        "default"    = jsonencode({ t4 = 2, "cpu-x86" = 2, "cpu-arm" = 2 })
+        "default"    = jsonencode({}) # no warm pods; warm integration tests skip ("came up cold")
         "prod-east1" = jsonencode({})
         "prod"       = jsonencode({})
       }, terraform.workspace, "")

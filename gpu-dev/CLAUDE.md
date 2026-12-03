@@ -68,11 +68,10 @@ uv run pytest -m integration --run-integration -v
   (`nproc`/`nvidia-smi`/`torch.cuda`), **`claude -p` answers "Paris"** (pod Claude
   Code/Bedrock), and the **warm pool** (fast warm claim + custom-image
   warm-ineligibility). Each cancels in a `finally` (no leaked pods).
-- Warm-pool tests need `WARM_POOL_TARGETS` deployed on staging — set in
-  `lambda.tf` for the `default` workspace (`{t4, cpu-x86, cpu-arm}`). Staging IS the
-  tf `default` workspace (us-west-1, environment=test) — there is no `test`/`staging`
-  workspace: `tofu workspace select default && tofu apply`. Until then the warm
-  tests skip ("came up cold"). Custom-image test: set `GPU_DEV_TEST_IMAGE`.
+- Warm pods are disabled in every workspace (`WARM_POOL_TARGETS = {}` in
+  `lambda.tf`), so the warm-pool tests skip ("came up cold"). To run them, set a
+  target for the `default` workspace (staging, us-west-1, environment=test) and
+  `tofu workspace select default && tofu apply`. Custom-image test: set `GPU_DEV_TEST_IMAGE`.
 - Repro test (`test_repro_known_failure.py`): set `GPU_DEV_REPRO_REF` +
   `GPU_DEV_REPRO_TEST` to a known-red (commit, test). Find one with the
   **treehugger MCP** (`hud`, user-scope — `get_hud_data`/`master_commit_red`).
