@@ -469,6 +469,10 @@ jobs:
             echo "FAIL: $MODEL not in the cache ($CACHE_DIR missing) — seed it with scripts/hf-cache-seed.py"
             exit 1
           fi
+          # transformers >=5.25 loads hub kernels by default (seeded in the cache).
+          # liger-kernels is Triton, which builds its launcher with a C compiler.
+          apt-get update
+          apt-get install -y --no-install-recommends gcc libc6-dev
           pip install --no-cache-dir torch==2.12.1  # default CUDA build for the GPU runner
           pip install --no-cache-dir 'transformers>=4.45' 'huggingface_hub>=0.24' accelerate
           # device_map='cuda' loads weights to VRAM (see runs-on note); greedy decode.
