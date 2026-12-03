@@ -233,11 +233,14 @@ resource "aws_lambda_function" "reservation_processor" {
       # schedule (no idle nodes), pile up Pending for hours, then grab the spot node
       # the instant a real --spot reservation launches one — starving the
       # reservation. So give it an EMPTY pool ("{}" -> no warm pods; note "" would
-      # fall back to the in-code default). Empty string -> _DEFAULT_WARM_TARGETS
-      # (prod us-east-2 keeps its h100/b200/cpu/MIG warm pool).
+      # fall back to the in-code default). prod (us-east-2) is empty too: warm pods
+      # held whole CPU nodes and blocked cold reservations with a persistent disk;
+      # its CPU ASGs burst via cluster-autoscaler instead (max_instance_count).
+      # Setting {} also makes the reconciler delete the remaining unclaimed warm pods.
       WARM_POOL_TARGETS = lookup({
-        "default"    = jsonencode({ t4 = 2, "cpu-x86" = 2, "cpu-arm" = 2 })
+        "default"    = jsonencode({}) # no warm pods; warm integration tests skip ("came up cold")
         "prod-east1" = jsonencode({})
+        "prod"       = jsonencode({})
       }, terraform.workspace, "")
       DISK_CONTENTS_BUCKET = aws_s3_bucket.disk_contents.bucket
       OPERATIONS_TABLE     = aws_dynamodb_table.operations.name

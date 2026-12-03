@@ -247,6 +247,9 @@ locals {
         asg_key                 = cr_config != null ? "${gpu_type}-${cr_config.key}" : gpu_type
         # Use manual instance count from capacity reservation config, fallback to GPU config default
         instance_count = cr_config != null ? cr_config.instance_count : gpu_config.instance_count
+        # Optional burst cap for on-demand types (no CR): cluster-autoscaler may grow the
+        # ASG from instance_count up to this. 0 = fixed size.
+        burst_max = cr_config == null ? try(gpu_config.max_instance_count, 0) : 0
         # Resolve which AZ bucket this ASG belongs to: CR-specific → GPU type → default "primary"
         subnet_az = (
           cr_config != null && cr_config.id != null
@@ -294,7 +297,7 @@ resource "aws_autoscaling_group" "gpu_dev_nodes" {
   # SetDesiredCapacity, and omitting it means terraform can never reset it (even
   # as a side effect of updating other ASG fields). On-demand: desired=instance_count.
   min_size         = each.value.instance_count
-  max_size         = try(each.value.gpu_config.use_spot, false) ? max(2, each.value.instance_count) : each.value.instance_count
+  max_size         = try(each.value.gpu_config.use_spot, false) ? max(2, each.value.instance_count) : max(each.value.instance_count, each.value.burst_max)
   desired_capacity = try(each.value.gpu_config.use_spot, false) ? null : each.value.instance_count
 
   lifecycle {
@@ -368,10 +371,11 @@ resource "aws_autoscaling_group" "gpu_dev_nodes" {
   }
 
   # Cluster Autoscaler auto-discovery: CA finds ASGs with this tag and manages
-  # scale-up (Pending pods) + scale-down (idle nodes after 20m). Only tagged on
-  # spot ASGs — on-demand ASGs have fixed instance counts and shouldn't be scaled.
+  # scale-up (Pending pods) + scale-down (idle nodes after 20m). Tagged on spot ASGs
+  # and on on-demand ASGs with a burst cap (max_instance_count > instance_count);
+  # other on-demand and CR ASGs keep fixed instance counts.
   dynamic "tag" {
-    for_each = try(each.value.gpu_config.use_spot, false) ? [1] : []
+    for_each = (try(each.value.gpu_config.use_spot, false) || each.value.burst_max > each.value.instance_count) ? [1] : []
     content {
       key                 = "k8s.io/cluster-autoscaler/${aws_eks_cluster.gpu_dev_cluster.name}"
       value               = "owned"
@@ -380,7 +384,7 @@ resource "aws_autoscaling_group" "gpu_dev_nodes" {
   }
 
   dynamic "tag" {
-    for_each = try(each.value.gpu_config.use_spot, false) ? [1] : []
+    for_each = (try(each.value.gpu_config.use_spot, false) || each.value.burst_max > each.value.instance_count) ? [1] : []
     content {
       key                 = "k8s.io/cluster-autoscaler/enabled"
       value               = "true"
