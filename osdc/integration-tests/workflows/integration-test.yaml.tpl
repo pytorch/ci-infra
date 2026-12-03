@@ -817,8 +817,10 @@ jobs:
   test-release-arm64:
     runs-on: { group: "{{RELEASE_RUNNER_GROUP}}", labels: ["{{PREFIX}}rel-l-arm64g3-44-340"] }
     timeout-minutes: 180
+    # The image PyTorch builds its aarch64 CPU wheels in (GCC 13). Debian's GCC 14.2, in
+    # python:3.12-slim, crashes on PyTorch's SVE256 kernels (internal compiler error).
     container:
-      image: python:3.12-slim
+      image: pytorch/manylinux2_28_aarch64-builder:cpu-aarch64
     steps:
       - name: Verify CPU count
         run: |
@@ -830,13 +832,12 @@ jobs:
             exit 1
           fi
           echo "PASS: CPU count matches"
-      - name: Install build toolchain
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git build-essential cmake ninja-build libopenblas-dev
-          pip install --no-cache-dir --upgrade pip setuptools wheel
       - name: Build PyTorch CPU wheel from source
         run: |
+          # The image's toolchain (git, cmake, ninja, GCC 13) is already in place; use its
+          # Python 3.12.
+          export PATH="/opt/python/cp312-cp312/bin:$PATH"
+          pip install --no-cache-dir --upgrade pip setuptools wheel
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch
           cd /tmp/pytorch
           pip install --no-cache-dir -r requirements.txt
@@ -851,8 +852,10 @@ jobs:
   test-release-x86:
     runs-on: { group: "{{RELEASE_RUNNER_GROUP}}", labels: ["{{PREFIX}}rel-l-x86iavx512-44-340"] }
     timeout-minutes: 180
+    # The image PyTorch builds its x86 CPU wheels in (GCC 13), as for arm64 above: a
+    # pinned toolchain rather than whatever GCC Debian ships next.
     container:
-      image: python:3.12-slim
+      image: pytorch/manylinux2_28-builder:cpu
     steps:
       - name: Verify CPU count
         run: |
@@ -864,13 +867,12 @@ jobs:
             exit 1
           fi
           echo "PASS: CPU count matches"
-      - name: Install build toolchain
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git build-essential cmake ninja-build libopenblas-dev
-          pip install --no-cache-dir --upgrade pip setuptools wheel
       - name: Build PyTorch CPU wheel from source
         run: |
+          # The image's toolchain (git, cmake, ninja, GCC 13) is already in place; use its
+          # Python 3.12.
+          export PATH="/opt/python/cp312-cp312/bin:$PATH"
+          pip install --no-cache-dir --upgrade pip setuptools wheel
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch
           cd /tmp/pytorch
           pip install --no-cache-dir -r requirements.txt
