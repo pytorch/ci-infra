@@ -247,3 +247,36 @@ def test_the_dispatcher_mounts_the_manifests_where_the_loader_looks():
     volume = next(v for v in pod["volumes"] if v.get("configMap", {}).get("name") == "agent-capabilities")
     mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == volume["name"])
     assert Path(mount["mountPath"]) == manifest.MANIFEST_DIR
+
+
+def test_input_files_default_to_the_documented_limits():
+    assert manifest.parse(GOOD, "example").input_limits == manifest.InputLimits(32, 1024 * 1024, 4 * 1024 * 1024)
+
+
+def test_input_files_may_be_set_in_part_and_up_to_the_ceiling():
+    region = {"max_count": manifest.MAX_INPUT_FILES_CEILING, "max_total_bytes": manifest.MAX_INPUT_BYTES_CEILING}
+    limits = manifest.parse(mutated("sandbox.input_files", region), "example").input_limits
+    assert limits == manifest.InputLimits(
+        max_count=manifest.MAX_INPUT_FILES_CEILING,
+        max_bytes=manifest.InputLimits().max_bytes,
+        max_total_bytes=manifest.MAX_INPUT_BYTES_CEILING,
+    )
+
+
+@pytest.mark.parametrize(
+    ("region", "match"),
+    [
+        ({"max_count": 0}, "max_count: must be an integer"),
+        ({"max_count": manifest.MAX_INPUT_FILES_CEILING + 1}, "max_count: must be an integer"),
+        ({"max_count": True}, "max_count: must be an integer"),
+        ({"max_bytes": "1"}, "max_bytes: must be an integer"),
+        ({"max_total_bytes": manifest.MAX_INPUT_BYTES_CEILING + 1}, "max_total_bytes: must be an integer"),
+        ({"max_bytes": 2048, "max_total_bytes": 1024}, "max_bytes is larger than max_total_bytes"),
+        ({"max_files": 3}, "unknown key"),
+        ([], "expected a mapping"),
+    ],
+)
+def test_input_files_out_of_range_or_misspelled_are_errors(region, match):
+    """The ceilings exist because the dispatcher holds a task's inputs in memory."""
+    with pytest.raises(ManifestError, match=match):
+        manifest.parse(mutated("sandbox.input_files", region), "example")
