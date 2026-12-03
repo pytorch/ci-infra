@@ -466,3 +466,33 @@ def test_interactive_spot_on_spot_cluster_does_not_reswitch(cli_runner):
     assert "Switching to spot cluster" not in plain(r.output)
     prod_mgr.create_reservation.assert_called_once()
     assert prod_mgr.create_reservation.call_args.kwargs["spot"] is True
+
+
+# ---------------------------------------------------------------------------
+# Routing reserved prod-east1 types (_use_east1_reserved)
+# ---------------------------------------------------------------------------
+from gpu_dev_cli.cli import _use_east1_reserved
+
+
+def test_reserved_type_routes_to_east1_when_prod_has_none():
+    assert _use_east1_reserved("h100", {"h100": {"total": 0}}) is True
+    assert _use_east1_reserved("H100", {}) is True
+
+
+def test_reserved_type_stays_on_prod_when_prod_has_capacity():
+    assert _use_east1_reserved("h100", {"h100": {"total": 8}}) is False
+
+
+def test_non_reserved_types_never_route():
+    assert _use_east1_reserved("b200", {}) is False
+    assert _use_east1_reserved("h100-mig-1g", {}) is False
+    assert _use_east1_reserved(None, {}) is False
+
+
+def test_routing_fetches_prod_availability_when_not_given():
+    mgr = MagicMock()
+    mgr.get_gpu_availability_by_type.return_value = {"h100": {"total": 0}}
+    with patch("gpu_dev_cli.cli.load_config"), \
+         patch("gpu_dev_cli.cli.ReservationManager", return_value=mgr):
+        assert _use_east1_reserved("h100") is True
+    mgr.get_gpu_availability_by_type.assert_called_once()

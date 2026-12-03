@@ -135,6 +135,13 @@ def select_gpu_type_interactive(
     # Spot types from cross-region (prod-east1).
     spot_gpus = {k: v for k, v in spot_region_info.items() if k in _spot_types}
 
+    # Reserved (non-spot) types on prod-east1, e.g. a capacity block there. Shown
+    # even when spot is hidden; picking one returns "east1:<type>".
+    reserved_gpus = {}
+    if _env_name == "prod":
+        from .config import fetch_east1_reserved_availability
+        reserved_gpus = fetch_east1_reserved_availability()
+
     def _format_wait(available, est_wait):
         if available > 0:
             return "Available now", "✅"
@@ -203,6 +210,15 @@ def select_gpu_type_interactive(
             rows.append(([" └─ MIG", str(mig_a), "-", str(mig_c), " ".join(parts)],
                          None, None, "mig"))
 
+    reserved_rows = []
+    for gt, info in sorted(reserved_gpus.items()):
+        a = int(info.get("available", 0))
+        st_text, st_style = _status(info)
+        cells = [f"{gt.upper()} (us-east-1)", str(a), str(int(info.get("max_reservable", 0))),
+                 str(int(info.get("total", 0))), st_text]
+        styles = [CY, G if a > 0 else R, G, BL, st_style]
+        reserved_rows.append((cells, styles, f"east1:{gt}", "reserved"))
+
     spot_rows = []
     if spot_gpus:
         _pn = {"b300": 8, "b200": 8, "h200": 8, "h100": 8, "a100": 8, "t4": 4, "l4": 4}
@@ -226,7 +242,8 @@ def select_gpu_type_interactive(
             spot_rows.append((cells, styles, f"spot:{gt}", "spot"))
 
     headers = ["GPU Type", "Avail", "MaxRes", "Total", "Status"]
-    all_cells = [headers] + [r[0] for r in rows] + [s[0] for s in spot_rows]
+    all_cells = ([headers] + [r[0] for r in rows] + [r[0] for r in reserved_rows]
+                 + [s[0] for s in spot_rows])
     W = [max(len(str(rc[i])) for rc in all_cells) for i in range(5)]
 
     def _bar(left, mid, right):
@@ -252,6 +269,11 @@ def select_gpu_type_interactive(
         if kind in ("mig", "maint"):
             choices.append(questionary.Separator(_line(cells)))
         else:
+            choices.append(questionary.Choice(title=_ft(cells, styles), value=value))
+
+    if reserved_rows:
+        choices.append(questionary.Separator(_bar("├", "┼", "┤")))
+        for cells, styles, value, _k in reserved_rows:
             choices.append(questionary.Choice(title=_ft(cells, styles), value=value))
 
     if spot_rows:

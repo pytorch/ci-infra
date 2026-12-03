@@ -26,8 +26,12 @@ class Config:
         "prod-east1": {
             "region": "us-east-1",
             "workspace": "prod-east1",
-            "description": "Spot-only us-east-1 environment (T4/L4/CPU)",
-            "spot_types": ["b300", "b200", "h200", "h100", "a100", "t4", "l4", "rtxpro6000"],
+            "description": "us-east-1: spot instances, plus reserved H100 capacity",
+            "spot_types": ["b300", "b200", "h200", "a100", "t4", "l4", "rtxpro6000"],
+            # Types backed by a capacity block here: regular (non-spot) reservations.
+            # On prod, `avail` and the picker show them, and `reserve` routes them here
+            # when prod has none of that type.
+            "reserved_types": ["h100"],
         },
         # Staging (us-west-1, tf "default" workspace, environment=test). Same
         # standard resource prefix as prod, just a different region — so only the
@@ -333,3 +337,36 @@ class Config:
 def load_config() -> Config:
     """Load zero-config setup"""
     return Config()
+
+
+def fetch_east1_reserved_availability(session=None) -> Dict[str, Dict[str, Any]]:
+    """Availability of prod-east1's reserved (non-spot) types, keyed by GPU type.
+
+    Only types with capacity (total > 0) are returned. Returns {} if there are no
+    reserved types or the us-east-1 table can't be read.
+    """
+    env = Config.ENVIRONMENTS.get("prod-east1", {})
+    reserved = set(env.get("reserved_types", []))
+    if not reserved:
+        return {}
+    try:
+        ddb = (session or boto3).resource("dynamodb", region_name=env["region"])
+        items = ddb.Table("pytorch-gpu-dev-gpu-availability").scan().get("Items", [])
+    except Exception:
+        return {}
+    result = {}
+    for item in items:
+        gpu_type = item.get("gpu_type", "")
+        total = int(item.get("total_gpus", 0))
+        if gpu_type in reserved and total > 0:
+            result[gpu_type] = {
+                "available": int(item.get("available_gpus", 0)),
+                "total": total,
+                "max_reservable": int(item.get("max_reservable", 0)),
+                "full_nodes_available": int(item.get("full_nodes_available", 0)),
+                "gpus_per_instance": int(item.get("gpus_per_instance", 0)),
+                "running_instances": int(item.get("running_instances", 0)),
+                "queue_length": 0,
+                "estimated_wait_minutes": 0,
+            }
+    return result

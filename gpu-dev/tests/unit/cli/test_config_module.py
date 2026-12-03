@@ -118,7 +118,15 @@ def test_staging_uses_standard_prefix():
 
 def test_prod_east1_lists_spot_types():
     spot = Config.ENVIRONMENTS["prod-east1"]["spot_types"]
-    assert "b300" in spot and "h100" in spot and "t4" in spot
+    assert "b300" in spot and "t4" in spot
+    # h100 runs on a capacity block there: reserved, not spot.
+    assert "h100" not in spot
+
+
+def test_prod_east1_lists_reserved_types():
+    env = Config.ENVIRONMENTS["prod-east1"]
+    assert "h100" in env["reserved_types"]
+    assert not set(env["reserved_types"]) & set(env["spot_types"])
 
 
 # --------------------------------------------------------------------------
@@ -474,3 +482,29 @@ def test_load_config_returns_config_instance(cfg_paths):
 def test_module_exposes_config_and_load_config():
     assert config_mod.Config is Config
     assert callable(config_mod.load_config)
+
+
+def test_fetch_east1_reserved_availability_keeps_reserved_types_with_capacity():
+    from unittest.mock import MagicMock
+    from gpu_dev_cli.config import fetch_east1_reserved_availability
+    session = MagicMock()
+    session.resource.return_value.Table.return_value.scan.return_value = {"Items": [
+        {"gpu_type": "h100", "available_gpus": 16, "total_gpus": 16, "max_reservable": 16},
+        {"gpu_type": "b200", "available_gpus": 8, "total_gpus": 8, "max_reservable": 8},
+    ]}
+    result = fetch_east1_reserved_availability(session)
+    assert set(result) == {"h100"}
+    assert result["h100"]["available"] == 16 and result["h100"]["total"] == 16
+    session.resource.assert_called_once_with("dynamodb", region_name="us-east-1")
+
+
+def test_fetch_east1_reserved_availability_drops_empty_and_survives_errors():
+    from unittest.mock import MagicMock
+    from gpu_dev_cli.config import fetch_east1_reserved_availability
+    session = MagicMock()
+    session.resource.return_value.Table.return_value.scan.return_value = {"Items": [
+        {"gpu_type": "h100", "available_gpus": 0, "total_gpus": 0},
+    ]}
+    assert fetch_east1_reserved_availability(session) == {}
+    session.resource.side_effect = RuntimeError("no aws")
+    assert fetch_east1_reserved_availability(session) == {}
