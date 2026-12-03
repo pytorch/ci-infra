@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import email.parser
+import email.policy
+import hashlib
 import json
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 import sandbox_client
@@ -48,10 +52,27 @@ def fake():
                 self._send(404, {})
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            kind = self.headers.get("Content-Type", "")
+            state["accept"] = self.headers.get("Accept")
+            if kind.startswith("multipart/"):
+                message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+                    b"Content-Type: " + kind.encode() + b"\r\n\r\n" + raw
+                )
+                parts = list(message.iter_parts())
+                body = json.loads(parts[0].get_content())
+                state["uploads"] = [(p.get_filename(), p.get_content()) for p in parts[1:]]
+            else:
+                body = json.loads(raw)
             state["requests"].append(("run", body, self.headers.get("Authorization")))
             code, payload = state["run"].pop(0) if len(state["run"]) > 1 else state["run"][0]
-            if payload is None:
+            if isinstance(payload, tuple):  # (content type, raw body)
+                self.send_response(code)
+                self.send_header("Content-Type", payload[0])
+                self.send_header("Content-Length", str(len(payload[1])))
+                self.end_headers()
+                self.wfile.write(payload[1])
+            elif payload is None:
                 self._send(code, None, raw=b"not json")
             elif isinstance(payload, bytes):
                 self._send(code, None, raw=payload)
@@ -150,7 +171,7 @@ def test_a_report_cannot_inject_outputs(fake, tmp_path):
     fake["run"] = [(200, envelope(report="x\nEOF\ninjected<<EOF\nboom\nEOF"))]
     assert run(env_for(fake, tmp_path)) == 0
     out = outputs(tmp_path)
-    assert set(out) == {"task-id", "result-file", "report"}
+    assert set(out) == {"task-id", "result-file", "report", "outputs-dir", "conclusion"}
     assert "injected<<EOF" in out["report"]
 
 
@@ -233,7 +254,7 @@ def test_no_retry_is_sent_after_the_budget_expires(clock_values, mints):
             tokens.append(request.full_url)
             return super().open(request, timeout)
 
-    status, _ = sandbox_client.call_run(
+    status, *_ = sandbox_client.call_run(
         Opener(), CountingTokenOpener(), _TOKEN_ENV, "http://d", {}, 30, sleep=lambda s: None, clock=clock
     )
     assert status == 429
@@ -257,6 +278,7 @@ def test_the_real_sleep_is_patchable(monkeypatch):
 
             class R:
                 status = 200
+                headers = MappingProxyType({})
 
                 def __enter__(self):
                     return self
@@ -269,7 +291,7 @@ def test_the_real_sleep_is_patchable(monkeypatch):
 
             return R()
 
-    status, _ = sandbox_client.call_run(Opener(), _TokenOpener(), _TOKEN_ENV, "http://d", {}, 30, clock=clock)
+    status, *_ = sandbox_client.call_run(Opener(), _TokenOpener(), _TOKEN_ENV, "http://d", {}, 30, clock=clock)
     assert status == 200
     assert len(slept) == 1
 
@@ -318,7 +340,7 @@ def test_the_backoff_is_bounded_by_the_budget():
 
             return R()
 
-    status, _ = sandbox_client.call_run(
+    status, *_ = sandbox_client.call_run(
         Opener(), TokenOpener(), env, "http://d", {}, 30, sleep=slept.append, clock=clock
     )
     assert status == 429
@@ -492,3 +514,184 @@ def test_the_action_passes_inputs_as_env_not_as_script_text():
         if name == "apply-effects":
             continue  # a condition on the apply step, not a script input
         assert f"INPUT_{name.upper().replace('-', '_')}" in env_names
+
+
+def multipart_reply(envelope_doc, files, boundary="B0undary"):
+    """A waited /run answered with files, as the dispatcher writes it."""
+    listed = [{"name": n, "bytes": len(d), "sha256": hashlib.sha256(d).hexdigest()} for n, d in files]
+    envelope_doc = {**envelope_doc, "outputs": listed}
+    parts = [(b'form-data; name="envelope"', json.dumps(envelope_doc).encode())]
+    parts += [(f'form-data; name="file"; filename="{n}"'.encode(), d) for n, d in files]
+    out = b"".join(
+        b"--" + boundary.encode() + b"\r\nContent-Disposition: " + h + b"\r\n\r\n" + d + b"\r\n" for h, d in parts
+    )
+    return f"multipart/form-data; boundary={boundary}", out + b"--" + boundary.encode() + b"--\r\n"
+
+
+def test_input_files_go_up_as_parts_and_output_files_come_down_to_disk(fake, tmp_path):
+    a = tmp_path / "pr-diff.txt"
+    a.write_bytes(b"\x00diff\r\n--B0undary\r\n")
+    b = tmp_path / "pr-comments.json"
+    b.write_text("{}")
+    fake["run"] = [
+        (
+            200,
+            multipart_reply(
+                envelope(),
+                [("execution.json", b"[1]"), ("sub/x.bin", b"\xff"), ("structured_output.json", b'{"verdict": "ok"}')],
+            ),
+        )
+    ]
+    out_dir = tmp_path / "outs"
+    assert run(env_for(fake, tmp_path, input_files=f"{a}\n\n  {b}  \n", outputs_dir=str(out_dir))) == 0
+    assert fake["uploads"] == [("pr-diff.txt", b"\x00diff\r\n--B0undary\r\n"), ("pr-comments.json", b"{}")]
+    assert fake["requests"][-1][1]["manifest"] == "ciforge-pr-review"
+    assert fake["accept"].startswith("multipart/form-data")
+    assert (out_dir / "sub" / "x.bin").read_bytes() == b"\xff"
+    out = outputs(tmp_path)
+    assert out["outputs-dir"] == str(out_dir)
+    assert out["conclusion"] == "success"
+    assert out["execution_file"] == str(out_dir / "execution.json")
+    assert json.loads(out["structured_output"]) == {"verdict": "ok"}
+
+
+def test_a_failed_task_still_writes_its_files_and_concludes_failure(fake, tmp_path):
+    fake["run"] = [(200, multipart_reply(envelope(errors={"dispatch": "task exited 1"}), [("execution.json", b"[]")]))]
+    assert run(env_for(fake, tmp_path)) == 1
+    out = outputs(tmp_path)
+    assert out["conclusion"] == "failure"
+    assert Path(out["execution_file"]).read_bytes() == b"[]"
+    assert Path(out["outputs-dir"]).parent == tmp_path, "a fresh directory under RUNNER_TEMP by default"
+
+
+def test_an_outputs_dir_that_is_not_empty_is_refused(fake, tmp_path, capsys):
+    """A stale execution.json there would pass for this task's."""
+    stale = tmp_path / "outs"
+    stale.mkdir()
+    (stale / "execution.json").write_text("old")
+    fake["run"] = [(200, multipart_reply(envelope(), []))]
+    assert run(env_for(fake, tmp_path, outputs_dir=str(stale))) == 1
+    assert "is not empty" in capsys.readouterr().out
+    assert "execution_file" not in outputs(tmp_path)
+
+
+def test_a_run_without_waiting_does_not_ask_for_files(fake, tmp_path):
+    fake["run"] = [(202, {"task_id": "0123456789ab", "state": "running"})]
+    assert run(env_for(fake, tmp_path, wait="false")) == 0
+    assert fake["accept"] is None
+    assert "conclusion" not in outputs(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("files", "listed_override", "match"),
+    [
+        ([("../evil", b"x")], None, "not a plain relative path"),
+        ([("a", b"x")], [{"name": "a", "bytes": 1, "sha256": "0" * 64}], "size and digest"),
+        ([], [{"name": "a", "bytes": 1, "sha256": "0" * 64}], "listed but not sent"),
+    ],
+)
+def test_output_files_that_do_not_match_the_envelope_fail_the_step(
+    fake, tmp_path, capsys, files, listed_override, match
+):
+    kind, raw = multipart_reply(envelope(), files)
+    if listed_override is not None:
+        doc = {**envelope(), "outputs": listed_override}
+        kind, raw = multipart_reply(doc, files)
+        raw = raw.replace(
+            json.dumps(
+                {
+                    **doc,
+                    "outputs": [
+                        {"name": n, "bytes": len(d), "sha256": hashlib.sha256(d).hexdigest()} for n, d in files
+                    ],
+                }
+            ).encode(),
+            json.dumps(doc).encode(),
+        )
+    fake["run"] = [(200, (kind, raw))]
+    assert run(env_for(fake, tmp_path)) == 1
+    assert match in capsys.readouterr().out
+    assert outputs(tmp_path)["conclusion"] == "failure"
+
+
+@pytest.mark.parametrize(
+    ("paths", "match"),
+    [
+        (["/tmp/.hidden"], "must match"),
+        (["/a/x.txt", "/b/x.txt"], "share a name"),
+        (["/does/not/exist.txt"], "cannot read an input file"),
+    ],
+)
+def test_bad_input_files_fail_before_anything_is_sent(fake, tmp_path, capsys, paths, match):
+    assert run(env_for(fake, tmp_path, input_files="\n".join(paths))) == 1
+    assert match in capsys.readouterr().out
+    assert [r for r in fake["requests"] if r[0] == "run"] == []
+
+
+def test_structured_output_that_is_not_json_fails_the_step_but_keeps_the_transcript(fake, tmp_path, capsys):
+    fake["run"] = [(200, multipart_reply(envelope(), [("execution.json", b"[]"), ("structured_output.json", b"no")]))]
+    assert run(env_for(fake, tmp_path)) == 1
+    assert "structured_output.json is not JSON" in capsys.readouterr().out
+    out = outputs(tmp_path)
+    assert out["conclusion"] == "failure"
+    assert Path(out["execution_file"]).read_text() == "[]"
+    assert "structured_output" not in out
+
+
+def test_an_outputs_dir_that_cannot_be_made_concludes_failure(fake, tmp_path, monkeypatch, capsys):
+    def boom(**kw):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(sandbox_client.tempfile, "mkdtemp", boom)
+    fake["run"] = [(200, multipart_reply(envelope(), []))]
+    assert run(env_for(fake, tmp_path)) == 1
+    assert outputs(tmp_path)["conclusion"] == "failure"
+    assert "could not be written" in capsys.readouterr().out
+
+
+def test_an_oversized_response_is_refused(fake, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sandbox_client, "MAX_RUN_RESPONSE_BYTES", 10)
+    assert run(env_for(fake, tmp_path)) == 1
+    assert "more than 10 bytes" in capsys.readouterr().out
+
+
+def test_input_files_past_any_manifests_ceiling_are_refused_before_anything_is_sent(
+    fake, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(sandbox_client.sandbox_files, "MAX_INPUT_BYTES", 10)
+    big = tmp_path / "big.txt"
+    big.write_bytes(b"x" * 11)
+    assert run(env_for(fake, tmp_path, input_files=str(big))) == 1
+    assert "more than any manifest allows" in capsys.readouterr().out
+    assert fake["requests"] == [], "not even a token was minted"
+
+
+def test_a_transcript_written_before_a_later_failure_is_still_given(fake, tmp_path, capsys):
+    """execution.json is written; the next file cannot be (its directory would be that
+    file). The step fails, and the transcript is still where the workflow can read it."""
+    fake["run"] = [(200, multipart_reply(envelope(), [("execution.json", b"[1]"), ("execution.json/x", b"y")]))]
+    assert run(env_for(fake, tmp_path)) == 1
+    assert "could not be written" in capsys.readouterr().out
+    out = outputs(tmp_path)
+    assert out["conclusion"] == "failure"
+    assert Path(out["execution_file"]).read_bytes() == b"[1]"
+    assert out["outputs-dir"] == str(Path(out["execution_file"]).parent)
+
+
+def test_files_written_before_a_later_failure_are_still_pointed_at(fake, tmp_path):
+    fake["run"] = [(200, multipart_reply(envelope(), [("analysis.txt", b"a"), ("analysis.txt/x", b"y")]))]
+    assert run(env_for(fake, tmp_path)) == 1
+    out = outputs(tmp_path)
+    assert (Path(out["outputs-dir"]) / "analysis.txt").read_bytes() == b"a"
+    assert "execution_file" not in out
+
+
+def test_a_failure_before_anything_is_written_gives_no_transcript(fake, tmp_path):
+    stale = tmp_path / "outs"
+    stale.mkdir()
+    (stale / "execution.json").write_text("old")
+    fake["run"] = [(200, multipart_reply(envelope(), [("execution.json", b"[1]")]))]
+    assert run(env_for(fake, tmp_path, outputs_dir=str(stale))) == 1
+    out = outputs(tmp_path)
+    assert "execution_file" not in out
+    assert "outputs-dir" not in out
