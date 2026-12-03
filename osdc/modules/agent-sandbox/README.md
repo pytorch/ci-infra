@@ -659,7 +659,8 @@ Service — asserting it is reachable from `arc-runners` (BuildKit parity), that
 without an OIDC token is refused and one under `osdc-integration-test` is admitted, and
 that the task clones a public repo (directly, anonymously — public clones do not use
 git-proxy) and reaches Bedrock through the signing proxy. The runner holds only its OIDC
-token for the dispatcher; the task pod holds no credential at all.
+token for the dispatcher; the task pod holds no credential at all. It also runs one task
+through this module's GitHub Action (`action/`), referenced from GitHub by full path.
 
 ## Limitations (prototype — read before trusting it)
 

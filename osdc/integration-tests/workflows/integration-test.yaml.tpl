@@ -992,6 +992,40 @@ jobs:
             exit 1
           fi
           echo "PASS: Bedrock InvokeModel via sigv4-proxy returned a report — the sandbox signed nothing itself"
+      # The same call through the module's GitHub Action, the way workflows make it: the
+      # action mints the token, sends the request and sets the outputs. Referenced by full
+      # path, since OSDC cannot run a relative `uses: ./...` action.
+      # TODO(huydhn): switch the ref to main before merging.
+      - name: Run a task through the agent-sandbox action
+        id: sandbox-action
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@huydhn/claude-harness/action-integration-test
+        with:
+          manifest: osdc-integration-test
+          repo: pytorch/pytorch
+          ref: main
+          task: List the top-level files.
+      - name: The action returns the task's result
+        shell: bash
+        env:
+          TASK_ID: ${{ steps.sandbox-action.outputs.task-id }}
+          REPORT: ${{ steps.sandbox-action.outputs.report }}
+          RESULT_FILE: ${{ steps.sandbox-action.outputs.result-file }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TASK_ID" =~ ^[0-9a-f]{12}$ ]]; then
+            echo "FAIL: the action set no task id (got '$TASK_ID')"
+            exit 1
+          fi
+          if [ -z "$REPORT" ]; then
+            echo "FAIL: the action returned an empty report"
+            exit 1
+          fi
+          if ! grep -q '"cloned": *true' "$RESULT_FILE"; then
+            echo "FAIL: the action's result-file does not show a clone"
+            cat "$RESULT_FILE"
+            exit 1
+          fi
+          echo "PASS: the agent-sandbox action ran task $TASK_ID and returned its report"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is
