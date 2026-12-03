@@ -221,6 +221,12 @@ class TestHarborNetworkPolicies:
         result = run_kubectl(["get", "networkpolicies"], namespace=HARBOR_NAMESPACE)
         return {p["metadata"]["name"]: p for p in result.get("items", [])}
 
+    def test_only_expected_policies(self, harbor_policies):
+        """Policies are additive: any other policy in the namespace widens what Harbor admits."""
+        assert set(harbor_policies) == set(_EXPECTED_POLICIES), (
+            f"NetworkPolicies in {HARBOR_NAMESPACE}: {sorted(harbor_policies)}, expected exactly {sorted(_EXPECTED_POLICIES)}"
+        )
+
     @pytest.mark.parametrize("name", sorted(_EXPECTED_POLICIES))
     def test_policy_shape(self, harbor_policies, name):
         assert name in harbor_policies, f"NetworkPolicy {name} not found in {HARBOR_NAMESPACE}"

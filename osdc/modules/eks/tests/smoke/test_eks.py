@@ -258,8 +258,8 @@ class TestVPCCNINetworkPolicy:
     Checked both ways: with the switch on the cluster enforces, with it off it
     does not and no PolicyEndpoint is left behind. The addon is updated with
     resolve_conflicts_on_update = "PRESERVE", so a value set on the cluster can
-    survive an addon update; these checks catch that drift. Harbor runs on the
-    base nodes, so each of their node agents is checked, not only the template.
+    survive an addon update; these checks catch that drift. Each node agent is
+    checked, not only the template, and Harbor's base nodes must be among them.
     """
 
     @pytest.fixture(scope="class")
@@ -288,60 +288,39 @@ class TestVPCCNINetworkPolicy:
             f"expected {expected!r} from clusters.yaml vpc_cni.enable_network_policy"
         )
 
-    def test_daemonset_rollout_complete(self, all_daemonsets, all_nodes):
-        """Every aws-node pod runs the current template, bar pods on nodes in transition."""
-        state = {"ds": filter_daemonsets(all_daemonsets, namespace="kube-system", name="aws-node"), "nodes": all_nodes}
+    def test_every_node_agent_matches_switch(self, expected_args):
+        """Every node in service, base nodes included, runs a ready node agent with the expected args.
+
+        Only nodes being deleted, cordoned, NotReady or disrupted are skipped: a
+        young Ready node already carries traffic, so its agent is checked too.
+        """
 
         def check() -> None:
-            assert state["ds"], "aws-node DaemonSet not found in kube-system"
-            ds = state["ds"][0]
-            status = ds.get("status", {})
-            assert status.get("observedGeneration", 0) >= ds["metadata"].get("generation", 0), (
-                "aws-node DaemonSet controller has not observed the latest template yet"
-            )
-            desired = status.get("desiredNumberScheduled", 0)
-            updated = status.get("updatedNumberScheduled", 0)
-            unstable = len(get_unstable_node_names(state["nodes"]))
-            assert desired > 0, "aws-node DaemonSet has 0 desired pods"
-            assert desired - updated <= unstable, (
-                f"aws-node rollout incomplete: {updated}/{desired} pods updated, {unstable} unstable nodes"
-            )
-
-        def refresh() -> None:
-            state["ds"] = [run_kubectl(["get", "daemonset", "aws-node"], namespace="kube-system")]
-            state["nodes"] = run_kubectl(["get", "nodes"])
-
-        retry_with_backoff(check, refresh=refresh)
-
-    def test_base_node_agents_match_switch(self, expected_args):
-        """Each stable base node runs a ready node agent with the expected args."""
-
-        def check() -> None:
-            nodes = run_kubectl(["get", "nodes", "-l", f"role={_BASE_NODE_ROLE}"])
+            nodes = run_kubectl(["get", "nodes"])
             pods = run_kubectl(["get", "pods", "-l", "k8s-app=aws-node"], namespace="kube-system")
-            unstable = get_unstable_node_names(nodes)
-            base_nodes = {n["metadata"]["name"] for n in nodes.get("items", [])} - unstable
-            assert base_nodes, f"No stable role={_BASE_NODE_ROLE} node found ({len(unstable)} unstable)"
+            skipped = get_unstable_node_names(nodes, min_node_age=0)
+            in_service = [n for n in nodes.get("items", []) if n["metadata"]["name"] not in skipped]
+            base = [n for n in in_service if n["metadata"].get("labels", {}).get("role") == _BASE_NODE_ROLE]
+            assert base, f"No in-service role={_BASE_NODE_ROLE} node found ({len(skipped)} nodes skipped)"
+            pods_by_node: dict[str, list[dict]] = {}
+            for pod in pods.get("items", []):
+                if not pod["metadata"].get("deletionTimestamp"):
+                    pods_by_node.setdefault(pod.get("spec", {}).get("nodeName", ""), []).append(pod)
             problems = []
-            for node_name in sorted(base_nodes):
-                node_pods = [
-                    p
-                    for p in pods.get("items", [])
-                    if p.get("spec", {}).get("nodeName") == node_name and not p["metadata"].get("deletionTimestamp")
-                ]
+            for node_name in sorted(n["metadata"]["name"] for n in in_service):
+                node_pods = pods_by_node.get(node_name, [])
                 if not node_pods:
                     problems.append(f"{node_name}: no aws-node pod")
-                    continue
                 for pod in node_pods:
                     agent = _node_agent(pod.get("spec", {}))
-                    args = set(agent.get("args", [])) if agent else set()
-                    if expected_args - args:
+                    missing = expected_args - set(agent.get("args", []) if agent else [])
+                    if missing:
                         problems.append(
-                            f"{pod['metadata']['name']}: {_NODE_AGENT_CONTAINER} args lack {sorted(expected_args - args)}"
+                            f"{pod['metadata']['name']}: {_NODE_AGENT_CONTAINER} args lack {sorted(missing)}"
                         )
                     elif not _node_agent_ready(pod):
                         problems.append(f"{pod['metadata']['name']}: {_NODE_AGENT_CONTAINER} not ready")
-            assert not problems, f"Base-node aws-node pods out of line with the switch: {problems}"
+            assert not problems, f"aws-node pods out of line with the switch ({len(problems)}): {problems[:20]}"
 
         retry_with_backoff(check)
 

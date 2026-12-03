@@ -264,11 +264,13 @@ For destroying and recreating an existing cluster (e.g. for the IPv4 → IPv6 mi
 
 **Full disable** (reverting the switch alone is not a rollback), in this order:
 
-1. Delete the NetworkPolicies in `harbor-system`, `buildkit` and `ai-sandbox`, and wait until `kubectl get policyendpoints.networking.k8s.aws -A` is empty.
+1. Delete every NetworkPolicy in the cluster (`kubectl get networkpolicies -A` lists them; OSDC's are in `harbor-system`, `buildkit` and `ai-sandbox`), and wait until `kubectl get policyendpoints.networking.k8s.aws -A` is empty.
 2. Set the switch to `false` and run `just deploy <cluster>`.
-3. Confirm the disable took: ConfigMap `kube-system/amazon-vpc-cni` has `enable-network-policy-controller: "false"`, `kubectl rollout status ds/aws-node -n kube-system` is complete, and every node agent runs `--enable-network-policy=false` (`just smoke <cluster>` checks this). A preserved addon setting or an unfinished rollout is an incomplete disable: fix it before going on.
+3. Confirm the disable took, with kubectl: ConfigMap `kube-system/amazon-vpc-cni` has `enable-network-policy-controller: "false"`, `kubectl rollout status ds/aws-node -n kube-system` is complete, and every node agent runs `--enable-network-policy=false` (`kubectl get pods -n kube-system -l k8s-app=aws-node -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{.spec.containers[?(@.name=="aws-eks-nodeagent")].args}{"\n"}{end}'`). A preserved addon setting or an unfinished rollout is an incomplete disable: fix it before going on.
 4. Delete any PolicyEndpoint the deploy re-created: it re-applies the policies while `aws-node` rolls.
 5. Restart the Deployments and StatefulSets of `harbor-system`, the Deployments of `buildkit`, and the Deployments and running sandbox task pods of `ai-sandbox`, and check they recover. This step is required: an empty PolicyEndpoint list does not prove that every node agent cleared its filters.
+
+After step 5, `just smoke <cluster>` confirms the clean disabled state; run before then, its no-PolicyEndpoint check fails by design.
 
 ## Adding a new module
 
