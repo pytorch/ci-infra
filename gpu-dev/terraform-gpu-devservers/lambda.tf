@@ -236,7 +236,7 @@ resource "aws_lambda_function" "reservation_processor" {
       # fall back to the in-code default). Empty string -> _DEFAULT_WARM_TARGETS
       # (prod us-east-2 keeps its h100/b200/cpu/MIG warm pool).
       WARM_POOL_TARGETS = lookup({
-        "default"    = jsonencode({ t4 = 2, "cpu-x86" = 2, "cpu-arm" = 2 })
+        "default"    = jsonencode({}) # no warm pods; warm integration tests skip ("came up cold")
         "prod-east1" = jsonencode({})
       }, terraform.workspace, "")
       DISK_CONTENTS_BUCKET = aws_s3_bucket.disk_contents.bucket
