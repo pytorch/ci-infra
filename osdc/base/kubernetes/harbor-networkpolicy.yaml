@@ -1,0 +1,74 @@
+# Ingress policies for every pod in harbor-system. Enforcement follows
+# vpc_cni.enable_network_policy in clusters.yaml; see docs/operations.md.
+#
+#   harbor-internal-ingress  all pods: any port, from harbor-system pods only
+#   harbor-nginx-ingress     nginx: TCP 8080 from anywhere (node containerd via
+#                            NodePort 30002, in-cluster clients via svc/harbor)
+#   harbor-metrics-ingress   Harbor pods: TCP 8001 from the monitoring Alloy pods
+#
+# Policies are additive, so a pod admits the union of the policies selecting it.
+# Ports are container ports, because the node agent matches traffic after the
+# Service / NodePort DNAT. 8080 is opened on nginx alone: core, jobservice,
+# portal and registryctl listen on it too.
+#
+# Properties of VPC CNI enforcement that bound what these policies cover:
+# - Traffic from the destination pod's own node is always allowed (kubelet
+#   probes, hostNetwork pods on that node). Harbor runs on the base nodes,
+#   which are CriticalAddonsOnly-tainted, so few other pods share them.
+# - A newly started pod accepts all traffic for a short window until the node
+#   agent has programmed its policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: harbor-internal-ingress
+  namespace: harbor-system
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: harbor-nginx-ingress
+  namespace: harbor-system
+spec:
+  podSelector:
+    matchLabels:
+      app: harbor
+      component: nginx
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: harbor-metrics-ingress
+  namespace: harbor-system
+spec:
+  podSelector:
+    matchLabels:
+      app: harbor
+  policyTypes:
+    - Ingress
+  ingress:
+    # One peer: the namespace AND the pod labels must both match.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+      ports:
+        - protocol: TCP
+          port: 8001

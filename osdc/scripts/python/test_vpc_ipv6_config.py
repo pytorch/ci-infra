@@ -88,11 +88,11 @@ class TestOutputs:
 # ---------------------------------------------------------------------------
 
 
-def _extract_resource_block(text: str, resource_type: str, resource_name: str) -> str:
-    """Return the body of the named HCL resource block (between { and matching })."""
-    res_match = re.search(rf'resource\s+"{re.escape(resource_type)}"\s+"{re.escape(resource_name)}"\s*\{{', text)
-    assert res_match, f"{resource_type}.{resource_name} resource not found"
-    start = res_match.end()
+def _extract_block_body(text: str, header_pattern: str, label: str) -> str:
+    """Return the body of the HCL block whose header matches (between { and matching })."""
+    header_match = re.search(header_pattern, text)
+    assert header_match, f"{label} not found"
+    start = header_match.end()
     depth = 1
     i = start
     while i < len(text) and depth > 0:
@@ -103,6 +103,17 @@ def _extract_resource_block(text: str, resource_type: str, resource_name: str) -
             depth -= 1
         i += 1
     return text[start : i - 1]
+
+
+def _extract_resource_block(text: str, resource_type: str, resource_name: str) -> str:
+    """Return the body of the named HCL resource block."""
+    header = rf'resource\s+"{re.escape(resource_type)}"\s+"{re.escape(resource_name)}"\s*\{{'
+    return _extract_block_body(text, header, f"{resource_type}.{resource_name} resource")
+
+
+def _extract_module_block(text: str, module_name: str) -> str:
+    """Return the body of the named HCL module block."""
+    return _extract_block_body(text, rf'module\s+"{re.escape(module_name)}"\s*\{{', f"module.{module_name}")
 
 
 class TestVPCCNIAddonIPv6:
@@ -167,6 +178,47 @@ class TestVPCCNIAddonIPv6:
         # Mandatory for IPv6 mode — each node gets a /80 IPv6 prefix.
         block = _extract_resource_block(eks_main_tf, "aws_eks_addon", "vpc_cni")
         assert re.search(r'ENABLE_PREFIX_DELEGATION\s*=\s*"true"', block)
+
+
+class TestVPCCNIAddonNetworkPolicy:
+    """NetworkPolicy enforcement follows the per-cluster switch; its variables default to false.
+
+    enableNetworkPolicy is a top-level addon configuration key, beside env. The
+    addon schema takes the strings "true" / "false", not a JSON boolean.
+    """
+
+    _VARIABLE_RE = re.compile(
+        r'variable\s+"vpc_cni_enable_network_policy"\s*\{[^}]*type\s*=\s*bool[^}]*default\s*=\s*false\s*\n\s*\}',
+    )
+
+    def test_addon_sets_enable_network_policy_from_variable(self, eks_main_tf):
+        block = _extract_resource_block(eks_main_tf, "aws_eks_addon", "vpc_cni")
+        assert re.search(
+            r'^\s{4}enableNetworkPolicy\s*=\s*var\.vpc_cni_enable_network_policy\s*\?\s*"true"\s*:\s*"false"\s*$',
+            block,
+            re.MULTILINE,
+        ), 'aws_eks_addon.vpc_cni must set enableNetworkPolicy = var.vpc_cni_enable_network_policy ? "true" : "false"'
+
+    def test_enable_network_policy_is_not_an_env_var(self, eks_main_tf):
+        block = _extract_resource_block(eks_main_tf, "aws_eks_addon", "vpc_cni")
+        env_match = re.search(r"\benv\s*=\s*\{([^}]*)\}", block)
+        assert env_match, "aws_eks_addon.vpc_cni configuration_values must keep its env block"
+        assert "enableNetworkPolicy" not in env_match.group(1)
+        assert "NETWORK_POLICY" not in env_match.group(1)
+
+    @pytest.mark.parametrize("module_dir", [EKS_MODULE_DIR, EKS_MODULE_DIR.parents[1]], ids=["eks-module", "root"])
+    def test_variable_defaults_to_false(self, module_dir):
+        text = (module_dir / "variables.tf").read_text()
+        assert self._VARIABLE_RE.search(text), (
+            f'{module_dir}/variables.tf must declare variable "vpc_cni_enable_network_policy" (bool, default false)'
+        )
+
+    def test_root_passes_variable_to_eks_module(self):
+        root_main = (EKS_MODULE_DIR.parents[1] / "main.tf").read_text()
+        block = _extract_module_block(root_main, "eks")
+        assert re.search(r"vpc_cni_enable_network_policy\s*=\s*var\.vpc_cni_enable_network_policy", block), (
+            "modules/eks/terraform/main.tf must pass vpc_cni_enable_network_policy to module.eks"
+        )
 
 
 class TestBaseLaunchTemplateIPv6IMDS:

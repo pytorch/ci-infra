@@ -108,11 +108,29 @@ Three PDBs cover the multi-replica components only: `harbor-core`, `harbor-regis
 - Selectors: `app: harbor`, `component: <core|registry|nginx>`, `release: harbor` — mirror the chart's per-component Deployment selectors.
 - Known limits: (a) not active during first install (applied after Helm completes); (b) does NOT block `Recreate`-strategy rollouts of registry/jobservice (PDBs only block eviction-API calls); (c) orphaned on `helm uninstall` (Harbor is base infra, never uninstalled in practice).
 
+## Harbor NetworkPolicies
+
+`base/kubernetes/harbor-networkpolicy.yaml` (in the base kustomization, so applied by `deploy-base`) holds three ingress-only policies covering every pod in `harbor-system`. They are enforced on every cluster unless it sets `vpc_cni.enable_network_policy: false` (runbook: `docs/operations.md`, "NetworkPolicy enforcement").
+
+| Policy | Selects | Admits |
+|---|---|---|
+| `harbor-internal-ingress` | all pods (`podSelector: {}`) | any port, from `harbor-system` pods (Harbor components calling each other, harbor-cache-recovery) |
+| `harbor-nginx-ingress` | `app: harbor, component: nginx` | TCP 8080 from anywhere: node containerd via NodePort 30002, BuildKit and other in-cluster clients via `svc/harbor` |
+| `harbor-metrics-ingress` | `app: harbor` | TCP 8001 from `app.kubernetes.io/name: alloy` pods in `monitoring` (the `harbor` ServiceMonitor's scraper) |
+
+- **Container ports, not Service ports**: the node agent matches after DNAT (Service 80 and NodePort 30002 both land on nginx 8080). nginx's port is unnamed, so ports are numeric.
+- **Never open 8080 on `podSelector: {}`**: core, jobservice, portal and registryctl listen on 8080 too. A new caller of Harbor goes through nginx (`svc/harbor`); a new caller of any other component needs its own policy.
+- **One peer for namespace + pods**: `namespaceSelector` and `podSelector` in the same `from` item are ANDed; as two items they are ORed, and a bare `monitoring` namespace peer also admits its hostNetwork pods, whose IPs are node IPs.
+- **Trust boundary**: traffic from the destination pod's own node is always allowed (kubelet probes, hostNetwork pods on that node). Harbor runs on the `CriticalAddonsOnly`-tainted base nodes, so few other pods share its nodes.
+- **Start-up window**: a newly started pod accepts all traffic for a short time until the node agent has programmed its policy.
+- **Smoke tests** (`base/helm/harbor/tests/smoke/test_harbor.py`): each policy's exact shape; when enforcement is on, PolicyEndpoints (`policyendpoints.networking.k8s.aws`, matched by `spec.policyRef.name`, one policy may span several) exist for all three and `harbor-internal-ingress`'s cover every running Harbor pod IP; when off, none remain in `harbor-system`.
+
 ## Key Files
 
 | File | Purpose |
 |------|---------|
 | `base/helm/harbor/values.yaml` | Harbor Helm values (anchors, NodePort, tolerations, RWO Recreate strategy, Trivy off, cache on) |
+| `base/kubernetes/harbor-networkpolicy.yaml` | harbor-system ingress NetworkPolicies (internal, nginx, metrics) |
 | `base/kubernetes/harbor/pdb.yaml.tpl` | PodDisruptionBudget template for core/registry/nginx (sed-substituted by `_deploy-harbor`, no native chart PDB support) |
 | `modules/eks/terraform/modules/harbor/main.tf` | S3 bucket + IAM role (IRSA) + IAM user (static-keys workaround) |
 | `modules/eks/images.yaml` | Bootstrap images to mirror to ECR |

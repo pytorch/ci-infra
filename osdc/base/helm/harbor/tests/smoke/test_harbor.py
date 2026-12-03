@@ -1,7 +1,9 @@
 """Smoke tests for Harbor pull-through cache."""
 
+import ipaddress
+
 import pytest
-from helpers import filter_pods, find_helm_release, run_kubectl
+from helpers import filter_pods, find_helm_release, retry_with_backoff, run_kubectl
 
 pytestmark = [pytest.mark.live]
 
@@ -168,3 +170,106 @@ class TestHarborPDBs:
             f"{pdb_name}: selector matches {len(matched)} pods, expected {expected_replicas} "
             f"(selector={selector_labels})"
         )
+
+
+# ============================================================================
+# Harbor NetworkPolicies (base/kubernetes/harbor-networkpolicy.yaml)
+# ============================================================================
+
+
+_ALLOY_PEER = {
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "alloy"}},
+}
+
+_EXPECTED_POLICIES: dict[str, dict] = {
+    "harbor-internal-ingress": {
+        "podSelector": {},
+        "policyTypes": ["Ingress"],
+        "ingress": [{"from": [{"podSelector": {}}]}],
+    },
+    "harbor-nginx-ingress": {
+        "podSelector": {"matchLabels": {"app": "harbor", "component": "nginx"}},
+        "policyTypes": ["Ingress"],
+        "ingress": [{"ports": [{"protocol": "TCP", "port": 8080}]}],
+    },
+    "harbor-metrics-ingress": {
+        "podSelector": {"matchLabels": {"app": "harbor"}},
+        "policyTypes": ["Ingress"],
+        "ingress": [{"from": [_ALLOY_PEER], "ports": [{"protocol": "TCP", "port": 8001}]}],
+    },
+}
+
+_INTERNAL_POLICY = "harbor-internal-ingress"
+
+
+def _network_policy_enabled(resolve_config) -> bool:
+    value = resolve_config("vpc_cni.enable_network_policy", False)
+    assert isinstance(value, bool), f"vpc_cni.enable_network_policy must be a YAML boolean, got {value!r}"
+    return value
+
+
+def _harbor_policy_endpoints() -> list[dict]:
+    return run_kubectl(["get", "policyendpoints.networking.k8s.aws"], namespace=HARBOR_NAMESPACE).get("items", [])
+
+
+class TestHarborNetworkPolicies:
+    """Verify the harbor-system ingress policies and, when enforced, that they are programmed."""
+
+    @pytest.fixture(scope="class")
+    def harbor_policies(self) -> dict[str, dict]:
+        result = run_kubectl(["get", "networkpolicies"], namespace=HARBOR_NAMESPACE)
+        return {p["metadata"]["name"]: p for p in result.get("items", [])}
+
+    def test_only_expected_policies(self, harbor_policies):
+        """Policies are additive: any other policy in the namespace widens what Harbor admits."""
+        assert set(harbor_policies) == set(_EXPECTED_POLICIES), (
+            f"NetworkPolicies in {HARBOR_NAMESPACE}: {sorted(harbor_policies)}, expected exactly {sorted(_EXPECTED_POLICIES)}"
+        )
+
+    @pytest.mark.parametrize("name", sorted(_EXPECTED_POLICIES))
+    def test_policy_shape(self, harbor_policies, name):
+        assert name in harbor_policies, f"NetworkPolicy {name} not found in {HARBOR_NAMESPACE}"
+        spec = harbor_policies[name]["spec"]
+        actual = {key: spec.get(key) for key in ("podSelector", "policyTypes", "ingress")}
+        assert actual == _EXPECTED_POLICIES[name], (
+            f"NetworkPolicy {name}: {actual}, expected {_EXPECTED_POLICIES[name]}"
+        )
+
+    def test_policy_endpoints_cover_harbor_pods_when_on(self, resolve_config):
+        """Each policy is programmed, and the namespace-wide one covers every running Harbor pod."""
+        if not _network_policy_enabled(resolve_config):
+            pytest.skip("vpc_cni.enable_network_policy is off")
+
+        def check() -> None:
+            endpoints = _harbor_policy_endpoints()
+            pods = run_kubectl(["get", "pods", "-l", "app=harbor"], namespace=HARBOR_NAMESPACE).get("items", [])
+            by_policy: dict[str, list[dict]] = {}
+            for pe in endpoints:
+                by_policy.setdefault(pe["spec"]["policyRef"]["name"], []).append(pe)
+            missing = sorted(set(_EXPECTED_POLICIES) - set(by_policy))
+            assert not missing, f"No PolicyEndpoint in {HARBOR_NAMESPACE} for NetworkPolicies {missing}"
+            covered = {
+                ipaddress.ip_address(ep["podIP"])
+                for pe in by_policy[_INTERNAL_POLICY]
+                for ep in pe["spec"].get("podSelectorEndpoints") or []
+            }
+            running = {
+                p["metadata"]["name"]: ipaddress.ip_address(p["status"]["podIP"])
+                for p in pods
+                if p["status"].get("phase") == "Running"
+                and p["status"].get("podIP")
+                and not p["metadata"].get("deletionTimestamp")
+            }
+            assert running, f"No running Harbor pods in {HARBOR_NAMESPACE}"
+            uncovered = sorted(name for name, ip in running.items() if ip not in covered)
+            assert not uncovered, f"{_INTERNAL_POLICY} PolicyEndpoints do not cover running Harbor pods {uncovered}"
+
+        retry_with_backoff(check)
+
+    def test_no_policy_endpoints_when_off(self, resolve_config):
+        """A PolicyEndpoint left with enforcement off means an incomplete disable."""
+        if _network_policy_enabled(resolve_config):
+            pytest.skip("vpc_cni.enable_network_policy is on")
+        left = [pe["metadata"]["name"] for pe in _harbor_policy_endpoints()]
+        assert not left, f"PolicyEndpoints remain in {HARBOR_NAMESPACE} with enforcement off: {left}"

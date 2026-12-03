@@ -62,6 +62,12 @@ variable "coredns_replicas" {
   }
 }
 
+variable "vpc_cni_enable_network_policy" {
+  description = "Enforce Kubernetes NetworkPolicies with the VPC CNI node agent. Per-cluster via clusters.yaml (vpc_cni.enable_network_policy)."
+  type        = bool
+  default     = false
+}
+
 variable "base_node_instance_type" {
   description = "Instance type for base infrastructure nodes"
   type        = string

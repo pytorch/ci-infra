@@ -254,6 +254,24 @@ Set these to suppress the interactive prompts in `just deploy` — required for 
 
 For destroying and recreating an existing cluster (e.g. for the IPv4 → IPv6 migration, since EKS `ip_family` is immutable post-creation), see [`ipv6-cluster-recreation.md`](ipv6-cluster-recreation.md).
 
+## NetworkPolicy enforcement
+
+`vpc_cni.enable_network_policy` in `clusters.yaml` (default `true`; a cluster can override it with `false`) sets the VPC CNI addon's `enableNetworkPolicy`: the `aws-node` node agent then enforces NetworkPolicies. OSDC ships policies in `harbor-system` (`base/kubernetes/harbor-networkpolicy.yaml`), `buildkit` and `ai-sandbox` (their modules' `kubernetes/`). Enforcement always allows traffic from the destination pod's own node, gives a newly started pod a short window before its policy is programmed, and does not cover the IPv4-egress interface.
+
+**Turning it on (or back on) for a cluster:** remove the cluster's `false` override (or set it to `true`). `just deploy <cluster>` (which the deploy workflows also run) updates the addon in its base step, so enforcement starts before the base and module policies are re-applied, and for those minutes the cluster's previous policies are the ones enforced. Where the live BuildKit metrics policy may lack the `keda` peer, run `just deploy-module <cluster> buildkit` first: otherwise KEDA loses BuildKit's metrics and holds BuildKit at its fallback replica count (`amd64_fallback`, 32 pods on the prod clusters) for the stabilization window. If `just deploy` stops after its base step, enforcement is already on: re-run it to completion. Then `just smoke <cluster>` checks every node agent's flag and that each harbor-system policy has PolicyEndpoints covering every running Harbor pod.
+
+**A policy blocks legitimate traffic:** fix or delete that policy and redeploy its module, with enforcement left on. This is the first resort.
+
+**Full disable** (reverting the switch alone is not a rollback), in this order:
+
+1. Delete every NetworkPolicy in the cluster (`kubectl get networkpolicies -A` lists them; OSDC's are in `harbor-system`, `buildkit` and `ai-sandbox`), and wait until `kubectl get policyendpoints.networking.k8s.aws -A` is empty.
+2. Add `vpc_cni: {enable_network_policy: false}` under that cluster in `clusters.yaml` and run `just deploy <cluster>`. Never set the default to `false` while other clusters enforce: their next deploys would disable without steps 1, 4 and 5.
+3. Confirm the disable took, with kubectl: ConfigMap `kube-system/amazon-vpc-cni` has `enable-network-policy-controller: "false"`, `kubectl rollout status ds/aws-node -n kube-system` is complete, and every node agent runs `--enable-network-policy=false` (`kubectl get pods -n kube-system -l k8s-app=aws-node -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{.spec.containers[?(@.name=="aws-eks-nodeagent")].args}{"\n"}{end}'`). A preserved addon setting or an unfinished rollout is an incomplete disable: fix it before going on.
+4. Delete any PolicyEndpoint the deploy re-created: it re-applies the policies while `aws-node` rolls.
+5. Restart the Deployments and StatefulSets of `harbor-system`, the Deployments of `buildkit`, and the Deployments and running sandbox task pods of `ai-sandbox`, and check they recover. This step is required: an empty PolicyEndpoint list does not prove that every node agent cleared its filters.
+
+After step 5, `just smoke <cluster>` confirms the clean disabled state; run before then, its no-PolicyEndpoint check fails by design.
+
 ## Adding a new module
 
 See [modules.md](modules.md) for the full guide. Quick version:

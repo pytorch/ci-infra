@@ -177,22 +177,19 @@ resource "aws_eks_addon" "vpc_cni" {
   addon_version               = "v1.21.1-eksbuild.3"
   resolve_conflicts_on_update = "PRESERVE"
 
-  # IPv6 mode: ENABLE_PREFIX_DELEGATION is mandatory (each node gets a /80
-  # IPv6 prefix carved into pod IPs). WARM_PREFIX_TARGET=1 keeps a single
-  # spare prefix warm per node — sufficient because each prefix yields
-  # 2^48 addresses.
-  # ENABLE_V4_EGRESS enables pod IPv4 SNAT for outbound traffic to IPv4-only
-  # services (github.com, ghcr.io, nvcr.io, public.ecr.aws). Default is true
-  # since aws-vpc-cni v1.15.1, but pinned explicitly so a default flip cannot
-  # silently disable egress. NOTE: AWS NetworkPolicies do NOT apply to the
-  # IPv4-egress secondary interface — this is a known AWS limitation. See
-  # https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html
-  # IPv6 vs IPv4 mode is selected by the cluster's kubernetes_network_config.ip_family —
-  # the addon reads it from the cluster and configures the daemonset accordingly. The
+  # IPv6 mode: ENABLE_PREFIX_DELEGATION is mandatory (each node gets a /80 IPv6
+  # prefix carved into pod IPs); WARM_PREFIX_TARGET=1 suffices as a prefix yields 2^48.
+  # ENABLE_V4_EGRESS (pod IPv4 SNAT to IPv4-only services: github.com, ghcr.io, nvcr.io,
+  # public.ecr.aws) is the default since aws-vpc-cni v1.15.1, pinned so a default flip
+  # cannot silently disable egress.
+  # AWS NetworkPolicies do NOT apply to the IPv4-egress secondary interface (a known
+  # AWS limitation): https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html
+  # IPv6 vs IPv4 mode comes from the cluster's kubernetes_network_config.ip_family. The
   # legacy ENABLE_IPv6 / ENABLE_IPv4 env vars are not in the addon ConfigurationValues
-  # JSON schema (verified against v1.21.1-eksbuild.3); passing them fails with
-  # InvalidParameterException at addon-create time.
+  # JSON schema (verified against v1.21.1-eksbuild.3): addon-create fails with
+  # InvalidParameterException. enableNetworkPolicy "false" is the addon default.
   configuration_values = jsonencode({
+    enableNetworkPolicy = var.vpc_cni_enable_network_policy ? "true" : "false"
     env = {
       ENABLE_V4_EGRESS         = "true"
       ENABLE_PREFIX_DELEGATION = "true"

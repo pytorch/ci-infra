@@ -338,6 +338,7 @@ different family or a different preference order.
 **Other defaults blocks** (curated — see `clusters.yaml` `defaults:` for the full list and current values):
 
 - `coredns.replicas` — CoreDNS replica count.
+- `vpc_cni.enable_network_policy` — VPC CNI NetworkPolicy enforcement (default `true`, a cluster opts out with `false`; YAML boolean only; `cluster-config.py` rejects anything else). Reverting it alone is not a rollback: follow `docs/operations.md`, "NetworkPolicy enforcement".
 - `nodepools.{gpu_consolidate_after,cpu_consolidate_after,baremetal_consolidate_after,gpu_disruption_budget,cpu_disruption_budget}` — Karpenter NodePool churn knobs.
 - `monitoring.{grafana_cloud_url,grafana_cloud_read_url}` — Grafana Cloud Mimir push/read endpoints.
 - `logging.grafana_cloud_loki_url` — Grafana Cloud Loki push endpoint.

@@ -5,7 +5,14 @@ import subprocess
 
 import pytest
 import yaml
-from helpers import get_unstable_node_names, pod_is_on_unstable_node, run_aws, run_kubectl
+from helpers import (
+    filter_daemonsets,
+    get_unstable_node_names,
+    pod_is_on_unstable_node,
+    retry_with_backoff,
+    run_aws,
+    run_kubectl,
+)
 
 # AWS allocates EKS IPv6 service CIDRs from the RFC 4193 locally-assigned ULA
 # range fd00::/8. The exact /48 ID is randomly assigned per cluster, so the
@@ -225,6 +232,105 @@ class TestEKSIPv6Config:
         assert env_pairs.get("ENABLE_V4_EGRESS") == "true", (
             f"aws-node main container env ENABLE_V4_EGRESS={env_pairs.get('ENABLE_V4_EGRESS')!r}, expected 'true'."
         )
+
+
+# ============================================================================
+# VPC CNI NetworkPolicy enforcement
+# ============================================================================
+
+
+_NODE_AGENT_CONTAINER = "aws-eks-nodeagent"
+_BASE_NODE_ROLE = "base-infrastructure"
+
+
+def _node_agent(pod_spec: dict) -> dict | None:
+    return next((c for c in pod_spec.get("containers", []) if c.get("name") == _NODE_AGENT_CONTAINER), None)
+
+
+def _node_agent_ready(pod: dict) -> bool:
+    statuses = pod.get("status", {}).get("containerStatuses", [])
+    return any(c.get("name") == _NODE_AGENT_CONTAINER and c.get("ready") for c in statuses)
+
+
+class TestVPCCNINetworkPolicy:
+    """The VPC CNI node agent enforces NetworkPolicies exactly when vpc_cni.enable_network_policy says so.
+
+    Checked both ways: with the switch on the cluster enforces, with it off it
+    does not and no PolicyEndpoint is left behind. The addon is updated with
+    resolve_conflicts_on_update = "PRESERVE", so a value set on the cluster can
+    survive an addon update; these checks catch that drift. Each node agent is
+    checked, not only the template, and Harbor's base nodes must be among them.
+    """
+
+    @pytest.fixture(scope="class")
+    def expected(self, resolve_config) -> str:
+        value = resolve_config("vpc_cni.enable_network_policy", False)
+        assert isinstance(value, bool), f"vpc_cni.enable_network_policy must be a YAML boolean, got {value!r}"
+        return str(value).lower()
+
+    @pytest.fixture(scope="class")
+    def expected_args(self, expected) -> set[str]:
+        return {f"--enable-network-policy={expected}", "--enable-ipv6=true"}
+
+    def test_daemonset_node_agent_args(self, all_daemonsets, expected_args):
+        ds_list = filter_daemonsets(all_daemonsets, namespace="kube-system", name="aws-node")
+        assert ds_list, "aws-node DaemonSet not found in kube-system"
+        agent = _node_agent(ds_list[0]["spec"]["template"]["spec"])
+        assert agent is not None, f"aws-node DaemonSet has no {_NODE_AGENT_CONTAINER} container"
+        missing = expected_args - set(agent.get("args", []))
+        assert not missing, f"{_NODE_AGENT_CONTAINER} args {agent.get('args')} lack {sorted(missing)}"
+
+    def test_configmap_matches_switch(self, expected):
+        cm = run_kubectl(["get", "configmap", "amazon-vpc-cni"], namespace="kube-system")
+        actual = cm.get("data", {}).get("enable-network-policy-controller")
+        assert actual == expected, (
+            f"ConfigMap kube-system/amazon-vpc-cni enable-network-policy-controller={actual!r}, "
+            f"expected {expected!r} from clusters.yaml vpc_cni.enable_network_policy"
+        )
+
+    def test_every_node_agent_matches_switch(self, expected_args):
+        """Every node in service, base nodes included, runs a ready node agent with the expected args.
+
+        Only nodes being deleted, cordoned, NotReady or disrupted are skipped: a
+        young Ready node already carries traffic, so its agent is checked too.
+        """
+
+        def check() -> None:
+            nodes = run_kubectl(["get", "nodes"])
+            pods = run_kubectl(["get", "pods", "-l", "k8s-app=aws-node"], namespace="kube-system")
+            skipped = get_unstable_node_names(nodes, min_node_age=0)
+            in_service = [n for n in nodes.get("items", []) if n["metadata"]["name"] not in skipped]
+            base = [n for n in in_service if n["metadata"].get("labels", {}).get("role") == _BASE_NODE_ROLE]
+            assert base, f"No in-service role={_BASE_NODE_ROLE} node found ({len(skipped)} nodes skipped)"
+            pods_by_node: dict[str, list[dict]] = {}
+            for pod in pods.get("items", []):
+                if not pod["metadata"].get("deletionTimestamp"):
+                    pods_by_node.setdefault(pod.get("spec", {}).get("nodeName", ""), []).append(pod)
+            problems = []
+            for node_name in sorted(n["metadata"]["name"] for n in in_service):
+                node_pods = pods_by_node.get(node_name, [])
+                if not node_pods:
+                    problems.append(f"{node_name}: no aws-node pod")
+                for pod in node_pods:
+                    agent = _node_agent(pod.get("spec", {}))
+                    missing = expected_args - set(agent.get("args", []) if agent else [])
+                    if missing:
+                        problems.append(
+                            f"{pod['metadata']['name']}: {_NODE_AGENT_CONTAINER} args lack {sorted(missing)}"
+                        )
+                    elif not _node_agent_ready(pod):
+                        problems.append(f"{pod['metadata']['name']}: {_NODE_AGENT_CONTAINER} not ready")
+            assert not problems, f"aws-node pods out of line with the switch ({len(problems)}): {problems[:20]}"
+
+        retry_with_backoff(check)
+
+    def test_no_policy_endpoints_when_off(self, expected):
+        """With enforcement off, a PolicyEndpoint left in any namespace means an incomplete disable."""
+        if expected == "true":
+            pytest.skip("vpc_cni.enable_network_policy is on; the Harbor smoke tests check its PolicyEndpoints")
+        result = run_kubectl(["get", "policyendpoints.networking.k8s.aws", "-A"])
+        left = [f"{i['metadata']['namespace']}/{i['metadata']['name']}" for i in result.get("items", [])]
+        assert not left, f"PolicyEndpoints remain with NetworkPolicy enforcement off: {left}"
 
 
 # ============================================================================

@@ -6,6 +6,8 @@ ConfigMap, and Karpenter NodePools are present and healthy.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from helpers import assert_deployment_ready, filter_services, run_kubectl
 
@@ -67,13 +69,52 @@ class TestBuildKitServices:
 # ============================================================================
 
 
-class TestBuildKitNetworkPolicies:
-    """Verify at least one NetworkPolicy exists in the buildkit namespace."""
+_ALLOY_PEER = {
+    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "alloy"}},
+}
+_BARE_MONITORING_PEER = {"namespaceSelector": _ALLOY_PEER["namespaceSelector"]}
+_KEDA_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "keda"}}}
+_BUILDKITD_PEER = {"podSelector": {"matchLabels": {"app": "buildkitd"}}}
 
-    def test_networkpolicies_exist(self) -> None:
+
+def _canonical(peers: list[dict]) -> list[str]:
+    return sorted(json.dumps(peer, sort_keys=True) for peer in peers)
+
+
+class TestBuildKitNetworkPolicies:
+    """Verify the buildkit NetworkPolicies, and who may reach the metrics ports."""
+
+    @pytest.fixture(scope="class")
+    def policies(self) -> dict[str, dict]:
         result = run_kubectl(["get", "networkpolicies", "-o", "json"], namespace=NAMESPACE)
-        items = result.get("items", [])
-        assert len(items) >= 1, "Expected at least 1 NetworkPolicy in buildkit namespace"
+        return {p["metadata"]["name"]: p for p in result.get("items", [])}
+
+    def test_networkpolicies_exist(self, policies: dict[str, dict]) -> None:
+        assert len(policies) >= 1, "Expected at least 1 NetworkPolicy in buildkit namespace"
+
+    @pytest.mark.parametrize(
+        ("name", "pod_label", "port", "peers"),
+        [
+            ("buildkitd-lb-metrics-ingress", "buildkitd-lb", 9404, [_ALLOY_PEER, _KEDA_PEER, _BUILDKITD_PEER]),
+            ("buildkitd-metrics-ingress", "buildkitd", 9090, [_ALLOY_PEER]),
+        ],
+    )
+    def test_metrics_policy_peers(
+        self, policies: dict[str, dict], name: str, pod_label: str, port: int, peers: list[dict]
+    ) -> None:
+        """Alloy is admitted as namespace AND pod labels in one peer, never the whole monitoring namespace."""
+        assert name in policies, f"NetworkPolicy {name} not found in {NAMESPACE}"
+        spec = policies[name]["spec"]
+        assert spec.get("podSelector") == {"matchLabels": {"app": pod_label}}, (
+            f"{name}: podSelector {spec.get('podSelector')}"
+        )
+        rules = spec.get("ingress", [])
+        assert len(rules) == 1, f"{name}: expected one ingress rule, got {rules}"
+        assert rules[0].get("ports") == [{"protocol": "TCP", "port": port}], f"{name}: ports {rules[0].get('ports')}"
+        actual = rules[0].get("from", [])
+        assert _BARE_MONITORING_PEER not in actual, f"{name} admits the whole monitoring namespace: {actual}"
+        assert _canonical(actual) == _canonical(peers), f"{name}: peers {actual}, expected {peers}"
 
 
 # ============================================================================
