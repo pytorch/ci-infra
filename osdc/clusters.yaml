@@ -45,9 +45,9 @@ defaults:
   coredns:
     replicas: 6
   vpc_cni:
-    # NetworkPolicy enforcement by the VPC CNI node agent. To turn it on or off see
-    # docs/operations.md "NetworkPolicy enforcement": reverting this alone is no rollback.
-    enable_network_policy: false
+    # NetworkPolicy enforcement by the VPC CNI node agent. To turn it off for a cluster see
+    # docs/operations.md "NetworkPolicy enforcement": setting false alone is no rollback.
+    enable_network_policy: true
 
   # --- Base component tuning ---
   harbor:

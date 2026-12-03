@@ -132,7 +132,7 @@ Every cluster needs a pull-through image cache. Without it, nodes pull directly 
 
 ### NetworkPolicy enforcement as a per-cluster switch
 
-The VPC CNI node agent enforces NetworkPolicies when `vpc_cni.enable_network_policy` is on for the cluster. Enforcement applies to every policy in the cluster at once, so it is switched per cluster, and turning it off safely takes more than the switch (see the runbook in [operations.md](operations.md#networkpolicy-enforcement)). Base ships ingress policies for the whole `harbor-system` namespace: Harbor's nginx is open to all (node pulls through NodePort 30002, in-cluster clients through the `harbor` Service), the metrics port to the monitoring Alloy pods, and everything else only to Harbor's own pods.
+The VPC CNI node agent enforces NetworkPolicies when `vpc_cni.enable_network_policy` is on for the cluster (the default). Enforcement applies to every policy in the cluster at once, so it is switched per cluster, and turning it off safely takes more than the switch (see the runbook in [operations.md](operations.md#networkpolicy-enforcement)). Base ships ingress policies for the whole `harbor-system` namespace: Harbor's nginx is open to all (node pulls through NodePort 30002, in-cluster clients through the `harbor` Service), the metrics port to the monitoring Alloy pods, and everything else only to Harbor's own pods.
 
 ### NVIDIA plugin in base
 

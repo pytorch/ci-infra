@@ -110,7 +110,7 @@ Three PDBs cover the multi-replica components only: `harbor-core`, `harbor-regis
 
 ## Harbor NetworkPolicies
 
-`base/kubernetes/harbor-networkpolicy.yaml` (in the base kustomization, so applied by `deploy-base`) holds three ingress-only policies covering every pod in `harbor-system`. They are enforced only on clusters with `vpc_cni.enable_network_policy: true` (runbook: `docs/operations.md`, "NetworkPolicy enforcement").
+`base/kubernetes/harbor-networkpolicy.yaml` (in the base kustomization, so applied by `deploy-base`) holds three ingress-only policies covering every pod in `harbor-system`. They are enforced on every cluster unless it sets `vpc_cni.enable_network_policy: false` (runbook: `docs/operations.md`, "NetworkPolicy enforcement").
 
 | Policy | Selects | Admits |
 |---|---|---|

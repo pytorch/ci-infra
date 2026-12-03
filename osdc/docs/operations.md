@@ -256,9 +256,9 @@ For destroying and recreating an existing cluster (e.g. for the IPv4 → IPv6 mi
 
 ## NetworkPolicy enforcement
 
-`vpc_cni.enable_network_policy` in `clusters.yaml` (default `false`, per-cluster override) sets the VPC CNI addon's `enableNetworkPolicy`: the `aws-node` node agent then enforces NetworkPolicies. OSDC ships policies in `harbor-system` (`base/kubernetes/harbor-networkpolicy.yaml`), `buildkit` and `ai-sandbox` (their modules' `kubernetes/`). Enforcement always allows traffic from the destination pod's own node, gives a newly started pod a short window before its policy is programmed, and does not cover the IPv4-egress interface.
+`vpc_cni.enable_network_policy` in `clusters.yaml` (default `true`; a cluster can override it with `false`) sets the VPC CNI addon's `enableNetworkPolicy`: the `aws-node` node agent then enforces NetworkPolicies. OSDC ships policies in `harbor-system` (`base/kubernetes/harbor-networkpolicy.yaml`), `buildkit` and `ai-sandbox` (their modules' `kubernetes/`). Enforcement always allows traffic from the destination pod's own node, gives a newly started pod a short window before its policy is programmed, and does not cover the IPv4-egress interface.
 
-**Turn it on for one cluster:** set `vpc_cni: {enable_network_policy: true}` under the cluster, run `just deploy <cluster>` (base updates the addon and `aws-node` rolls), then `just smoke <cluster>`: it checks every node agent's flag and that each harbor-system policy has PolicyEndpoints covering every running Harbor pod.
+**Deploying it on (or back on):** `just deploy <cluster>` updates the addon in its base step, so `aws-node` rolls and enforcement starts before the base and module policies are re-applied; for those minutes the cluster's previous policies are the ones enforced (running `just deploy-module <cluster> buildkit` first avoids that for BuildKit). Then `just smoke <cluster>` checks every node agent's flag and that each harbor-system policy has PolicyEndpoints covering every running Harbor pod.
 
 **A policy blocks legitimate traffic:** fix or delete that policy and redeploy its module, with enforcement left on. This is the first resort.
 
