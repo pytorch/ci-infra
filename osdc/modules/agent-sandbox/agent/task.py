@@ -32,6 +32,7 @@ SPEC_ENV = {
     "SANDBOX_BASE": "base",
     "SANDBOX_DEADLINE": "deadline",
     "SANDBOX_EFFECTS": "effects",
+    "SANDBOX_TRUSTED_FILES": "trusted_files",
 }
 
 

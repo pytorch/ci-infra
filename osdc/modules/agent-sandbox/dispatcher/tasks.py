@@ -32,8 +32,11 @@ MAX_CONCURRENT_TASKS = int(os.environ.get("MAX_CONCURRENT_TASKS", "6"))
 RESULT_RETENTION_S = int(os.environ.get("RESULT_RETENTION_S", "3600"))
 POLL_INTERVAL_S = 2
 # What sandboxd starts in the pod, and where. The task's inputs travel as env on the call.
+# The working directory is empty (the agent image makes it): the checkout is at
+# /workspace/repo, so nothing the reviewed code ships, such as its own agent settings,
+# is in the directory an agent harness starts in.
 TASK_COMMAND = ["python3", "/usr/local/bin/task.py"]
-TASK_CWD = "/workspace"
+TASK_CWD = "/workspace/run"
 STDERR_LIMIT = 64 * 1024
 # How much of stderr a failure reports.
 STDERR_QUOTE_CHARS = 500

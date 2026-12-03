@@ -14,6 +14,7 @@ request into one task pod, so nothing here has to serialize or refuse concurrent
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -55,6 +56,21 @@ MAX_DIFF_BYTES = 200 * 1024
 MAX_PROMPT_FILE_BYTES = 32 * 1024
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+# Where the repository is checked out. The task's working directory is a separate, empty
+# one (/workspace/run, set by the dispatcher), so settings the checkout carries for an
+# agent harness are not picked up as its own.
+REPO_DIR = os.environ.get("SANDBOX_REPO_DIR", "/workspace/repo")
+# A trusted file's path in the repository, and where it goes under the home directory:
+# plain components, none of them `.` or `..`. dispatcher/manifest.py holds manifests to
+# the same rule; this is the copy the pod enforces.
+TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
+# All trusted files together, in bytes, in files and in time. Skills are small; these
+# catch a manifest naming a tree, before any file is read.
+MAX_TRUSTED_BYTES = 8 * 1024 * 1024
+MAX_TRUSTED_FILES = 512
+TRUSTED_TIMEOUT_S = 120
+# Regular files only: a symlink or a submodule in a trusted path is refused, not followed.
+_FILE_MODES = {b"100644": 0o644, b"100755": 0o755}
 # The result travels on stdout, of which the dispatcher takes 1 MiB. Every
 # unbounded field gets a share: each name list 256 KiB of JSON (see bounded_names), each
 # error message 8 KiB. The report is bounded by max_tokens.
@@ -228,6 +244,96 @@ def diff_against(repo: str, dest: str, base: str) -> tuple[list[str], int, str, 
     capped = text.encode()[:MAX_DIFF_BYTES].decode(errors="ignore")
     truncated = len(patch) > MAX_DIFF_BYTES or len(capped) < len(text)
     return files, len(files), capped, truncated
+
+
+def install_trusted_files(repo: str, dest: str, entries: list[dict], home: str) -> list[str]:
+    """Copy each {"path", "to"} from the DEFAULT branch of `repo` to `home`/`to`, and
+    return the `to`s. Raises on any failure.
+
+    The checkout in `dest` is the ref under review, which its author controls, so these
+    files come from elsewhere: one more depth-1 fetch, of the default branch, into the same
+    repository, read from git's object store without touching the checkout. That is the
+    code the repository has already accepted, such as the review skills a harness loads.
+    """
+    env = _git_env()
+    deadline = time.monotonic() + TRUSTED_TIMEOUT_S
+
+    def git(*args: str, timeout: int = GIT_STEP_TIMEOUT_S) -> bytes:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ValueError(f"trusted files took longer than {TRUSTED_TIMEOUT_S}s")
+        return subprocess.run(
+            ["git", "-C", dest, *args], check=True, capture_output=True, timeout=min(timeout, left), env=env
+        ).stdout
+
+    git("fetch", "-q", "--depth", "1", "--", _repo_url(repo), "HEAD", timeout=CLONE_TIMEOUT_S)
+    tip = git("rev-parse", "FETCH_HEAD").decode().strip()
+    # Every file of every entry, with its size (-l), before any is read.
+    plan, total = [], 0
+    for entry in entries:
+        path, to = entry["path"], entry["to"]
+        rows = []
+        for record in git("ls-tree", "-r", "-l", "-z", "--full-tree", tip, "--", path).split(b"\0"):
+            if not record:
+                continue
+            meta, _, raw_name = record.partition(b"\t")
+            mode, kind, sha, size = meta.split()
+            name = raw_name.decode()
+            if name != path and not name.startswith(path + "/"):
+                continue
+            if kind != b"blob" or mode not in _FILE_MODES:
+                raise ValueError(f"{name} on the default branch is not a regular file")
+            rel = name[len(path) :].lstrip("/")
+            if rel and not TRUSTED_PATH_RE.fullmatch(rel):
+                raise ValueError(f"{name} is not a plain path")
+            total += int(size)
+            rows.append((rel, sha.decode(), _FILE_MODES[mode]))
+        if not rows:
+            raise ValueError(f"{path} is not on the default branch of {repo}")
+        plan += [(to, *row) for row in rows]
+    if total > MAX_TRUSTED_BYTES:
+        raise ValueError(f"trusted files total more than {MAX_TRUSTED_BYTES} bytes")
+    if len(plan) > MAX_TRUSTED_FILES:
+        raise ValueError(f"trusted files are more than {MAX_TRUSTED_FILES} files")
+    installed = []
+    for to, rel, sha, file_mode in plan:
+        data = git("cat-file", "blob", sha)
+        target = os.path.join(home, to, rel) if rel else os.path.join(home, to)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.write(data)
+        os.chmod(target, file_mode)
+        if to not in installed:
+            installed.append(to)
+    return installed
+
+
+def _trusted_field(spec: dict) -> list[dict]:
+    """The trusted files to install, from SANDBOX_TRUSTED_FILES (JSON). Raises ValueError
+    when it is malformed: unlike effects, a missing skill would change the answer."""
+    raw = spec.get("trusted_files")
+    if not raw:
+        return []
+    try:
+        entries = json.loads(raw) if isinstance(raw, str) else raw
+    except RecursionError:
+        raise ValueError("SANDBOX_TRUSTED_FILES is nested too deeply") from None
+    ok = isinstance(entries, list) and all(
+        isinstance(e, dict)
+        and set(e) == {"path", "to"}
+        and all(isinstance(e[k], str) and TRUSTED_PATH_RE.fullmatch(e[k]) for k in ("path", "to"))
+        for e in entries
+    )
+    if not ok:
+        raise ValueError("SANDBOX_TRUSTED_FILES is not a list of {path, to} with plain paths")
+    return entries
+
+
+@contextlib.contextmanager
+def _checkout_dir():
+    """REPO_DIR, created if need be. Not removed afterwards: the pod is thrown away."""
+    os.makedirs(REPO_DIR, exist_ok=True)
+    yield REPO_DIR
 
 
 def bounded_names(files: list[str], budget: int = MAX_RESULT_FILE_BYTES) -> list[str]:
@@ -500,7 +606,7 @@ def run_task(spec: dict) -> dict:
         ref = f"refs/pull/{pr}/head"
         result["pr"] = pr
 
-    with tempfile.TemporaryDirectory() as workdir:
+    with _checkout_dir() as workdir:
         try:
             result["file_count"] = clone_repo(repo, ref, workdir)
             result["cloned"] = True
@@ -512,6 +618,16 @@ def run_task(spec: dict) -> dict:
             # failure rather than raised: run_task's contract is that it never does, and
             # an exception here would leave task.py printing no result JSON at all.
             result["errors"]["clone"] = _error_text(exc)
+            return result
+
+        try:
+            trusted = _trusted_field(spec)
+            if trusted:
+                result["trusted_files"] = install_trusted_files(repo, workdir, trusted, os.path.expanduser("~"))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as exc:
+            # The task stops: a review without the skills it was meant to load would look
+            # like a review.
+            result["errors"]["trusted_files"] = _error_text(exc)
             return result
 
         change = None

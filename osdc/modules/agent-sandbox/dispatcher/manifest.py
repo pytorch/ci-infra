@@ -47,6 +47,10 @@ MAX_INPUT_BYTES_CEILING = 8 * 1024 * 1024
 # The same for a task's output files, which the dispatcher holds from the end of the run
 # until the /run response is sent: 6 x (8 + 32) MiB stays far inside 512Mi.
 MAX_OUTPUT_BYTES_CEILING = 32 * 1024 * 1024
+# Trusted files: a path in the cloned repository, and where under the task's home it goes.
+# Plain components only, so neither side can climb out of where it belongs.
+TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
+MAX_TRUSTED_FILES = 16
 
 
 class ManifestError(ValueError):
@@ -61,6 +65,17 @@ class InputLimits:
     max_count: int = 32
     max_bytes: int = 1024 * 1024  # one file
     max_total_bytes: int = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class TrustedFile:
+    """A file or directory taken from the DEFAULT branch of the cloned repository, never
+    from the ref under review, and put at `to` under the task's home directory: the
+    pr-review skills, say, at .claude/skills/pr-review. Reviewed code on the default
+    branch is what the manifest trusts; a pull request cannot change it."""
+
+    path: str
+    to: str
 
 
 @dataclass(frozen=True)
@@ -117,6 +132,8 @@ class Manifest:
     input_limits: InputLimits = InputLimits()
     # Files a task may return (sandbox.output_files).
     output_limits: OutputLimits = OutputLimits()
+    # Files the task gets from the default branch (sandbox.trusted_files).
+    trusted_files: tuple[TrustedFile, ...] = ()
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -190,6 +207,25 @@ def _output_limits(value, where: str) -> OutputLimits:
     return OutputLimits(max_total_bytes=_limit(total, f"{where}.max_total_bytes", MAX_OUTPUT_BYTES_CEILING))
 
 
+def _trusted_files(value, where: str) -> tuple[TrustedFile, ...]:
+    if not isinstance(value, list):
+        raise ManifestError(f"{where}: expected a list")
+    if len(value) > MAX_TRUSTED_FILES:
+        raise ManifestError(f"{where}: at most {MAX_TRUSTED_FILES} entries")
+    entries = []
+    for i, entry in enumerate(value):
+        region = _mapping(entry, f"{where}[{i}]", {"path", "to"}, {"path", "to"})
+        entries.append(
+            TrustedFile(
+                path=_string(region["path"], f"{where}[{i}].path", TRUSTED_PATH_RE),
+                to=_string(region["to"], f"{where}[{i}].to", TRUSTED_PATH_RE),
+            )
+        )
+    if len({e.to for e in entries}) != len(entries):
+        raise ManifestError(f"{where}: two entries go to the same place")
+    return tuple(entries)
+
+
 def _effect(entry, where: str) -> EffectSpec:
     entry = _mapping(entry, where, {"effect", "max_bytes", "name", "conclusions"}, {"effect"})
     kind = _string(entry["effect"], f"{where}.effect")
@@ -252,9 +288,12 @@ def parse(document, expected_name: str) -> Manifest:
         model_region = _mapping(top["model"], f"{name}.model", {"id"}, {"id"})
         model = _string(model_region["id"], f"{name}.model.id", allow_empty=True)
 
-    sandbox = _mapping(top["sandbox"], f"{name}.sandbox", {"repos", "input_files", "output_files"}, {"repos"})
+    sandbox = _mapping(
+        top["sandbox"], f"{name}.sandbox", {"repos", "input_files", "output_files", "trusted_files"}, {"repos"}
+    )
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
     output_limits = _output_limits(sandbox.get("output_files", {}), f"{name}.sandbox.output_files")
+    trusted_files = _trusted_files(sandbox.get("trusted_files", []), f"{name}.sandbox.trusted_files")
 
     effects: tuple[EffectSpec, ...] = ()
     if "capabilities" in top:
@@ -279,6 +318,7 @@ def parse(document, expected_name: str) -> Manifest:
         runner_environments=runners,
         input_limits=input_limits,
         output_limits=output_limits,
+        trusted_files=trusted_files,
     )
 
 
