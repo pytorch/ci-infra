@@ -110,6 +110,21 @@ def test_files_whose_names_are_not_plain_paths_are_skipped(pod, name):
     assert collect() == ([("ok.txt", b"good")], "1 file(s) with names that are not plain paths were skipped")
 
 
+def test_a_backslash_name_is_skipped_and_reported_not_fatal_to_the_listing(monkeypatch):
+    """sandboxd lists a name with a backslash as it is. Through the real listing, collect
+    skips and reports that one file rather than losing every output."""
+    rows = [{"name": "a\\b.txt", "size": 3, "type": "file"}, {"name": "ok.txt", "size": 4, "type": "file"}]
+
+    def call(method, pod_ip, path, query=None, data=None, limit=0):
+        if path == "outputs":
+            return 200, json.dumps({"entries": rows}).encode()
+        assert path == "outputs/ok.txt"
+        return 200, b"good"
+
+    monkeypatch.setattr(sandboxd_files, "_call", call)
+    assert collect() == ([("ok.txt", b"good")], "1 file(s) with names that are not plain paths were skipped")
+
+
 def test_a_name_eight_components_deep_is_fine(pod):
     name = "/".join("abcdefgh")
     pod["files"] = {name: b"x"}
