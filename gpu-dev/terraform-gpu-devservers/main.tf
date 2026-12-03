@@ -309,6 +309,7 @@ locals {
           instance_type       = "c7g.8xlarge"
           instance_types      = null
           instance_count      = 10
+          max_instance_count  = 20 # cluster-autoscaler adds nodes up to this when a cold (disk) pod can't fit
           gpus_per_instance   = 0
           use_placement_group = false
           architecture        = "arm64"
@@ -318,6 +319,7 @@ locals {
           instance_type       = "c7i.8xlarge"
           instance_types      = null
           instance_count      = 10
+          max_instance_count  = 20 # cluster-autoscaler adds nodes up to this when a cold (disk) pod can't fit
           gpus_per_instance   = 0
           use_placement_group = false
           architecture        = "x86_64"
