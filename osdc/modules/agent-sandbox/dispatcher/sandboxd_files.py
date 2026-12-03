@@ -79,7 +79,7 @@ def check_path(path: str) -> str:
     asking for an absolute path, an empty component or a `..`.
     """
     parts = path.split("/")
-    if not path or any(p in ("", ".", "..") for p in parts) or "\0" in path or "\\" in path:
+    if not path or any(p in ("", ".", "..") for p in parts) or "\0" in path:
         raise ValueError(f"not a plain relative path: {path!r}")
     try:
         path.encode()

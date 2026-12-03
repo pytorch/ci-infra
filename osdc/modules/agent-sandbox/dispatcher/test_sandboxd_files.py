@@ -156,6 +156,16 @@ def test_a_listing_is_recursive_with_directories_before_their_contents(fake):
     ]
 
 
+def test_a_backslash_in_a_listed_name_is_kept_not_fatal(fake):
+    """Linux allows a backslash in a name and sandboxd lists it unchanged; one such
+    entry must not fail the whole listing, so callers can skip and report it."""
+    fake["files"] = {"outputs/ok.txt": b"ok", "outputs/a\\b.txt": b"x"}
+    assert sandboxd_files.list_files("::1", "outputs") == [
+        sandboxd_files.Entry("a\\b.txt", 1, False),
+        sandboxd_files.Entry("ok.txt", 2, False),
+    ]
+
+
 def test_a_missing_directory_lists_as_none_not_an_error(fake):
     """A task that wrote no outputs has no outputs directory; that is an answer."""
     assert sandboxd_files.list_files("::1", "outputs") is None
@@ -461,9 +471,7 @@ def test_a_garbage_status_line_is_a_sandboxd_error(fake):
         sandboxd_files.read_file("::1", "outputs/a", 10)
 
 
-@pytest.mark.parametrize(
-    "path", ["", "/etc/passwd", "a//b", "a/../b", "..", ".", "a/./b", "a\\b", "a\0b", "a/", "\ud800"]
-)
+@pytest.mark.parametrize("path", ["", "/etc/passwd", "a//b", "a/../b", "..", ".", "a/./b", "a\0b", "a/", "\ud800"])
 def test_only_plain_relative_paths_are_requested(path):
     with pytest.raises(ValueError, match=r"not a plain relative path|not valid UTF-8"):
         sandboxd_files.check_path(path)
