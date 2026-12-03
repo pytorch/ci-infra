@@ -18,8 +18,14 @@ Endpoints:
                         refs/pull/<n>/head, overriding `ref`. `model` is still ACCEPTED but
                         is policy, not request, and a supplied value that disagrees with
                         the Grant is a 403 rather than a substitution.
+                        A finished task answers with an envelope the dispatcher builds:
+                        {"task_id","state":"done","errors","effects"?,"inputs","outputs",
+                        "result"}, the task's own output under `result`. With `Accept:
+                        multipart/form-data`, a waited /run answers in multipart: that
+                        envelope as a part named `envelope`, then one part named `file`
+                        per output file (filename relative to /workspace/outputs).
   GET  /status/<id>[?manifest=<name>]
-                     -> {"state": "running"|"done", ...result}, scoped to the caller and
+                     -> {"state": "running"} or the envelope (no file bytes), scoped to the caller and
                         manifest that own the task; anyone else's reads as 404. A token
                         caller names the manifest it ran under.
 
@@ -37,6 +43,7 @@ import re
 import socket
 import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import authorize
@@ -289,6 +296,48 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # unread bytes would be read as the next request
         self._send(code, {"error": error})
 
+    def _respond(self, envelope: dict, files) -> None:
+        """The finished task's response, multipart when the caller asked for it. A client
+        that has gone away is the end of the exchange, handled here, so no traceback is
+        left holding the files once this returns."""
+        try:
+            if "multipart/form-data" in self.headers.get("Accept", ""):
+                self._send_with_files(envelope, files)
+            else:
+                self._send(200, envelope)
+        except OSError:
+            self.close_connection = True
+
+    def _send_with_files(self, envelope: dict, files) -> None:
+        """The envelope and the output files as one multipart/form-data response, written
+        part by part so the files are not copied into a second buffer. The boundary is
+        checked against every part: the task wrote the files and could not know it, but
+        a collision would cut a file short without anyone noticing."""
+        head = json.dumps(envelope).encode()
+        boundary = uuid.uuid4().hex.encode()
+        while any(boundary in data for data in (head, *(f.data for f in files))):
+            boundary = uuid.uuid4().hex.encode()
+        parts = [(b'form-data; name="envelope"', b"application/json", head)] + [
+            # outputs.NAME_RE holds names to letters, digits and ._-/ : nothing to escape.
+            (f'form-data; name="file"; filename="{f.name}"'.encode(), b"application/octet-stream", f.data)
+            for f in files
+        ]
+        heads = [
+            b"--" + boundary + b"\r\nContent-Disposition: " + disposition + b"\r\nContent-Type: " + kind + b"\r\n\r\n"
+            for disposition, kind, _ in parts
+        ]
+        tail = b"--" + boundary + b"--\r\n"
+        length = sum(len(h) + len(data) + 2 for h, (_, _, data) in zip(heads, parts, strict=True)) + len(tail)
+        self.send_response(200)
+        self.send_header("Content-Type", f"multipart/form-data; boundary={boundary.decode()}")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        for h, (_, _, data) in zip(heads, parts, strict=True):
+            self.wfile.write(h)
+            self.wfile.write(data)
+            self.wfile.write(b"\r\n")
+        self.wfile.write(tail)
+
     def _read_inputs(self, limits) -> tuple[tasks.InputFile, ...]:
         """Every input file of a multipart /run, each capped as it is read. Raises
         multipart.TooLarge (413) or multipart.MultipartError (400)."""
@@ -410,9 +459,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if spec.get("wait", True):
             try:
-                result = tasks.run_and_record(task_id, grant, inputs, hold=True)
+                envelope, files = tasks.run_and_record(task_id, grant, inputs, hold=True)
                 del inputs
-                self._send_result(task_id, result)
+                self._respond(envelope, files)
+                del envelope, files  # gone before the slot that bounds them is given back
             finally:
                 tasks.release(task_id)
             return
@@ -423,15 +473,6 @@ class Handler(BaseHTTPRequestHandler):
         del inputs
         tasks.run_in_background(task_id, grant, handed_over)
         self._send(202, {"task_id": task_id, "state": "running"})
-
-    def _send_result(self, task_id: str, result: dict) -> None:
-        # KNOWN GAP (deferred, see README § Limitations "A task can overwrite the
-        # response fields the endpoints own"): on the success path `result` came
-        # from the untrusted task's stdout, and spreading it last lets it replace
-        # the task_id we just minted. Same shape as tasks.status(), and the same
-        # response-schema decision — reordering here alone would drop a task's own
-        # "task_id" field instead.
-        self._send(200, {"task_id": task_id, **result})
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"[sandbox-dispatcher] {fmt % args}")

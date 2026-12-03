@@ -34,8 +34,14 @@ def a_grant(allowed=DEFAULT_ALLOWED, ref=HEAD):
     )
 
 
+def screen(result, grant=None, run_errors=None):
+    """The screening outcome as {"effects", "errors"}, the shape the envelope carries."""
+    accepted, rejected = effects.screen(result, grant or a_grant(), run_errors)
+    return {"effects": accepted, "errors": {"effects": rejected} if rejected else {}}
+
+
 def screened(proposals, grant=None, head=HEAD):
-    return effects.screen({"head_sha": head, "effects": proposals, "errors": {}}, grant or a_grant())
+    return screen({"head_sha": head, "effects": proposals, "errors": {}}, grant)
 
 
 ATTRIBUTION = effects.attribution(HEAD, "ciforge-pr-review")
@@ -84,35 +90,55 @@ def test_a_branch_ref_cannot_carry_effects():
     ids=["unhashable-kind", "errors-null", "errors-empty-list", "dict-kind"],
 )
 def test_malformed_results_never_raise(result):
-    out = effects.screen(result, a_grant())
+    out = screen(result)
     assert out["effects"] == []
     assert out["errors"]["effects"]
 
 
-def test_malformed_errors_are_kept_and_block_effects():
-    out = effects.screen(
-        {"head_sha": HEAD, "effects": [{"effect": "pr_comment", "body": "ok"}], "errors": "agent failed"}, a_grant()
-    )
+def test_malformed_errors_still_block_effects_and_are_left_to_the_task():
+    result = {"head_sha": HEAD, "effects": [{"effect": "pr_comment", "body": "ok"}], "errors": "agent failed"}
+    out = screen(result)
     assert out["effects"] == []
-    assert out["errors"]["result"] == "agent failed"
+    assert "reported errors" in out["errors"]["effects"]
+    assert result == {"head_sha": HEAD, "errors": "agent failed"}, "proposals leave the result; nothing else changes"
 
 
-@pytest.mark.parametrize("key", ["agent", "bedrock", "clone", "diff", "dispatch", "task"])
-def test_a_run_with_errors_writes_nothing(key):
+@pytest.mark.parametrize("key", ["agent", "bedrock", "clone", "diff", "listing"])
+def test_a_run_whose_task_reported_errors_writes_nothing(key):
     result = {"head_sha": HEAD, "effects": [{"effect": "pr_comment", "body": "ok"}], "errors": {key: "x"}}
-    out = effects.screen(result, a_grant())
+    out = screen(result)
     assert out["effects"] == []
     assert "reported errors" in out["errors"]["effects"]
 
 
+def test_a_problem_collecting_output_files_does_not_drop_proposals():
+    result = {"head_sha": HEAD, "effects": [{"effect": "pr_comment", "body": "ok"}], "errors": {}}
+    assert screen(result, run_errors={"outputs": "too big"})["effects"][0]["body"] == ATTRIBUTION + "ok"
+
+
+@pytest.mark.parametrize("key", ["dispatch", "task"])
+def test_a_run_the_dispatcher_reported_errors_for_writes_nothing(key):
+    result = {"head_sha": HEAD, "effects": [{"effect": "pr_comment", "body": "ok"}], "errors": {}}
+    out = screen(result, run_errors={key: "x"})
+    assert out["effects"] == []
+    assert "reported errors" in out["errors"]["effects"]
+
+
+def test_the_tasks_own_note_on_dropped_effects_is_not_an_error():
+    result = {"head_sha": HEAD, "effects": [{"effect": "pr_comment", "body": "ok"}], "errors": {"effects": "n"}}
+    assert screen(result, run_errors={"effects": "earlier"})["effects"][0]["body"] == ATTRIBUTION + "ok"
+
+
 def test_an_internal_error_fails_closed(monkeypatch):
-    def broken(result, grant):
+    def broken(result, grant, run_errors):
         raise RuntimeError("bug")
 
     monkeypatch.setattr(effects, "_screen", broken)
-    out = effects.screen({"effects": [{"effect": "pr_comment", "body": "ok"}], "errors": None}, a_grant())
+    result = {"effects": [{"effect": "pr_comment", "body": "ok"}], "errors": None}
+    out = screen(result)
     assert out["effects"] == []
     assert "RuntimeError" in out["errors"]["effects"]
+    assert "effects" not in result, "a failed screening still takes the proposals out"
 
 
 def test_a_check_run_takes_its_name_from_the_manifest_not_the_proposal():
@@ -170,7 +196,9 @@ def test_effects_that_are_not_a_list_are_refused():
 
 
 def test_a_result_without_effects_is_untouched():
-    assert effects.screen({"report": "r"}, a_grant()) == {"report": "r"}
+    result = {"report": "r"}
+    assert effects.screen(result, a_grant()) == (None, "")
+    assert result == {"report": "r"}
 
 
 def test_the_pr_review_manifest_allows_an_advisory_check_only():

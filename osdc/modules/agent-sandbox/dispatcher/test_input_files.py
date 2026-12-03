@@ -91,7 +91,7 @@ def pod_files(fake_k8s, monkeypatch):  # noqa: F811
 
 def test_files_are_written_into_the_pod_before_the_task_starts(server, pod_files, capsys):  # noqa: F811
     result = post(server, multipart_body({"task": "t"}, [("pr-diff.txt", b"\x00diff\xff"), ("b.json", b"{}")]))
-    assert result["report"] == "ok"
+    assert result["result"]["report"] == "ok"
     assert pod_files == [
         ("write", "fd00::42", "inputs/pr-diff.txt", b"\x00diff\xff"),
         ("write", "fd00::42", "inputs/b.json", b"{}"),
@@ -102,7 +102,7 @@ def test_files_are_written_into_the_pod_before_the_task_starts(server, pod_files
 
 
 def test_a_multipart_request_with_no_files_runs_like_a_json_one(server, pod_files):  # noqa: F811
-    assert post(server, multipart_body({"task": "t"}))["report"] == "ok"
+    assert post(server, multipart_body({"task": "t"}))["result"]["report"] == "ok"
     assert pod_files == [("execute", "fd00::42")]
 
 
@@ -110,7 +110,7 @@ def test_a_json_request_writes_nothing(server, pod_files):  # noqa: F811
     req = urllib.request.Request(  # noqa: S310
         f"{server}/run", data=b'{"task": "t"}', headers={"Content-Type": "application/json"}
     )
-    assert json.loads(_opener.open(req, timeout=30).read())["report"] == "ok"
+    assert json.loads(_opener.open(req, timeout=30).read())["result"]["report"] == "ok"
     assert pod_files == [("execute", "fd00::42")]
 
 
@@ -155,7 +155,7 @@ def test_files_past_the_default_caps_are_413_and_nothing_runs(server, pod_files,
 
 def test_files_exactly_at_the_caps_are_accepted(server, pod_files):  # noqa: F811
     files = [(f"f{i}", b"x" * 1024 * 1024) for i in range(4)] + [(f"e{i}", b"") for i in range(28)]
-    assert post(server, multipart_body({"task": "t"}, files))["report"] == "ok"
+    assert post(server, multipart_body({"task": "t"}, files))["result"]["report"] == "ok"
     assert len([p for p in pod_files if p[0] == "write"]) == 32
 
 
@@ -196,7 +196,7 @@ def test_the_manifests_own_caps_apply_once_it_is_known(server, pod_files, signed
     token = test_oidc.a_token(signed, **test_authorize.GOOD_CLAIMS)
     auth = {"Authorization": f"Bearer {token}"}
     request = test_authorize.GOOD_REQUEST
-    assert post(server, multipart_body(request, [("a", b"1234")]), auth)["report"] == "ok"
+    assert post(server, multipart_body(request, [("a", b"1234")]), auth)["result"]["report"] == "ok"
     assert refused(server, multipart_body(request, [("a", b"12345")]), auth) == (
         413,
         "input file a is larger than 4 bytes",
@@ -367,10 +367,14 @@ def test_no_input_is_written_past_the_deadline(fake_k8s, monkeypatch):  # noqa: 
 
     monkeypatch.setattr(sandboxd_files, "write_file", slow_write)
     inputs = (tasks.InputFile("a", b"1", ""), tasks.InputFile("b", b"2", ""))
-    result = tasks._run_to_completion("abc123abc123", a_grant(), inputs)
+    task_id = tasks.start_task("o")
+    envelope, files = tasks.run_and_record(task_id, a_grant(), inputs, hold=True)
+    tasks.release(task_id)
     assert written == ["inputs/a"]
-    assert "did not finish" in result["errors"]["dispatch"]
+    assert "did not finish" in envelope["errors"]["dispatch"]
+    assert (envelope["state"], envelope["result"], files) == ("done", {}, [])
     assert fake_k8s["executions"] == []
+    assert tasks.slots_in_use() == 0
 
 
 def test_release_frees_a_held_slot_and_nothing_else():

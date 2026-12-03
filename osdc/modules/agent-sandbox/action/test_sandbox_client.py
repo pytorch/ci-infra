@@ -13,11 +13,19 @@ import sandbox_client
 from sandbox_client import ClientError
 
 
+def envelope(task_id="0123456789ab", report="ok", errors=None, task_errors=None):
+    """A finished /run reply as the dispatcher builds it."""
+    result = {"report": report}
+    if task_errors is not None:
+        result["errors"] = task_errors
+    return {"task_id": task_id, "state": "done", "errors": errors or {}, "inputs": [], "outputs": [], "result": result}
+
+
 @pytest.fixture
 def fake():
     """One loopback server playing both GitHub's token endpoint and the dispatcher."""
     state = {
-        "run": [(200, {"task_id": "0123456789ab", "report": "looks fine", "errors": {}})],
+        "run": [(200, envelope(report="looks fine"))],
         "requests": [],
         "token": "tok",
     }
@@ -99,7 +107,7 @@ def test_a_finished_task_writes_its_outputs(fake, tmp_path, capsys):
     out = outputs(tmp_path)
     assert out["task-id"] == "0123456789ab"
     assert out["report"] == "looks fine"
-    assert json.loads(Path(out["result-file"]).read_text())["report"] == "looks fine"
+    assert json.loads(Path(out["result-file"]).read_text())["result"]["report"] == "looks fine"
     kind, body, auth = fake["requests"][-1]
     assert kind == "run"
     assert body == {
@@ -139,7 +147,7 @@ def test_an_accepted_task_returns_the_id_without_a_report(fake, tmp_path):
 
 
 def test_a_report_cannot_inject_outputs(fake, tmp_path):
-    fake["run"] = [(200, {"task_id": "0123456789ab", "report": "x\nEOF\ninjected<<EOF\nboom\nEOF", "errors": {}})]
+    fake["run"] = [(200, envelope(report="x\nEOF\ninjected<<EOF\nboom\nEOF"))]
     assert run(env_for(fake, tmp_path)) == 0
     out = outputs(tmp_path)
     assert set(out) == {"task-id", "result-file", "report"}
@@ -147,7 +155,7 @@ def test_a_report_cannot_inject_outputs(fake, tmp_path):
 
 
 def test_task_controlled_text_cannot_start_a_workflow_command(fake, tmp_path, capsys):
-    fake["run"] = [(200, {"task_id": "x\n::stop-commands::t", "report": "", "errors": {"e": "a\n::add-mask::b"}})]
+    fake["run"] = [(200, envelope(task_id="x\n::stop-commands::t", task_errors={"e": "a\n::add-mask::b"}))]
     assert run(env_for(fake, tmp_path)) == 1
     lines = capsys.readouterr().out.splitlines()
     assert not any(line.startswith(("::stop-commands", "::add-mask::b")) for line in lines)
@@ -155,7 +163,7 @@ def test_task_controlled_text_cannot_start_a_workflow_command(fake, tmp_path, ca
 
 @pytest.mark.parametrize("task_id", ["x\n::stop-commands::t", "0123456789ab\n", "0123456789AB", 12345, None], ids=repr)
 def test_a_malformed_task_id_fails_the_step_and_never_reaches_an_output(fake, tmp_path, capsys, task_id):
-    fake["run"] = [(200, {"task_id": task_id, "report": "ok", "errors": {}})]
+    fake["run"] = [(200, envelope(task_id=task_id))]
     assert run(env_for(fake, tmp_path)) == 1
     assert outputs(tmp_path)["task-id"] == ""
     assert "no well-formed task id" in capsys.readouterr().out
@@ -187,7 +195,7 @@ def test_two_invocations_keep_two_result_files(fake, tmp_path):
 
 def test_429_is_retried_then_succeeds(fake, tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox_client.time, "sleep", lambda s: None)
-    fake["run"] = [(429, {"error": "at capacity"}), (200, {"task_id": "0123456789ab", "report": "ok", "errors": {}})]
+    fake["run"] = [(429, {"error": "at capacity"}), (200, envelope())]
     assert run(env_for(fake, tmp_path)) == 0
     assert [r[0] for r in fake["requests"]].count("run") == 2
     assert [r[0] for r in fake["requests"]].count("token") == 2, "a fresh token per attempt"
@@ -326,31 +334,56 @@ def test_other_errors_are_not_retried(fake, tmp_path, code, capsys):
     assert f"HTTP {code}: nope" in capsys.readouterr().out
 
 
-def test_a_task_that_reported_errors_fails_the_step_but_keeps_its_outputs(fake, tmp_path):
-    fake["run"] = [(200, {"task_id": "0123456789ab", "report": "", "errors": {"clone": "boom"}})]
+@pytest.mark.parametrize(
+    ("errors", "task_errors", "named"),
+    [({}, {"clone": "boom"}, "task.clone"), ({"dispatch": "boom"}, {}, "dispatcher.dispatch")],
+)
+def test_a_task_that_reported_errors_fails_the_step_but_keeps_its_outputs(
+    fake, tmp_path, capsys, errors, task_errors, named
+):
+    fake["run"] = [(200, envelope(errors=errors, task_errors=task_errors))]
     assert run(env_for(fake, tmp_path)) == 1
     assert outputs(tmp_path)["task-id"] == "0123456789ab"
+    assert named in capsys.readouterr().out
 
 
 def test_rejected_effects_warn_but_do_not_fail_the_step(fake, tmp_path, capsys):
     fake["run"] = [
         (
             200,
-            {
-                "task_id": "0123456789ab",
-                "report": "r",
-                "effects": [{"effect": "pr_comment"}],
-                "errors": {"effects": "#1: title too long"},
-            },
+            {**envelope(errors={"effects": "#1: title too long"}), "effects": [{"effect": "pr_comment"}]},
         )
     ]
     assert run(env_for(fake, tmp_path)) == 0
-    assert "::warning::some proposed effects were rejected" in capsys.readouterr().out
+    assert "::warning::the task finished with warnings" in capsys.readouterr().out
 
 
-def test_non_dict_errors_are_still_fatal(fake, tmp_path):
-    fake["run"] = [(200, {"task_id": "0123456789ab", "report": "r", "errors": "boom"})]
+@pytest.mark.parametrize(
+    ("errors", "task_errors", "code"),
+    [
+        ({"outputs": "too big"}, None, 0),  # collected after the agent proposed: a warning
+        ({"effects": "#1 rejected"}, None, 0),
+        ({}, {"effects": "proposals dropped"}, 0),
+        ({}, {"outputs": "x"}, 1),  # a task error of that name is still the task's error
+        ({}, {"clone.effects": "x"}, 1),  # a dotted key does not pass for a warning
+        ({"dispatch": "x", "outputs": "y"}, None, 1),
+    ],
+)
+def test_only_the_known_diagnostics_are_warnings(fake, tmp_path, errors, task_errors, code):
+    fake["run"] = [(200, envelope(errors=errors, task_errors=task_errors))]
+    assert run(env_for(fake, tmp_path)) == code
+
+
+@pytest.mark.parametrize("where", ["errors", "task_errors"])
+def test_non_dict_errors_are_still_fatal(fake, tmp_path, where):
+    fake["run"] = [(200, envelope(**{where: "boom"}))]
     assert run(env_for(fake, tmp_path)) == 1
+
+
+def test_a_reply_without_a_result_object_has_an_empty_report(fake, tmp_path):
+    fake["run"] = [(200, {"task_id": "0123456789ab", "state": "done", "errors": {}, "result": "x"})]
+    assert run(env_for(fake, tmp_path)) == 0
+    assert outputs(tmp_path)["report"] == ""
 
 
 def test_a_transport_failure_is_not_retried(tmp_path, fake, capsys):
