@@ -4,6 +4,7 @@ They go to Claude Code as given, with a fixed deny-list of flags that are plainl
 the sandbox: ones that turn permissions off, load settings, plugins or MCP servers from
 outside the request, or override what the sandbox sets (model, output format). The list
 guards against mistakes; the task pod, not this list, is the security boundary.
+Why each flag is on the list: docs/harness-denied-flags.md.
 """
 
 MAX_ARGS = 64
