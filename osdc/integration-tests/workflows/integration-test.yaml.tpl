@@ -1025,6 +1025,46 @@ jobs:
             exit 1
           fi
           echo "PASS: the agent-sandbox action ran task $TASK_ID and returned its report"
+      # The claude-code harness: Claude Code runs in the task pod with the caller's args, on
+      # the dispatcher's default model through sigv4-proxy. It starts in the empty
+      # /workspace/run, so --add-dir lets it read the checkout; --tools keeps it to
+      # reading, and --json-schema checks that structured output comes back too.
+      - name: Run Claude Code through the sandbox (claude-code harness)
+        id: claude-code
+        # TODO(huydhn): switch the ref to main before merging, with the step above.
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@huydhn/claude-harness/action-integration-test
+        with:
+          manifest: osdc-integration-test-claude-code
+          repo: pytorch/pytorch
+          ref: main
+          task: Read /workspace/repo/README.md and give the project's name.
+          harness-args: >-
+            --add-dir /workspace/repo --tools Read,Grep,Glob --max-turns 10
+            --json-schema '{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}'
+      - name: Claude Code's run came back
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.claude-code.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.claude-code.outputs.execution_file }}
+          STRUCTURED_OUTPUT: ${{ steps.claude-code.outputs.structured_output }}
+          REPORT: ${{ steps.claude-code.outputs.report }}
+        run: |
+          set -euo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the claude-code task concluded '$CONCLUSION'"
+            exit 1
+          fi
+          if [ -z "$REPORT" ]; then
+            echo "FAIL: Claude Code returned an empty report"
+            exit 1
+          fi
+          # execution_file is base-action's: a JSON array of the run's messages, ending in
+          # its result.
+          python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert m[-1]["type"] == "result", m[-1]' "$EXECUTION_FILE" \
+            || { echo "FAIL: execution_file is not a run ending in a result"; exit 1; }
+          python3 -c 'import json, sys; assert json.loads(sys.argv[1])["name"]' "$STRUCTURED_OUTPUT" \
+            || { echo "FAIL: structured_output has no name: '$STRUCTURED_OUTPUT'"; exit 1; }
+          echo "PASS: Claude Code ran in the sandbox and returned its run and structured output"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is
