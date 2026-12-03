@@ -254,6 +254,22 @@ Set these to suppress the interactive prompts in `just deploy` — required for 
 
 For destroying and recreating an existing cluster (e.g. for the IPv4 → IPv6 migration, since EKS `ip_family` is immutable post-creation), see [`ipv6-cluster-recreation.md`](ipv6-cluster-recreation.md).
 
+## NetworkPolicy enforcement
+
+`vpc_cni.enable_network_policy` in `clusters.yaml` (default `false`, per-cluster override) sets the VPC CNI addon's `enableNetworkPolicy`: the `aws-node` node agent then enforces NetworkPolicies. OSDC ships policies in `harbor-system` (`base/kubernetes/harbor-networkpolicy.yaml`), `buildkit` and `ai-sandbox` (their modules' `kubernetes/`). Enforcement always allows traffic from the destination pod's own node, gives a newly started pod a short window before its policy is programmed, and does not cover the IPv4-egress interface.
+
+**Turn it on for one cluster:** set `vpc_cni: {enable_network_policy: true}` under the cluster, run `just deploy <cluster>` (base updates the addon and `aws-node` rolls), then `just smoke <cluster>`: it checks every node agent's flag and that each harbor-system policy has PolicyEndpoints covering every running Harbor pod.
+
+**A policy blocks legitimate traffic:** fix or delete that policy and redeploy its module, with enforcement left on. This is the first resort.
+
+**Full disable** (reverting the switch alone is not a rollback), in this order:
+
+1. Delete the NetworkPolicies in `harbor-system`, `buildkit` and `ai-sandbox`, and wait until `kubectl get policyendpoints.networking.k8s.aws -A` is empty.
+2. Set the switch to `false` and run `just deploy <cluster>`.
+3. Confirm the disable took: ConfigMap `kube-system/amazon-vpc-cni` has `enable-network-policy-controller: "false"`, `kubectl rollout status ds/aws-node -n kube-system` is complete, and every node agent runs `--enable-network-policy=false` (`just smoke <cluster>` checks this). A preserved addon setting or an unfinished rollout is an incomplete disable: fix it before going on.
+4. Delete any PolicyEndpoint the deploy re-created: it re-applies the policies while `aws-node` rolls.
+5. Restart the Deployments and StatefulSets of `harbor-system`, the Deployments of `buildkit`, and the Deployments and running sandbox task pods of `ai-sandbox`, and check they recover. This step is required: an empty PolicyEndpoint list does not prove that every node agent cleared its filters.
+
 ## Adding a new module
 
 See [modules.md](modules.md) for the full guide. Quick version:

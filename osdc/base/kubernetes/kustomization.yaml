@@ -11,6 +11,7 @@ resources:
   - node-performance-tuning.yaml
   - nvidia-device-plugin.yaml
   - harbor-namespace.yaml
+  - harbor-networkpolicy.yaml
   - registry-mirror-config.yaml
   - algif-mitigation.yaml
   - dirtyfrag-mitigation.yaml

@@ -309,6 +309,40 @@ class TestTfvars:
         assert exc.value.code == 1
         assert "availability_zones is empty" in capsys.readouterr().err
 
+    def test_network_policy_defaults_to_false(self, capsys):
+        cluster_config.tfvars("c", {"cluster_name": "c", "region": "r"}, {})
+        out = capsys.readouterr().out.strip()
+        assert '-var="vpc_cni_enable_network_policy=false"' in out
+
+    @pytest.mark.parametrize(
+        ("cluster_value", "default_value", "expected"),
+        [
+            (None, True, "true"),
+            (None, False, "false"),
+            (True, False, "true"),
+            (False, True, "false"),
+        ],
+    )
+    def test_network_policy_resolution(self, capsys, cluster_value, default_value, expected):
+        """The cluster's value wins over defaults; false is a real value, not a miss."""
+        cluster_cfg = {"cluster_name": "c", "region": "r"}
+        if cluster_value is not None:
+            cluster_cfg["vpc_cni"] = {"enable_network_policy": cluster_value}
+        defaults = {"vpc_cni": {"enable_network_policy": default_value}}
+        cluster_config.tfvars("c", cluster_cfg, defaults)
+        out = capsys.readouterr().out.strip()
+        assert f'-var="vpc_cni_enable_network_policy={expected}"' in out
+
+    @pytest.mark.parametrize("value", ["false", "true", 0, 1])
+    def test_network_policy_non_bool_is_an_error(self, capsys, value):
+        cluster_cfg = {"cluster_name": "c", "region": "r", "vpc_cni": {"enable_network_policy": value}}
+        with pytest.raises(SystemExit) as exc:
+            cluster_config.tfvars("c", cluster_cfg, {})
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert "c: vpc_cni.enable_network_policy must be true or false" in captured.err
+        assert captured.out == ""
+
     def test_no_base_key(self, capsys):
         """Cluster with no 'base' key should use defaults for everything."""
         cluster_cfg = {

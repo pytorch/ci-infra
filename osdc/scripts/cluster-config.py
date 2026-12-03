@@ -57,6 +57,17 @@ def tfvars(cluster_id, cluster_cfg, defaults):
     coredns_replicas = resolve(cluster_cfg, defaults, "coredns.replicas")
     if coredns_replicas is None:
         coredns_replicas = 6
+    # A quoted "false" is a non-empty string, which a truthiness check anywhere
+    # downstream would read as true: only a YAML boolean is accepted.
+    network_policy = resolve(cluster_cfg, defaults, "vpc_cni.enable_network_policy")
+    if network_policy is None:
+        network_policy = False
+    if not isinstance(network_policy, bool):
+        print(
+            f"Error: {cluster_id}: vpc_cni.enable_network_policy must be true or false, got {network_policy!r}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     pairs = {
         "cluster_name": cluster_cfg["cluster_name"],
         "aws_region": cluster_cfg["region"],
@@ -68,6 +79,7 @@ def tfvars(cluster_id, cluster_cfg, defaults):
         "base_node_ami_version": base.get("base_node_ami_version", defaults.get("base_node_ami_version", "v*")),
         "eks_version": base.get("eks_version", defaults.get("eks_version", "1.35")),
         "coredns_replicas": coredns_replicas,
+        "vpc_cni_enable_network_policy": str(network_policy).lower(),
     }
     # Optional fields — only emit if explicitly set
     access_config = cluster_cfg.get("access_config") or base.get("access_config") or {}

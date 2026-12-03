@@ -51,9 +51,14 @@ spec:
           port: 1234
 
 ---
-# Allow monitoring namespace to scrape Prometheus metrics from HAProxy LB
-# Also allow buildkitd pods (same namespace) — the integration-test scale job
-# runs `wget` inside the BuildKit build sandbox to poll the autoscaling state.
+# HAProxy LB metrics, from:
+# - the Alloy pods in monitoring (Prometheus scrape);
+# - KEDA, which polls them to scale buildkitd when buildkit.autoscaling is on;
+# - buildkitd pods (same namespace): the integration-test scale job runs `wget`
+#   inside the BuildKit build sandbox to poll the autoscaling state.
+# The Alloy peer pairs namespaceSelector and podSelector in ONE entry (both must
+# match): a bare namespace peer would also admit monitoring's hostNetwork pods,
+# whose IPs are node IPs.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -70,6 +75,12 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: keda
         - podSelector:
             matchLabels:
               app: buildkitd
@@ -78,7 +89,7 @@ spec:
           port: 9404
 
 ---
-# Allow monitoring namespace to scrape Prometheus metrics from buildkitd pods
+# Allow the Alloy pods in monitoring to scrape Prometheus metrics from buildkitd pods
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -95,6 +106,9 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
       ports:
         - protocol: TCP
           port: 9090
