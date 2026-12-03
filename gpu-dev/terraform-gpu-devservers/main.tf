@@ -379,7 +379,7 @@ locals {
           use_placement_group = false
           architecture        = "x86_64"
           efa_network_cards   = 32
-          use_spot            = true
+          use_spot            = false # backed by capacity block cr-0dbfae6b2dc1d44fa, not spot
         }
         "a100" = {
           instance_type       = "p4d.24xlarge"
@@ -450,7 +450,10 @@ locals {
   # Workspace-specific capacity reservations (with manual instance counts)
   capacity_reservations = {
     "prod-east1" = {
-      # No capacity reservations — this workspace is spot-only.
+      # Every other type here is spot. H100 is the exception: it runs on a capacity block.
+      h100 = [
+        { key = "cr0", id = "cr-0dbfae6b2dc1d44fa", instance_count = 2 }, # H100 capacity block us-east-1c (2026-12-03 -> 2027-01-14, 2 instances)
+      ]
     }
     default = {
       # Test environment capacity reservations
@@ -472,9 +475,9 @@ locals {
       h100 = [
         { key = "cr0", id = "cr-0a3f49b96fe03ca04", instance_count = 4 }, # H100 reservation us-east-2c (p5.48xlarge)
         { key = "cr1", id = null, instance_count = 2 },                   # H100 on-demand (2 instances)
-        { key = "cr2", id = "cr-044bc72b0a6b56062", instance_count = 3 }, # H100 reservation us-east-2a (3 regular instances)
+        { key = "cr2", id = "cr-044bc72b0a6b56062", instance_count = 0 }, # H100 reservation us-east-2a (expired 2026-12-03 - disabled; replaced by cr-0dbfae6b2dc1d44fa in prod-east1)
         { key = "cr3", id = "cr-0211ea1e8d3a3c79e", instance_count = 0, mig_profile = "all-balanced" }, # H100 reservation us-east-2c (EXPIRED CR - disabled)
-        { key = "cr4", id = "cr-044bc72b0a6b56062", instance_count = 1, mig_profile = "all-balanced" }, # H100 reservation us-east-2a (1 MIG instance, auto-labeled)
+        { key = "cr4", id = "cr-044bc72b0a6b56062", instance_count = 0, mig_profile = "all-balanced" }, # H100 reservation us-east-2a (expired 2026-12-03 - disabled)
       ]
       h200 = [
         { key = "cr0", id = "cr-0f6d0766f5d3339e6", instance_count = 2 }, # H200 capacity block (may be expired - keep to prevent ASG destroy)
@@ -558,7 +561,7 @@ locals {
   # Per-capacity-reservation AZ mappings (overrides gpu_subnet_assignments when CR is used)
   capacity_reservation_azs = {
     "prod-east1" = {
-      # Empty — no CRs in this workspace.
+      "cr-0dbfae6b2dc1d44fa" = "tertiary" # us-east-1c (p5.48xlarge, capacity block to 2027-01-14)
     }
     default = {
       # Empty — no CRs in this workspace.
@@ -576,7 +579,7 @@ locals {
       "cr-02949f61f1a761b54" = "primary"   # us-east-2a
       # H100 capacity reservations
       "cr-0a3f49b96fe03ca04" = "tertiary" # us-east-2c (p5.48xlarge)
-      "cr-044bc72b0a6b56062" = "primary"  # us-east-2a (p5.48xlarge)
+      "cr-044bc72b0a6b56062" = "primary"  # us-east-2a (p5.48xlarge, expired 2026-12-03 - kept to prevent ASG destroy)
       "cr-0211ea1e8d3a3c79e" = "tertiary" # us-east-2c (p5.48xlarge, MIG-dedicated)
     }
   }
