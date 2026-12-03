@@ -69,6 +69,8 @@ class Grant:
     output_limits: manifest_schema.OutputLimits = field(default_factory=manifest_schema.OutputLimits)
     # Files the task takes from the default branch of `clone_repo` (manifest.TrustedFile).
     trusted_files: tuple = ()
+    # Seconds the run has, from the request to the result.
+    deadline_s: int = manifest_schema.DEFAULT_DEADLINE_S
 
     @property
     def owner(self) -> str:
@@ -188,4 +190,5 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         input_limits=manifest.input_limits,
         output_limits=manifest.output_limits,
         trusted_files=manifest.trusted_files,
+        deadline_s=manifest.deadline_s,
     )

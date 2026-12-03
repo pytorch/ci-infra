@@ -17,6 +17,8 @@ sandbox:
   # is fetched through git-proxy (kube.PRIVATE_REPOS); the others are public and are
   # fetched anonymously. The task pod holds no credential either way.
   repos: [pytorch/ciforge, pytorch/pytorch, pytorch/test-infra, pytorch/ci-infra]
+  # The whole task's budget: a review is allowed about 35 minutes.
+  deadline_seconds: 2100
 capabilities:
   # Writes the run may PROPOSE. The dispatcher screens proposals against this and the
   # action's apply step performs them with the calling job's token, only while the pull

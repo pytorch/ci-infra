@@ -25,7 +25,7 @@ The dispatcher side is ready: a manifest opts in to GitHub-hosted callers with
 2. **An internet-facing ALB** in front of the `sandbox-agent` Service, from an Ingress.
    ALB rather than NLB because AWS WAF attaches only to an ALB, and WAF is the cheapest
    place for a rate limit. Raise the ALB idle timeout above the client's `RUN_TIMEOUT_S`
-   (1080 s in `action/sandbox_client.py`), e.g. `idle_timeout.timeout_seconds=1200` in the
+   (2400 s in `action/sandbox_client.py`), e.g. `idle_timeout.timeout_seconds=3000` in the
    Ingress's load-balancer attributes: a waiting `/run` sends nothing until the task ends,
    and at the 60 s default the ALB would answer 504 while the task keeps its slot, leaving
    the caller without the task id it needs to fetch the result. Point the target group's

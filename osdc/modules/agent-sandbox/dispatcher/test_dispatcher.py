@@ -311,6 +311,30 @@ class TestTrustedFilesEnv:
         assert json.loads(kube.task_env(grant, 0)["SANDBOX_TRUSTED_FILES"]) == [{"path": "a/b", "to": ".claude/b"}]
 
 
+class TestDeadline:
+    def test_a_task_runs_under_its_manifests_deadline(self, fake_k8s):
+        grant = dataclasses.replace(a_grant(), deadline_s=1200)
+        tasks._run_to_completion("abc123abc123", grant)
+        (run,) = fake_k8s["executions"]
+        assert 1200 - tasks.OUTPUT_RESERVE_S - 5 < run["time_limit_s"] <= 1200 - tasks.OUTPUT_RESERVE_S
+        (claim,) = fake_k8s["claims"]
+        created = datetime.datetime.now(datetime.UTC)
+        shutdown = datetime.datetime.strptime(claim["spec"]["lifecycle"]["shutdownTime"], "%Y-%m-%dT%H:%M:%SZ")
+        lifetime = (shutdown.replace(tzinfo=datetime.UTC) - created).total_seconds()
+        assert 1200 + kube.CLAIM_GRACE_S - 5 < lifetime <= 1200 + kube.CLAIM_GRACE_S
+
+    def test_the_dispatchers_ceiling_caps_any_manifest(self, fake_k8s, monkeypatch):
+        monkeypatch.setattr(kube, "TASK_DEADLINE_S", 600)
+        tasks._run_to_completion("abc123abc123", dataclasses.replace(a_grant(), deadline_s=2100))
+        assert fake_k8s["executions"][0]["time_limit_s"] <= 600 - tasks.OUTPUT_RESERVE_S
+
+    def test_the_ceiling_admits_the_longest_deadline_a_manifest_may_set(self):
+        assert manifest.MAX_DEADLINE_S <= kube.TASK_DEADLINE_S
+
+    def test_an_unauthenticated_grant_gets_the_default(self):
+        assert a_grant().deadline_s == manifest.DEFAULT_DEADLINE_S
+
+
 class TestWorkspaceLayout:
     def test_the_task_starts_in_a_directory_the_agent_image_makes(self):
         """sandboxd needs the cwd to exist; the image makes it, empty, beside the checkout."""
@@ -492,7 +516,7 @@ class TestRunToCompletion:
         )
         result, errors, _files = tasks._run_to_completion("abc123456789", a_grant())
         assert "effects" not in result
-        assert errors["dispatch"] == f"task did not finish within {kube.TASK_DEADLINE_S}s"
+        assert errors["dispatch"] == f"task did not finish within {manifest.DEFAULT_DEADLINE_S}s"
 
     def test_a_failed_run_that_did_print_a_result_keeps_it(self, fake_k8s):
         """A task whose clone failed still printed the errors object — that is the
