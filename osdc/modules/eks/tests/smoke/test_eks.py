@@ -168,7 +168,13 @@ class TestEKSIPv6Config:
 
     @pytest.fixture(autouse=True)
     def _skip_if_not_ipv6(self, cluster_config):
-        if cluster_config["cluster"].get("ip_family", "ipv6") != "ipv6":
+        # ip_family lives under base: in clusters.yaml, with a flat fallback in
+        # defaults: — reading it from the top level always yields the "ipv6"
+        # default and never skips. Resolve it the way cluster-config.py does.
+        cluster = cluster_config["cluster"]
+        defaults = cluster_config["defaults"]
+        ip_family = (cluster.get("base") or {}).get("ip_family", defaults.get("ip_family", "ipv6"))
+        if ip_family != "ipv6":
             pytest.skip("cluster is not IPv6-only")
 
     def test_ip_family_is_ipv6(self, eks_cluster_info, cluster_config):
