@@ -19,7 +19,7 @@ name: agent-sandbox
 description: Run a task in the OSDC agent sandbox under a capability manifest
 inputs:
   manifest:
-    description: Capability manifest the task runs under
+    description: Capability manifest the task runs under, or `<delegation>/<name>` for one pinned in the calling repository (e.g. ciforge-pinned/<name>)
     required: true
   task:
     description: The prompt

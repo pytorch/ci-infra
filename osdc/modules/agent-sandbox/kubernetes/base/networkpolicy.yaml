@@ -114,13 +114,14 @@ spec:
           port: 443
 
 ---
-# Dispatcher egress: DNS and the Kubernetes API, nothing else.
+# Dispatcher egress: DNS, the Kubernetes API, task pods and git-proxy, nothing else.
 #
 # Deliberately NOT the 443-to-anywhere rule the task pods get: the dispatcher is the
 # component with RBAC, so it is the one that must not be able to reach the internet.
 # It never clones and never calls Bedrock — it creates claims, and calls the claimed
 # pod's sandboxd: :9090 to run the task there, :8080 to write its input files and read
-# back its output files.
+# back its output files. git-proxy's :8081 only, for the one file a pinned manifest is
+# (dispatcher/pinned.py); the clone locations on :8080 stay out of its reach.
 #
 # __K8S_API_CIDR__ is the `kubernetes` Service ClusterIP as a /128, substituted by
 # deploy.sh: pods reach the API server through that ClusterIP, so this cannot be
@@ -163,6 +164,13 @@ spec:
           port: 9090
         - protocol: TCP
           port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app: git-proxy
+      ports:
+        - protocol: TCP
+          port: 8081
 
 ---
 # Task pod ingress: sandboxd's process API (:9090) and file API (:8080), from the
@@ -255,8 +263,9 @@ spec:
         - protocol: TCP
           port: 80
 ---
-# Only task pods may ask the proxy to spend the credential. The dispatcher has no reason
-# to fetch a repository, and nothing outside this namespace can reach it at all.
+# Only task pods and the dispatcher may ask the proxy to spend the credential: task pods
+# to clone, on :8080; the dispatcher to read a pinned manifest, on :8081. Nothing outside
+# this namespace can reach it at all.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -278,6 +287,13 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    - from:
+        - podSelector:
+            matchLabels:
+              app: sandbox-dispatcher
+      ports:
+        - protocol: TCP
+          port: 8081
 ---
 # DNS, and HTTPS to GitHub. Not narrowed to GitHub's ranges: they move, and the same
 # argument the task-pod policy makes applies here.

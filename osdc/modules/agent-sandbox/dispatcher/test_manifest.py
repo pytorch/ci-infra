@@ -235,7 +235,8 @@ def test_invalid_yaml_is_reported_with_the_file_name(tmp_path):
         # The case that matters: a later key erasing an earlier restriction.
         "clients:\n  workflows: [.github/workflows/a.yaml]\n  workflows: []\n",
         "name: example\nname: other\n",
-        "base: &b {triggers: [push]}\nclients:\n  <<: *b\n",
+        # A merge from an inline mapping: through an alias, the alias is refused first.
+        "clients:\n  <<: {triggers: [push]}\n",
         'owner: !!str {=: "a", =: "b"}\n',
         'owner: !!str {=: "a", <<: {=: "b"}}\n',
     ],
