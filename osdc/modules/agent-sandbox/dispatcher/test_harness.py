@@ -20,6 +20,11 @@ def test_accepts_the_review_args():
     harness.check_denied("claude-code", tuple(args))
 
 
+def test_names_where_the_args_came_from():
+    with pytest.raises(ValueError, match=r"^x\.sandbox\.harness_args must be a list"):
+        harness.check_args("--effort high", "x.sandbox.harness_args")
+
+
 def test_accepts_an_empty_list():
     assert harness.check_args([]) == ()
 
@@ -31,10 +36,11 @@ def test_refuses_each_denied_flag(flag):
             harness.check_denied("claude-code", args)
 
 
-@pytest.mark.parametrize("args", [["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"]])
-def test_refuses_bypass_permissions(args):
-    with pytest.raises(ValueError, match="bypassPermissions"):
-        harness.check_denied("claude-code", tuple(args))
+@pytest.mark.parametrize("mode", ["bypassPermissions", "auto"])
+def test_refuses_the_modes_that_approve_on_their_own(mode):
+    for args in (("--permission-mode", mode), (f"--permission-mode={mode}",)):
+        with pytest.raises(ValueError, match=mode):
+            harness.check_denied("claude-code", args)
 
 
 def test_permission_mode_without_a_value_is_not_refused():

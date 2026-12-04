@@ -72,8 +72,9 @@ class Grant:
     trusted_files: tuple = ()
     # Seconds the run has, from the request to the result.
     deadline_s: int = manifest_schema.DEFAULT_DEADLINE_S
-    # The harness the manifest picks, and the caller's arguments for it (only for a
-    # harness that takes them; http_api has already checked their shape).
+    # The harness the manifest picks, and its arguments: the manifest's, then the
+    # caller's (only for a harness that takes them; http_api has already checked their
+    # shape).
     harness: str = "builtin"
     harness_args: tuple = ()
 
@@ -204,5 +205,7 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         trusted_files=manifest.trusted_files,
         deadline_s=manifest.deadline_s,
         harness=manifest.harness,
-        harness_args=harness_args,
+        # The manifest's first: a caller's last flag cannot take one of them as its value,
+        # and Claude Code adds up repeated --disallowedTools, so a caller cannot undo them.
+        harness_args=manifest.harness_args + harness_args,
     )

@@ -376,6 +376,14 @@ def test_a_claude_code_manifest_carries_the_harness_args():
     assert grant.harness_args == ("--effort", "high")
 
 
+def test_the_manifests_harness_args_go_before_the_callers():
+    m = dataclasses.replace(
+        MANIFESTS["ciforge-experiments"], harness="claude-code", harness_args=("--disallowedTools", "Bash")
+    )
+    grant = authorize_fn(claims(), request(harness_args=("--effort", "high")), {**MANIFESTS, m.name: m})
+    assert grant.harness_args == ("--disallowedTools", "Bash", "--effort", "high")
+
+
 def test_harness_args_for_a_builtin_manifest_are_denied():
     with pytest.raises(Denied, match="harness"):
         authorize_fn(claims(), request(harness_args=("--effort", "high")), MANIFESTS)

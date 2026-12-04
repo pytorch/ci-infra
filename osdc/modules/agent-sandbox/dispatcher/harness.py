@@ -1,9 +1,11 @@
-"""The caller's arguments for the agent harness (`harness_args` on /run).
+"""Arguments for the agent harness: the manifest's (`sandbox.harness_args`) and the
+caller's (`harness_args` on /run).
 
-They go to the harness as given. `check_args` checks their shape, before the manifest is
-known; `check_denied` refuses the flags the manifest's harness lists in DENIED_FLAGS,
-ones that are plainly wrong in the sandbox. The list guards against mistakes; the task pod,
-not this list, is the security boundary. Why each flag is listed:
+The manifest's go first and the caller's after them, both as given. `check_args` checks
+their shape, the caller's before the manifest is known; `check_denied` refuses the flags
+the manifest's harness lists in DENIED_FLAGS, ones that are plainly wrong in the sandbox.
+The list guards against mistakes. What a task may not do, such as run shell commands, a
+manifest denies itself in its own arguments. Why each flag is listed:
 docs/harness-denied-flags.md. A new harness that takes arguments gets its own entry.
 """
 
@@ -22,6 +24,8 @@ DENIED_FLAGS = {
             "--plugin-dir",
             "--plugin-url",
             "--remote-control",
+            "--agents",
+            "--agent",
             "--model",
             "--fallback-model",
             "-p",
@@ -33,24 +37,24 @@ DENIED_FLAGS = {
 }
 # Per harness: flags refused only with these values.
 DENIED_VALUES = {
-    "claude-code": {"--permission-mode": frozenset({"bypassPermissions"})},
+    "claude-code": {"--permission-mode": frozenset({"bypassPermissions", "auto"})},
 }
 
 
-def check_args(value: object) -> tuple[str, ...]:
+def check_args(value: object, where: str = "'harness_args'") -> tuple[str, ...]:
     """The arguments as a tuple, or ValueError saying what is wrong with them."""
     if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
-        raise ValueError("'harness_args' must be a list of strings")
+        raise ValueError(f"{where} must be a list of strings")
     if len(value) > MAX_ARGS:
-        raise ValueError(f"'harness_args' has more than {MAX_ARGS} entries")
+        raise ValueError(f"{where} has more than {MAX_ARGS} entries")
     try:
         size = sum(len(a.encode()) for a in value)
     except UnicodeEncodeError:
-        raise ValueError("'harness_args' must be valid Unicode text") from None
+        raise ValueError(f"{where} must be valid Unicode text") from None
     if size > MAX_ARGS_BYTES:
-        raise ValueError(f"'harness_args' is longer than {MAX_ARGS_BYTES} bytes")
+        raise ValueError(f"{where} is longer than {MAX_ARGS_BYTES} bytes")
     if any("\x00" in a for a in value):
-        raise ValueError("'harness_args' may not contain a NUL byte (no process argument can)")
+        raise ValueError(f"{where} may not contain a NUL byte (no process argument can)")
     return tuple(value)
 
 

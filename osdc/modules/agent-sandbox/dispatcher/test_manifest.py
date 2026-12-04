@@ -69,6 +69,32 @@ def test_an_unknown_harness_is_refused():
         manifest.parse(mutated("sandbox.harness", "pi"), "example")
 
 
+def _claude_code_with_args(args):
+    document = mutated("sandbox.harness", "claude-code")
+    document["sandbox"]["harness_args"] = args
+    return document
+
+
+def test_a_manifest_sets_harness_args():
+    m = manifest.parse(_claude_code_with_args(["--disallowedTools", "Bash"]), "example")
+    assert m.harness_args == ("--disallowedTools", "Bash")
+
+
+def test_harness_args_default_to_none():
+    assert manifest.parse(mutated("sandbox.harness", "claude-code"), "example").harness_args == ()
+
+
+def test_harness_args_for_the_builtin_agent_are_refused():
+    with pytest.raises(ManifestError, match="built-in"):
+        manifest.parse(mutated("sandbox.harness_args", ["--effort", "high"]), "example")
+
+
+@pytest.mark.parametrize("args", [["--permission-mode", "auto"], ["--agents", "{}"], "--disallowedTools Bash"])
+def test_harness_args_are_held_to_the_callers_rules(args):
+    with pytest.raises(ManifestError, match=r"sandbox\.harness_args"):
+        manifest.parse(_claude_code_with_args(args), "example")
+
+
 def test_model_is_optional_and_empty_means_the_default():
     assert manifest.parse(mutated("model", DELETE), "example").model == ""
     assert manifest.parse(mutated("model", {"id": ""}), "example").model == ""
