@@ -2,10 +2,12 @@
 # Downloads the patched runner-container-hooks zip once per node to NVMe,
 # so runner pods can mount it read-only without per-pod downloads.
 #
-# See: https://github.com/jeanschmidt/runner-container-hooks/releases/tag/v0.8.19
-# v0.8.19 only copies a job container's volume sources from inside the work
-# folder, matching the volume-based k8s hook (jeanschmidt/runner-container-hooks#15).
-# It keeps the 300s cp{To,From}Pod tar timeout from v0.8.18 (#13).
+# See: https://github.com/jeanschmidt/runner-container-hooks/releases/tag/v0.8.20
+# v0.8.20 retries Kubernetes API calls that fail with transient network or TLS
+# errors or apiserver 429/5xx, with backoff, instead of failing the step on the
+# first error (jeanschmidt/runner-container-hooks#17). It keeps v0.8.19's
+# work-folder-only volume copies (#15) and v0.8.18's 300s cp{To,From}Pod tar
+# timeout (#13).
 # Remove this fork pin when the fix lands upstream.
 apiVersion: apps/v1
 kind: DaemonSet
@@ -57,7 +59,7 @@ spec:
             - -c
             - |
               set -eu
-              HOOKS_VERSION="0.8.19"
+              HOOKS_VERSION="0.8.20"
               HOOKS_URL="https://github.com/jeanschmidt/runner-container-hooks/releases/download/v${HOOKS_VERSION}/actions-runner-hooks-k8s-${HOOKS_VERSION}.zip"
               DEST="/mnt/runner-container-hooks"
               MARKER="$DEST/.version"
