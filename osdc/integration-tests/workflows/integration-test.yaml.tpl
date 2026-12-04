@@ -1033,8 +1033,7 @@ jobs:
       # --json-schema checks that structured output comes back too.
       - name: Run Claude Code through the sandbox (claude-code harness)
         id: claude-code
-        # TODO(huydhn): switch the ref to main before merging, with the step above.
-        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@huydhn/claude-harness/action-integration-test
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
         with:
           manifest: osdc-integration-test-claude-code
           repo: pytorch/pytorch
