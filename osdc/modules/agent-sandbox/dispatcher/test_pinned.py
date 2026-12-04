@@ -513,6 +513,20 @@ def test_fetch_reads_any_other_error_as_unavailable_with_its_reason(proxy, code)
         pinned.fetch_file("pytorch/ciforge", SHA, PATH)
 
 
+def test_fetch_reads_an_error_with_a_broken_body_as_unavailable(proxy):
+    proxy.answers[URL_PATH] = (500, b"40\r\nshort", {"Transfer-Encoding": "chunked"})
+    with pytest.raises(pinned.Unavailable, match=r"HTTP 500 for .*: $"):
+        pinned.fetch_file("pytorch/ciforge", SHA, PATH)
+
+
+def test_describe_survives_an_exception_that_cannot_be_printed():
+    class Unprintable(Exception):
+        def __str__(self):
+            raise ValueError("too long to print")
+
+    assert pinned._describe(Unprintable()) == "Unprintable: "
+
+
 def test_fetch_does_not_follow_a_redirect(proxy):
     proxy.answers[URL_PATH] = (302, b"", {"Location": "http://203.0.113.1/elsewhere"})
     with pytest.raises(pinned.Unavailable, match="HTTP 302"):
