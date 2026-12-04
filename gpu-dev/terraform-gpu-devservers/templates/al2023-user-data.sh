@@ -24,6 +24,8 @@ if rpm -q nvidia-driver &>/dev/null; then
 else
     echo "Installing NVIDIA driver from scratch..."
     dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/amzn2023/x86_64/cuda-amzn2023.repo
+    # Same branch as ami-baker-user-data.sh, so nvidia-fabricmanager matches the driver
+    dnf module enable -y nvidia-driver:615-open
     dnf install -y nvidia-driver nvidia-driver-cuda
 fi
 
