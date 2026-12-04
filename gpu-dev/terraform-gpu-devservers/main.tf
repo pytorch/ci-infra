@@ -476,7 +476,7 @@ locals {
       ]
       h100 = [
         { key = "cr0", id = "cr-0a3f49b96fe03ca04", instance_count = 0 }, # H100 reservation us-east-2c (p5.48xlarge; CR gone - disabled)
-        { key = "cr1", id = null, instance_count = 2 },                   # H100 on-demand (2 instances)
+        { key = "cr1", id = null, instance_count = 0 },                   # H100 on-demand (no capacity in region - disabled)
         { key = "cr2", id = "cr-044bc72b0a6b56062", instance_count = 0 }, # H100 reservation us-east-2a (expired 2026-12-03 - disabled; replaced by cr-0dbfae6b2dc1d44fa in prod-east1)
         { key = "cr3", id = "cr-0211ea1e8d3a3c79e", instance_count = 0, mig_profile = "all-balanced" }, # H100 reservation us-east-2c (EXPIRED CR - disabled)
         { key = "cr4", id = "cr-044bc72b0a6b56062", instance_count = 0, mig_profile = "all-balanced" }, # H100 reservation us-east-2a (expired 2026-12-03 - disabled)
@@ -484,13 +484,13 @@ locals {
       h200 = [
         { key = "cr0", id = "cr-0f6d0766f5d3339e6", instance_count = 0 }, # H200 capacity block (CR gone - disabled; kept to prevent ASG destroy)
         { key = "cr1", id = "cr-06c9c978dea756a26", instance_count = 0 }, # H200 reservation (CR gone - disabled)
-        { key = "cr2", id = null, instance_count = 2 },                   # H200 on-demand (2 instances)
+        { key = "cr2", id = null, instance_count = 0 },                   # H200 on-demand (no capacity in region - disabled)
         { key = "cr3", id = "cr-02949f61f1a761b54", instance_count = 0, efa_network_cards = 16 }, # H200 reservation us-east-2a (p5en.48xlarge; CR gone - disabled)
       ]
       b200 = [
         { key = "cr0", id = "cr-0c366fb8339a10f69", instance_count = 0 }, # B200 reservation us-east-2a (disabled - CR freed)
         { key = "cr1", id = "cr-08e7fee0b8dc3de5e", instance_count = 0 }, # B200 reservation us-east-2b (disabled - CR deleted 2026-09)
-        { key = "cr2", id = null, instance_count = 2 },                   # B200 on-demand (2 instances)
+        { key = "cr2", id = null, instance_count = 0 },                   # B200 on-demand (no capacity in region - disabled)
         # cr-0ff6b4e00366a231d replaces cr-0f5f6bb30a8fe3c68 (expired 2026-09-01).
         # The new block holds ONE instance where the old held two, so cr3 + cr4
         # must sum to <= 1. The instance goes to cr3 (whole node); cr4 stays at 0
