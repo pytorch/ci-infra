@@ -124,6 +124,7 @@ Three PDBs cover the multi-replica components only: `harbor-core`, `harbor-regis
 - **Trust boundary**: traffic from the destination pod's own node is always allowed (kubelet probes, hostNetwork pods on that node). Harbor runs on the `CriticalAddonsOnly`-tainted base nodes, so few other pods share its nodes.
 - **Start-up window**: a newly started pod accepts all traffic for a short time until the node agent has programmed its policy.
 - **Smoke tests** (`base/helm/harbor/tests/smoke/test_harbor.py`): each policy's exact shape; when enforcement is on, PolicyEndpoints (`policyendpoints.networking.k8s.aws`, matched by `spec.policyRef.name`, one policy may span several) exist for all three and `harbor-internal-ingress`'s cover every running Harbor pod IP; when off, none remain in `harbor-system`.
+- **Integration test** (`test-harbor` in `integration-tests/workflows/integration-test.yaml.tpl`): from a runner job pod, `harbor-redis.harbor-system` must resolve and a TCP connect to its port 6379 must time out (the node agent drops denied packets; a refusal means the Service has no endpoints, a connect means the policy is not enforced).
 
 ## Key Files
 

@@ -235,7 +235,7 @@ kubectl exec -n kube-system <nld-pod> -- ip6tables -t raw -L NODELOCAL_DNS_NOTRA
 
 ## Things That Are Intentionally NOT Present
 
-- **No NetworkPolicy** — VPC CNI doesn't enforce NetworkPolicies; adding one is dead weight.
+- **No NetworkPolicy** — NLD runs with `hostNetwork: true`, and NetworkPolicy does not select hostNetwork pods; a policy would have no effect.
 - **No PodDisruptionBudget** — DaemonSet with `maxUnavailable: 1%` is already the disruption control.
 - **No ServiceMonitor** — we use PodMonitor (project convention; ServiceMonitor would need targetable Endpoints, more boilerplate for no benefit).
 - **No ClusterRole/RoleBinding** — binary doesn't talk to the API server.
