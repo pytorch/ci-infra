@@ -78,7 +78,8 @@ if [[ "${gpu_type}" == "a100" || "${gpu_type}" == "b200" || "${gpu_type}" == "b3
 
     # Install fabric manager and NVLink Subnet Manager
     if ! rpm -q nvidia-fabricmanager &>/dev/null; then
-        dnf install -y nvidia-fabricmanager nvlsm
+        # Match the driver exactly; a bare name resolves to nvidia-fabricmanager-direct
+        dnf install -y "nvidia-fabricmanager-$(rpm -q --qf '%%{VERSION}' nvidia-driver)" nvlsm
     fi
 
     # Fix PATH issue - create symlink for ibstat in /usr/bin where fabric manager expects it

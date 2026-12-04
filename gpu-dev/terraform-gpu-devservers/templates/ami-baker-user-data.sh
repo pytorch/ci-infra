@@ -17,8 +17,10 @@ echo "[AMI-BAKER] NVIDIA driver installed"
 
 # Install fabricmanager + infiniband tools (won't start without NVSwitch but binaries are on disk)
 echo "[AMI-BAKER] Installing fabricmanager and infiniband tools..."
-dnf install -y nvidia-fabricmanager nvlsm infiniband-diags
+# Ask for the driver's exact version: a bare "nvidia-fabricmanager" resolves to the
+# unrelated nvidia-fabricmanager-direct package.
 DRIVER_VERSION=$(rpm -q --qf '%%{VERSION}' nvidia-driver)
+dnf install -y "nvidia-fabricmanager-$DRIVER_VERSION" nvlsm infiniband-diags
 FM_VERSION=$(rpm -q --qf '%%{VERSION}' nvidia-fabricmanager)
 if [ "$DRIVER_VERSION" != "$FM_VERSION" ]; then
   echo "[AMI-BAKER] FAILED: nvidia-fabricmanager $FM_VERSION does not match driver $DRIVER_VERSION"
