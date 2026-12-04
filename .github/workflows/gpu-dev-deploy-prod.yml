@@ -1,0 +1,74 @@
+name: "gpu-dev: Deploy production"
+
+# Manual rollout of gpu-dev/terraform-gpu-devservers to the Meta AWS account.
+# Protected by the `osdc-production` GitHub environment, whose deploy role
+# (META_AWS_DEPLOY_ROLE) is mapped into both gpu-dev clusters' aws-auth.
+#
+# Default behavior (target = all): sequential rollout of both workspaces.
+#   prod (us-east-2) → prod-east1 (us-east-1)
+# prod goes first because it builds the dev image that ECR replicates to
+# us-east-1; prod-east1 skips the image build.
+#
+# Picking a single workspace bypasses the sequencing and deploys only that
+# one — useful for hotfixes or to recover from a partial rollout.
+#
+# Workflow-level concurrency prevents overlapping prod runs regardless of
+# which target was chosen.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Workspace(s) to deploy"
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - prod
+          - prod-east1
+      plan_only:
+        description: "Run tofu plan only, do not apply"
+        required: false
+        type: boolean
+        default: false
+      skip_test:
+        description: "Skip the gpu-dev unit tests (firefighting only)"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: gpu-dev-deploy-prod
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy_prod:
+    if: ${{ inputs.target == 'all' || inputs.target == 'prod' }}
+    uses: ./.github/workflows/_gpu-dev-deploy.yml
+    with:
+      workspace: prod
+      region: us-east-2
+      environment: osdc-production
+      plan_only: ${{ inputs.plan_only }}
+      skip_test: ${{ inputs.skip_test }}
+    secrets: inherit
+
+  deploy_prod_east1:
+    needs: deploy_prod
+    if: |
+      !cancelled() && (
+        inputs.target == 'prod-east1' ||
+        (inputs.target == 'all' && needs.deploy_prod.result == 'success')
+      )
+    uses: ./.github/workflows/_gpu-dev-deploy.yml
+    with:
+      workspace: prod-east1
+      region: us-east-1
+      environment: osdc-production
+      plan_only: ${{ inputs.plan_only }}
+      skip_test: ${{ inputs.skip_test }}
+    secrets: inherit
