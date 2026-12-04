@@ -1,19 +1,33 @@
 #!/bin/bash
 set -e
+# ami-baker.tf watches the console for this line and skips the AMI on failure
+trap 'echo "[AMI-BAKER] FAILED at line $LINENO"' ERR
 echo "[AMI-BAKER] Starting GPU AMI build..."
 
 # Install NVIDIA driver (compiles kernel modules — the 13-min step we're eliminating)
 echo "[AMI-BAKER] Installing NVIDIA drivers..."
 echo "options nvidia NVreg_RestrictProfilingToAdminUsers=0" > /etc/modprobe.d/nvprof.conf
 dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/amzn2023/x86_64/cuda-amzn2023.repo
+# Pin the driver branch. The default stream (open-dkms) moves to each new driver
+# before NVIDIA publishes the matching nvidia-fabricmanager, and H100/H200/B200
+# cannot initialise CUDA without it (cuInit hangs, then fails).
+dnf module enable -y nvidia-driver:615-open
 dnf install -y nvidia-driver nvidia-driver-cuda
 echo "[AMI-BAKER] NVIDIA driver installed"
 
 # Install fabricmanager + infiniband tools (won't start without NVSwitch but binaries are on disk)
 echo "[AMI-BAKER] Installing fabricmanager and infiniband tools..."
-dnf install -y nvidia-fabricmanager nvlsm infiniband-diags 2>/dev/null || echo "fabricmanager install warning (non-fatal)"
+# Ask for the driver's exact version: a bare "nvidia-fabricmanager" resolves to the
+# unrelated nvidia-fabricmanager-direct package.
+DRIVER_VERSION=$(rpm -q --qf '%%{VERSION}' nvidia-driver)
+dnf install -y "nvidia-fabricmanager-$DRIVER_VERSION" nvlsm infiniband-diags
+FM_VERSION=$(rpm -q --qf '%%{VERSION}' nvidia-fabricmanager)
+if [ "$DRIVER_VERSION" != "$FM_VERSION" ]; then
+  echo "[AMI-BAKER] FAILED: nvidia-fabricmanager $FM_VERSION does not match driver $DRIVER_VERSION"
+  exit 1
+fi
 systemctl enable nvidia-fabricmanager 2>/dev/null || true
-echo "[AMI-BAKER] fabricmanager installed"
+echo "[AMI-BAKER] fabricmanager $FM_VERSION installed"
 
 # Load NVIDIA modules (creates device files needed by containerd)
 modprobe nvidia 2>/dev/null || echo "nvidia module load skipped (no GPU — expected during AMI build)"

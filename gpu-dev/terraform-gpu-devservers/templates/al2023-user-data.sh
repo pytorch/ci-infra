@@ -24,6 +24,8 @@ if rpm -q nvidia-driver &>/dev/null; then
 else
     echo "Installing NVIDIA driver from scratch..."
     dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/amzn2023/x86_64/cuda-amzn2023.repo
+    # Same branch as ami-baker-user-data.sh, so nvidia-fabricmanager matches the driver
+    dnf module enable -y nvidia-driver:615-open
     dnf install -y nvidia-driver nvidia-driver-cuda
 fi
 
@@ -76,7 +78,8 @@ if [[ "${gpu_type}" == "a100" || "${gpu_type}" == "b200" || "${gpu_type}" == "b3
 
     # Install fabric manager and NVLink Subnet Manager
     if ! rpm -q nvidia-fabricmanager &>/dev/null; then
-        dnf install -y nvidia-fabricmanager nvlsm
+        # Match the driver exactly; a bare name resolves to nvidia-fabricmanager-direct
+        dnf install -y "nvidia-fabricmanager-$(rpm -q --qf '%%{VERSION}' nvidia-driver)" nvlsm
     fi
 
     # Fix PATH issue - create symlink for ibstat in /usr/bin where fabric manager expects it

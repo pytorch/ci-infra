@@ -116,9 +116,28 @@ resource "null_resource" "ami_baker" {
         sleep 20
       done
 
-      # Extra wait for user-data to finish (cloud-init complete)
-      echo "Waiting additional 3 min for user-data completion..."
-      sleep 180
+      # Wait for the baker script to report success on the console. Never snapshot
+      # a builder whose script failed (e.g. no fabricmanager for the driver).
+      echo "Waiting for the baker script to finish..."
+      BAKE_OK=""
+      for i in $(seq 1 45); do
+        CONSOLE=$(aws ec2 get-console-output --region "$REGION" --instance-id "$INSTANCE_ID" \
+          --latest --query Output --output text 2>/dev/null || true)
+        if echo "$CONSOLE" | grep -q "\[AMI-BAKER\] AMI build complete"; then
+          BAKE_OK=1
+          break
+        fi
+        if echo "$CONSOLE" | grep -q "\[AMI-BAKER\] FAILED"; then
+          echo "$CONSOLE" | grep "\[AMI-BAKER\]"
+          break
+        fi
+        sleep 20
+      done
+      if [ -z "$BAKE_OK" ]; then
+        echo "Baker script did not complete; terminating $INSTANCE_ID without creating an AMI"
+        aws ec2 terminate-instances --region "$REGION" --instance-ids "$INSTANCE_ID" >/dev/null
+        exit 1
+      fi
 
       # Create AMI
       echo "Creating AMI: ${local.ami_baker_name}..."
