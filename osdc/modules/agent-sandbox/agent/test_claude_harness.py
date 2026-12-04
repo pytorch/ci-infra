@@ -45,6 +45,8 @@ def test_command_is_exact():
         "--output-format",
         "stream-json",
         "--verbose",
+        "--permission-mode",
+        "manual",
         "--effort",
         "high",
         "--",

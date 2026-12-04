@@ -490,15 +490,21 @@ Code 2.1.280 (pinned in `agent/Dockerfile`, with the version pytorch's hardened 
 pins) from `/workspace/run`:
 
 ```
-claude -p --setting-sources user --output-format stream-json --verbose <harness-args> -- <task>
+claude -p --setting-sources user --output-format stream-json --verbose \
+  --permission-mode manual <manifest harness_args> <caller harness_args> -- <task>
 ```
 
-The caller's `harness_args` (a list, at most 64 entries and 16 KiB) are passed through
-unchanged, except that the dispatcher refuses, with 403, the flags the harness's deny-list
-names (`--dangerously-skip-permissions`, `--settings`, `--model` and others; the list and
-the reasons are in [docs/harness-denied-flags.md](docs/harness-denied-flags.md)). That
-list guards against mistakes; the task pod is the boundary. `harness_args` for a `builtin`
-manifest is refused with 403 too.
+The manifest's `sandbox.harness_args` and then the caller's `harness_args` (a list, at
+most 64 entries and 16 KiB) are passed through unchanged, except that the dispatcher
+refuses, with 403, the flags the harness's deny-list names (`--dangerously-skip-permissions`,
+`--settings`, `--model` and others; the list and the reasons are in
+[docs/harness-denied-flags.md](docs/harness-denied-flags.md)). That list guards against
+mistakes; what a task must not do, such as run shell commands, its manifest denies in its
+own `harness_args`. `harness_args` for a `builtin` manifest is refused with 403 too.
+
+The permission mode is `manual` because on a newer model Claude Code would otherwise
+start in `auto`, where a model approves each tool call. A caller may pick `plan`,
+`dontAsk` or `acceptEdits` instead; `auto` and `bypassPermissions` are refused.
 
 Claude Code reaches Bedrock through the sigv4 proxy (`CLAUDE_CODE_USE_BEDROCK`,
 `ANTHROPIC_BEDROCK_BASE_URL`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH`), on the manifest's model,
@@ -513,7 +519,7 @@ and auto-approves shell commands it considers read-only (a sub-agent ran `find` 
 staging without Bash in the list), while writes and network calls are refused in `-p`
 mode. To limit the tool set, pass `--tools`, or `--disallowedTools` as pytorch's review
 does. The task pod can reach any HTTPS endpoint (for the git clone), so allowing Bash also
-allows the network.
+allows the network, and every repository git-proxy serves.
 
 ## Writes: proposed in the sandbox, applied outside it
 

@@ -39,8 +39,10 @@ KILL_GRACE_S = 10
 
 def build_command(task: str, args: list[str]) -> list[str]:
     """claude in print mode, streaming JSON, with user settings only, then the caller's args.
-    Options end (`--`) before the task, so a task starting with `-` is the prompt, not a
-    flag the dispatcher would have refused."""
+    The permission mode is manual unless the args pick another (the last one wins): on a
+    newer model Claude Code would otherwise start in auto, where a model approves tool
+    calls. Options end (`--`) before the task, so a task starting with `-` is the prompt,
+    not a flag the dispatcher would have refused."""
     return [
         CLAUDE_BIN,
         "-p",
@@ -49,6 +51,8 @@ def build_command(task: str, args: list[str]) -> list[str]:
         "--output-format",
         "stream-json",
         "--verbose",
+        "--permission-mode",
+        "manual",
         *args,
         "--",
         task,
