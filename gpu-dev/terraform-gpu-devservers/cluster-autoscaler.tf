@@ -13,6 +13,15 @@ locals {
   # prod: grows the on-demand CPU ASGs (max_instance_count) so cold reservations
   # with a persistent disk get a node instead of waiting for one to free up.
   cluster_autoscaler_irsa = terraform.workspace == "prod"
+
+  # The autoscaler's minor version must match the cluster's. Unpinned, helm takes
+  # the newest chart (9.61.0 = CA 1.37), which watches resource.k8s.io/v1 objects
+  # that a 1.33 cluster doesn't serve, so its main loop never starts.
+  # An unlisted cluster version fails the plan instead of guessing.
+  cluster_autoscaler_chart_version = {
+    "1.33" = "9.51.0" # CA 1.33.0
+    "1.35" = "9.57.0" # CA 1.35.0 (what prod-east1 runs)
+  }[aws_eks_cluster.gpu_dev_cluster.version]
 }
 
 resource "helm_release" "cluster_autoscaler" {
@@ -23,6 +32,7 @@ resource "helm_release" "cluster_autoscaler" {
   name            = "cluster-autoscaler"
   repository      = "https://kubernetes.github.io/autoscaler"
   chart           = "cluster-autoscaler"
+  version         = local.cluster_autoscaler_chart_version
   namespace       = "kube-system"
   cleanup_on_fail = true
 
