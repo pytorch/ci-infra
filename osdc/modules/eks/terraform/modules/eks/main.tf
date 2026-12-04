@@ -190,6 +190,9 @@ resource "aws_eks_addon" "vpc_cni" {
   # InvalidParameterException at addon-create time. enableNetworkPolicy "false"
   # is the addon default; it is set on both the IPv6 and IPv4 branches so the
   # variable is honored regardless of ip_family.
+  # enableNetworkPolicy has no effect on Windows nodes: AWS supports the VPC CNI
+  # network policy controller on Linux nodes only, so Windows pods are never
+  # NetworkPolicy-isolated even when enforcement is on for the cluster.
   configuration_values = var.ip_family == "ipv6" ? jsonencode({
     enableNetworkPolicy = var.vpc_cni_enable_network_policy ? "true" : "false"
     env = {
