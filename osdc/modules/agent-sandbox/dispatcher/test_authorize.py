@@ -243,7 +243,8 @@ def test_every_private_repo_a_manifest_grants_is_routed_through_the_proxy():
     (test_dispatcher compares kube with nginx)."""
     import kube
 
-    granted = {repo for m in MANIFESTS.values() for repo in m.sandbox_repos}
+    # A delegation grants no repositories; a pinned manifest's are not known until it is read.
+    granted = {repo for m in MANIFESTS.values() if isinstance(m, manifest.Manifest) for repo in m.sandbox_repos}
     for repo in granted - PUBLIC_REPOS:
         assert repo in kube.PRIVATE_REPOS, f"{repo} is granted but not routed through git-proxy"
     assert granted >= kube.PRIVATE_REPOS, "a repository is routed through git-proxy that no manifest grants"

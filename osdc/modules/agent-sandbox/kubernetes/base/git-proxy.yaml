@@ -17,7 +17,9 @@
 # Only the two endpoints `git fetch` uses have a location at all:
 #   GET  /<repo>.git/info/refs?service=git-upload-pack
 #   POST /<repo>.git/git-upload-pack
-# `git-receive-pack` has no location, so a push falls through to the catch-all 403. The
+# `git-receive-pack` has no location, so a push falls through to the catch-all 403. (A
+# second server, on :8081 and reachable only from the dispatcher, serves one file for a
+# pinned manifest; see below.) The
 # service parameter is additionally pinned to an exact value rather than denylisted:
 # `$args` is the RAW query string, so a `!~ receive-pack` test is bypassable by case or
 # percent-encoding, and a denylist there would be a control that looks load-bearing and
@@ -53,6 +55,14 @@ data:
     map $uri $repo_allowed {
         default                       0;
         "~^/pytorch/ciforge\.git/"    1;
+    }
+
+    # Repositories whose pinned capability manifests the dispatcher may read: the clients
+    # of a delegating manifest (dispatcher/pinned.py). Separate from the clone allowlist
+    # above, which answers a different question.
+    map $uri $contents_allowed {
+        default                            0;
+        "~^/contents/pytorch/ciforge/"     1;
     }
 
     server {
@@ -119,6 +129,46 @@ data:
 
         location / {
             return 403 "only git fetch of an allowlisted repository is proxied\n";
+        }
+    }
+
+    # Pinned capability manifests, for the dispatcher alone (dispatcher/pinned.py). A
+    # separate port so NetworkPolicy keeps the two callers apart: task pods reach :8080 and
+    # not this, the dispatcher reaches this and not the clone locations.
+    server {
+        listen [::]:8081;
+        # HTTP/1.1 upstream, so GitHub frames the body (Content-Length or chunked) and a
+        # cut connection reaches the dispatcher as a short or broken body, which pinned.py
+        # refuses, rather than as a clean end of file.
+        proxy_http_version 1.1;
+        # Same upstream verification as above, for the same reason.
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_verify_depth 3;
+        proxy_ssl_server_name on;
+        proxy_ssl_name api.github.com;
+
+        # One file directly under .github/agent-sandbox/, at a full commit sha, of a
+        # repository on the contents allowlist, through the REST contents API with the same
+        # credential. Path and sha are matched here, so nothing else of the repository or
+        # of the API is reachable. Quoted because the regex has braces.
+        location ~ "^/contents/(?<owner>[A-Za-z0-9._-]+)/(?<repo>[A-Za-z0-9._-]+)/(?<sha>[0-9a-f]{40})/(?<file>\.github/agent-sandbox/[a-z0-9][a-z0-9-]{0,62}\.yaml)$" {
+            limit_except GET {
+                deny all;
+            }
+            if ($contents_allowed = 0) {
+                return 403 "repository is not on the git-proxy contents allowlist\n";
+            }
+            proxy_set_header Authorization "Basic ${GIT_PROXY_BASIC_AUTH}";
+            proxy_set_header Host api.github.com;
+            proxy_set_header Accept "application/vnd.github.raw+json";
+            proxy_set_header X-GitHub-Api-Version "2022-11-28";
+            proxy_set_header User-Agent "osdc-agent-sandbox-git-proxy";
+            proxy_pass https://api.github.com/repos/$owner/$repo/contents/$file?ref=$sha;
+        }
+
+        location / {
+            return 403 "only a pinned manifest of an allowlisted repository is served here\n";
         }
     }
 ---
@@ -191,6 +241,8 @@ spec:
           ports:
             - name: proxy
               containerPort: 8080
+            - name: contents
+              containerPort: 8081
           lifecycle:
             preStop:
               sleep:
@@ -266,3 +318,6 @@ spec:
     - name: proxy
       port: 8080
       targetPort: proxy
+    - name: contents
+      port: 8081
+      targetPort: contents

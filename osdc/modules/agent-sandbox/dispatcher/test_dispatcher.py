@@ -1352,3 +1352,81 @@ class TestAuthenticatedSurface:
         with pytest.raises(urllib.error.HTTPError) as exc:
             _opener.open(request, timeout=10)
         assert exc.value.code == 403, "a token /run would deny must not be an identity /status accepts"
+
+
+class TestPinnedManifestSurface:
+    """A pinned manifest (pinned.py) over the real HTTP surface: the full name reaches
+    authorize(), the commit is logged, /status reads it back, and a fetch failure is 502."""
+
+    SHA = "d" * 40
+
+    @pytest.fixture(autouse=True)
+    def ciforge(self, monkeypatch):
+        import pinned
+
+        pinned._CACHE.clear()
+        files = {
+            ("pytorch/ciforge", self.SHA, ".github/agent-sandbox/probe.yaml"): (
+                b"name: probe\nowner: pytorch-dev-infra\nclients:\n  repos:\n"
+                b'    - {repository: pytorch/ciforge, repository_id: "1133856973", repository_owner_id: "21003710"}\n'
+                b"  triggers: [workflow_dispatch]\nsandbox:\n  repos: [pytorch/pytorch]\n"
+            )
+        }
+        monkeypatch.setattr(pinned, "fetch_file", lambda repo, sha, path: files.get((repo, sha, path)))
+        yield pinned
+        pinned._CACHE.clear()
+
+    def _token(self, keys, **overrides):
+        return test_oidc.a_token(keys, **{**test_authorize.GOOD_CLAIMS, "job_workflow_sha": self.SHA, **overrides})
+
+    def _open(self, url, token, payload=None):
+        data = None if payload is None else json.dumps(payload).encode()
+        req = urllib.request.Request(  # noqa: S310  (loopback http:// built in-test)
+            url, data=data, headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+        )
+        return json.loads(_opener.open(req, timeout=30).read())
+
+    def test_a_pinned_run_is_granted_logged_and_readable_through_status(self, server, signed, capsys):
+        token = self._token(signed)
+        body = {"manifest": "ciforge-pinned/probe", "task": "hello", "wait": False}
+        task_id = self._open(f"{server}/run", token, body)["task_id"]
+        assert f"under ciforge-pinned/probe at {self.SHA}" in capsys.readouterr().out
+        status = self._open(f"{server}/status/{task_id}?manifest=ciforge-pinned/probe", token)
+        assert status["task_id"] == task_id
+
+    def test_a_token_at_another_commit_cannot_read_the_task(self, server, signed, ciforge, monkeypatch):
+        """Two branches can carry different files of one name: ownership includes the commit."""
+        token = self._token(signed)
+        body = {"manifest": "ciforge-pinned/probe", "task": "hello", "wait": False}
+        task_id = self._open(f"{server}/run", token, body)["task_id"]
+        other = "f" * 40
+        real = ciforge.fetch_file
+        monkeypatch.setattr(
+            ciforge, "fetch_file", lambda repo, sha, path: real(repo, self.SHA if sha == other else sha, path)
+        )
+        other_token = self._token(signed, job_workflow_sha=other)
+        # Admitted at its own commit, so the 404 below is ownership, not a refusal.
+        assert self._open(f"{server}/run", other_token, body)["task_id"] != task_id
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            self._open(f"{server}/status/{task_id}?manifest=ciforge-pinned/probe", other_token)
+        assert exc.value.code == 404
+
+    def test_a_missing_pinned_file_is_403(self, server, signed):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            self._open(f"{server}/run", self._token(signed), {"manifest": "ciforge-pinned/absent", "task": "x"})
+        assert exc.value.code == 403
+        assert "GitHub answered 404 for .github/agent-sandbox/absent.yaml" in json.loads(exc.value.read())["error"]
+
+    def test_an_unreadable_pinned_file_is_502_on_run_and_status(self, server, signed, ciforge, monkeypatch):
+        def down(repo, sha, path):
+            raise ciforge.Unavailable("git-proxy answered HTTP 403")
+
+        monkeypatch.setattr(ciforge, "fetch_file", down)
+        token = self._token(signed)
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            self._open(f"{server}/run", token, {"manifest": "ciforge-pinned/probe", "task": "x"})
+        assert exc.value.code == 502
+        assert "git-proxy answered HTTP 403" in json.loads(exc.value.read())["error"]
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            self._open(f"{server}/status/0123456789ab?manifest=ciforge-pinned/probe", token)
+        assert exc.value.code == 502
