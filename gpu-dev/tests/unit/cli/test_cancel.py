@@ -378,3 +378,58 @@ def test_non_interactive_no_id_no_pod(cli_runner, clean_pod_env):
     assert result.exit_code == 0, result.output
     assert "No reservation ID provided" in result.output
     mgr.cancel_reservation.assert_not_called()
+
+
+# --------------------------------------------------------------------------- #
+# prod-east1 reservations are cancelled through that cluster's queue           #
+# --------------------------------------------------------------------------- #
+EAST1_RID = "19baff3d-1111-2222-3333-444455556666"
+PROD_RID = "abcd1234-1111-2222-3333-444455556666"
+
+
+def _prod_config():
+    cfg = MagicMock(name="config")
+    cfg.user_config = {"environment": "prod"}
+    return cfg
+
+
+def _run_routing(cli_runner, args, fetched, interactive=False, picked=None):
+    rm_cls, mgr = _patch_mgr(success=True)
+    east1_mgr = MagicMock(name="east1_mgr")
+    east1_mgr.cancel_reservation.return_value = True
+    with patch("gpu_dev_cli.cli.ReservationManager", rm_cls), \
+         patch("gpu_dev_cli.cli.load_config", return_value=_prod_config()), \
+         patch("gpu_dev_cli.cli.authenticate_user", return_value={"user_id": "alice@example.com"}), \
+         patch("gpu_dev_cli.cli.check_interactive_support", return_value=interactive), \
+         patch("gpu_dev_cli.cli._fetch_reservations_cross_region", return_value=fetched), \
+         patch("gpu_dev_cli.cli._east1_reservation_manager", return_value=east1_mgr), \
+         patch("gpu_dev_cli.cli.select_reservation_interactive", return_value=picked), \
+         patch("gpu_dev_cli.cli.remove_ssh_config_for_reservation"):
+        result = cli_runner.invoke(main, args)
+    return result, mgr, east1_mgr
+
+
+def test_explicit_id_of_east1_reservation_uses_east1_queue(cli_runner, clean_pod_env):
+    fetched = [{"reservation_id": EAST1_RID, "status": "active", "_region": "us-east-1"}]
+    result, mgr, east1_mgr = _run_routing(cli_runner, ["cancel", "19baff3d"], fetched)
+    assert result.exit_code == 0, result.output
+    east1_mgr.cancel_reservation.assert_called_once_with("19baff3d", "alice@example.com")
+    mgr.cancel_reservation.assert_not_called()
+
+
+def test_explicit_id_of_prod_reservation_stays_on_prod(cli_runner, clean_pod_env):
+    fetched = [{"reservation_id": PROD_RID, "status": "active"}]
+    result, mgr, east1_mgr = _run_routing(cli_runner, ["cancel", "abcd1234"], fetched)
+    assert result.exit_code == 0, result.output
+    mgr.cancel_reservation.assert_called_once_with("abcd1234", "alice@example.com")
+    east1_mgr.cancel_reservation.assert_not_called()
+
+
+def test_interactive_lists_and_cancels_east1_reservation(cli_runner, clean_pod_env):
+    fetched = [{"reservation_id": EAST1_RID, "status": "active", "_region": "us-east-1"}]
+    result, mgr, east1_mgr = _run_routing(
+        cli_runner, ["cancel"], fetched, interactive=True, picked=EAST1_RID)
+    assert result.exit_code == 0, result.output
+    assert "No cancellable reservations found" not in result.output
+    east1_mgr.cancel_reservation.assert_called_once_with(EAST1_RID, "alice@example.com")
+    mgr.cancel_reservation.assert_not_called()

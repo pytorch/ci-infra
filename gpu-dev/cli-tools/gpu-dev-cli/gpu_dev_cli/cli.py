@@ -63,6 +63,20 @@ def _use_east1_reserved(gpu_type, prod_availability=None) -> bool:
     return int((prod_availability.get(gpu_type) or {}).get("total", 0)) == 0
 
 
+def _east1_reservation_manager():
+    """A ReservationManager for the prod-east1 cluster (its own SQS queue and tables)."""
+    east1_env = Config.ENVIRONMENTS.get("prod-east1", {})
+    if not east1_env:
+        return None
+    east1_config = Config()
+    east1_config.aws_region = east1_env["region"]
+    return ReservationManager(east1_config)
+
+
+def _is_east1(reservation) -> bool:
+    return reservation.get("_region") in ("east1", "us-east-1")
+
+
 _east1_table = None
 
 def _fetch_reservations_cross_region(reservation_mgr, user_filter, statuses, config=None):
@@ -3146,12 +3160,11 @@ def cancel(
 
                 reservation_mgr = ReservationManager(config)
 
-                # Get cancellable reservations (active, queued, pending, preparing)
-                reservations = reservation_mgr.list_reservations(
-                    user_filter=user_info["user_id"],
-                    statuses_to_include=[
-                        "active", "queued", "pending", "preparing"],
-                )
+                # Get cancellable reservations (active, queued, pending, preparing),
+                # including the prod-east1 cluster when on prod.
+                reservations = _fetch_reservations_cross_region(
+                    reservation_mgr, user_info["user_id"],
+                    ["active", "queued", "pending", "preparing"], config)
 
             live.stop()
 
@@ -3198,10 +3211,13 @@ def cancel(
                     Spinner("dots", text="📡 Cancelling all reservations..."),
                     console=console,
                 ) as live:
+                    east1_mgr = (_east1_reservation_manager()
+                                 if any(_is_east1(r) for r in reservations) else None)
                     for reservation in reservations:
                         res_id = reservation.get("reservation_id", "")
                         if res_id:
-                            success = reservation_mgr.cancel_reservation(
+                            mgr = east1_mgr if _is_east1(reservation) and east1_mgr else reservation_mgr
+                            success = mgr.cancel_reservation(
                                 res_id, user_info["user_id"]
                             )
                             if success:
@@ -3247,7 +3263,21 @@ def cancel(
                     rprint(f"[red]❌ {str(e)}[/red]")
                     return
 
-            success = reservation_mgr.cancel_reservation(
+            # A prod-east1 reservation must be cancelled through that cluster's
+            # queue; the prod queue's Lambda can't find it.
+            target_mgr = reservation_mgr
+            if config.user_config.get("environment") == "prod":
+                matches = [
+                    r for r in _fetch_reservations_cross_region(
+                        reservation_mgr, user_info["user_id"],
+                        ["active", "queued", "pending", "preparing"], config)
+                    if str(r.get("reservation_id", "")).startswith(reservation_id)
+                ]
+                # (`all` is the --all flag here, shadowing the builtin)
+                if matches and not [r for r in matches if not _is_east1(r)]:
+                    target_mgr = _east1_reservation_manager() or reservation_mgr
+
+            success = target_mgr.cancel_reservation(
                 reservation_id, user_info["user_id"]
             )
 
