@@ -588,6 +588,16 @@ def get_target_az_for_reservation(gpu_type, gpus_requested):
                 logger.info(
                     f"Node {node.metadata.name} in {node_az}: {available_gpus} available GPUs")
 
+        if gpus_requested <= 0 and all_ready_nodes:
+            # CPU types have no GPU resource, so every node reports 0 free and passes
+            # the >= 0 check; binpacking would always pin the alphabetically first
+            # node whether or not it is busy. Pick only the AZ (for the disk) and let
+            # the scheduler or cluster-autoscaler choose the node.
+            azs = [n['az'] for n in all_ready_nodes]
+            target_az = max(set(azs), key=lambda az: (azs.count(az), az))
+            logger.info(f"CPU target for {gpu_type}: az={target_az}, no node pin")
+            return target_az, None
+
         if candidate_nodes:
             # Binpacking: pack into the most-loaded node that still fits the request.
             # Sort by free GPUs ASC so the fullest node comes first; ties broken by node name
