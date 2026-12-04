@@ -362,8 +362,7 @@ def main():
     workflow_results = []
     try:
         # Resolve ECR tag FIRST — failing fast avoids leaving the cluster drained.
-        # Skip when the cluster has no arc-runners module: the test-ecr-pull job is
-        # gated on ARC_RUNNERS and stripped from the workflow, so the tag is unused.
+        # Skip without arc-runners: test-ecr-pull is gated on ARC_RUNNERS and stripped, so the tag is unused.
         if has_module(cfg, "arc-runners"):
             ecr_image_name = args.ecr_pull_image_name
             try:
@@ -409,6 +408,7 @@ def main():
             ecr_pull_resolved_tag=ecr_pull_resolved_tag,
             ecr_pull_sha=ecr_pull_sha,
             region=region,
+            network_policy=resolve(cfg, "vpc_cni.enable_network_policy", False) is True,
         )
         pr_created_at = datetime.now(tz=UTC)
         pr_number = prepare_pr(

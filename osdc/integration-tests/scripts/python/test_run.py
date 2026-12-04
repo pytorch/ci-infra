@@ -577,6 +577,24 @@ class TestGenerateWorkflow:
         )
         assert "test-ecr-pull" not in result
 
+    @pytest.mark.parametrize("network_policy", [True, False])
+    def test_real_template_harbor_probe_follows_network_policy(self, network_policy):
+        """The runner-to-Harbor-internals probe only holds where NetworkPolicy is enforced."""
+        upstream = Path(__file__).resolve().parents[3]
+        result = generate_workflow(
+            upstream,
+            prefix="mt-",
+            cluster_id="x",
+            cluster_name="x",
+            cluster_modules=["arc-runners"],
+            ecr_pull_resolved_tag="testtag",
+            ecr_pull_sha="testsha",
+            network_policy=network_policy,
+        )
+        steps = [s["name"] for s in yaml.safe_load(result)["jobs"]["test-harbor"]["steps"]]
+        assert ("Verify runner pods cannot reach Harbor internals" in steps) is network_policy
+        assert "NETWORK_POLICY" not in result
+
 
 class TestGenerateWorkflowNoopFallback:
     def test_noop_when_cluster_modules_empty(self, workflow_template):
@@ -1884,12 +1902,18 @@ class TestMain:
         ) in caplog.text
 
     @patch("run.parse_args")
-    def test_main_resolver_skipped_without_arc_runners(self, mock_parse_args, tmp_path, caplog):
+    @pytest.mark.parametrize(
+        ("defaults", "network_policy"),
+        [({}, False), ({"vpc_cni": {"enable_network_policy": True}}, True)],
+    )
+    def test_main_resolver_skipped_without_arc_runners(
+        self, mock_parse_args, tmp_path, caplog, defaults, network_policy
+    ):
         """Clusters without arc-runners must NOT hit the GitHub API resolver."""
         from run import main
 
         clusters_content = {
-            "defaults": {},
+            "defaults": defaults,
             "clusters": {
                 "no-arc-cluster": {
                     "cluster_name": "no-arc-cluster",
@@ -1936,6 +1960,7 @@ class TestMain:
         kwargs = mock_gen.call_args.kwargs
         assert kwargs["ecr_pull_sha"] == ""
         assert kwargs["ecr_pull_resolved_tag"] == ""
+        assert kwargs["network_policy"] is network_policy
         assert "skipped (cluster has no arc-runners module)" in caplog.text
 
     @patch("run.parse_args")

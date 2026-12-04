@@ -779,6 +779,7 @@ jobs:
             echo "INFO: /etc/containerd/certs.d not visible from container (expected)"
             echo "PASS: Container pulled successfully through Harbor"
           fi
+      # BEGIN_NETWORK_POLICY
       # harbor-system admits only Harbor's own pods (base/kubernetes/harbor-networkpolicy.yaml),
       # and the VPC CNI node agent drops what a NetworkPolicy denies rather than refusing it:
       # only a timeout proves the policy is enforced. A refusal means the Service has no endpoints.
@@ -799,6 +800,7 @@ jobs:
             0) echo "FAIL: $host:$port is reachable from a runner pod"; exit 1 ;;
             *) echo "FAIL: connecting to $host:$port ended with exit $rc (refused or errored), not a timeout"; exit 1 ;;
           esac
+      # END_NETWORK_POLICY
   # END_ARC_RUNNERS
 
   # BEGIN_ARC_RUNNERS
