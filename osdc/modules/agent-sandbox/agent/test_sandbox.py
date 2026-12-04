@@ -857,6 +857,61 @@ class TestRunTask:
         result = sandbox.run_task({"repo": "org/repo", "model": "m", "trusted_files": raw})
         assert result["errors"]["trusted_files"]
 
+    def test_claude_code_harness_skips_the_loop(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        monkeypatch.setattr(sandbox, "invoke_bedrock", lambda *a: pytest.fail("the built-in agent must not run"))
+        monkeypatch.setattr(
+            sandbox.claude_harness,
+            "run",
+            lambda task, args, model, time_limit_s: (
+                calls.append((task, args, model, time_limit_s))
+                or {"report": "LGTM", "harness": {"exit_code": 0}, "errors": {}}
+            ),
+        )
+        result = sandbox.run_task(
+            {
+                "repo": "org/repo",
+                "model": "m",
+                "task": "/pr-review 1",
+                "harness": "claude-code",
+                "harness_args": '["--effort", "high"]',
+                "deadline": str(time.time() + 600),
+            }
+        )
+        assert result["report"] == "LGTM"
+        assert result["errors"] == {}
+        ((task, args, model, limit),) = calls
+        assert (task, args, model) == ("/pr-review 1", ["--effort", "high"], "m")
+        assert 500 < limit <= 600 - sandbox.RESULT_MARGIN_S
+
+    @pytest.mark.parametrize("exc", [OSError("no claude"), ValueError("embedded null byte")])
+    def test_a_harness_that_cannot_start_is_a_result_not_a_crash(self, monkeypatch, exc):
+        def boom(*a, **kw):
+            raise exc
+
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        monkeypatch.setattr(sandbox.claude_harness, "run", boom)
+        result = sandbox.run_task(
+            {"repo": "org/repo", "model": "m", "harness": "claude-code", "deadline": str(time.time() + 600)}
+        )
+        assert str(exc) in result["errors"]["harness"]
+
+    @pytest.mark.parametrize("deadline", [None, "soon", "nan", "inf"])
+    def test_a_harness_without_a_usable_deadline_does_not_run(self, monkeypatch, deadline):
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        monkeypatch.setattr(sandbox.claude_harness, "run", lambda *a, **kw: pytest.fail("must not run"))
+        spec = {"repo": "org/repo", "model": "m", "harness": "claude-code"}
+        if deadline is not None:
+            spec["deadline"] = deadline
+        assert "deadline" in sandbox.run_task(spec)["errors"]["harness"]
+
+    def test_harness_args_that_are_not_a_json_list_stop_the_task(self, monkeypatch):
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        monkeypatch.setattr(sandbox.claude_harness, "run", lambda *a, **kw: pytest.fail("must not run"))
+        result = sandbox.run_task({"repo": "org/repo", "model": "m", "harness": "claude-code", "harness_args": "{"})
+        assert result["errors"]["harness"]
+
     def test_the_checkout_is_in_the_fixed_repo_dir(self, monkeypatch):
         dests = []
         monkeypatch.setattr(sandbox, "clone_repo", lambda repo, ref, dest: dests.append(dest) or 1)

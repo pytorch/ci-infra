@@ -22,8 +22,18 @@ RUN apt-get update \
         python3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY sandbox.py agent_loop.py task.py /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/sandbox.py /usr/local/bin/agent_loop.py /usr/local/bin/task.py
+# Claude Code, for manifests whose sandbox.harness is claude-code: the native binary from
+# downloads.claude.ai, where Anthropic's install.sh gets it, checked against that version's
+# manifest.json. Version and checksum move together, with the version pytorch's
+# hardened-pr-review-run.yml pins.
+ARG CLAUDE_CODE_VERSION=2.1.280
+ADD --checksum=sha256:1e08503dbdf3c2cb0d706d32f3408277388d1c76ef108673e8fe42c1b322925b --chmod=0755 \
+    https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/linux-x64/claude \
+    /usr/local/bin/claude
+
+COPY sandbox.py agent_loop.py claude_harness.py task.py /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/sandbox.py /usr/local/bin/agent_loop.py /usr/local/bin/claude_harness.py \
+    /usr/local/bin/task.py
 
 # task.py imports sandbox.py from the same directory.
 ENV PYTHONPATH=/usr/local/bin
