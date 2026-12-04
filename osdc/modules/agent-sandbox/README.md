@@ -660,7 +660,10 @@ without an OIDC token is refused and one under `osdc-integration-test` is admitt
 that the task clones a public repo (directly, anonymously — public clones do not use
 git-proxy) and reaches Bedrock through the signing proxy. The runner holds only its OIDC
 token for the dispatcher; the task pod holds no credential at all. It also runs one task
-through this module's GitHub Action (`action/`), referenced from GitHub by full path.
+through this module's GitHub Action (`action/`), referenced from GitHub by full path. A
+last task runs under `osdc-integration-test-claude-code` (`harness: claude-code`): Claude
+Code reads the checkout and returns `execution_file` and a `--json-schema` structured
+output.
 
 ## Limitations (prototype — read before trusting it)
 

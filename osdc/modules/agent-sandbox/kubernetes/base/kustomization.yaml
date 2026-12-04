@@ -41,3 +41,4 @@ configMapGenerator:
       - capabilities/ciforge-experiments.yaml
       - capabilities/ciforge-pr-review.yaml
       - capabilities/osdc-integration-test.yaml
+      - capabilities/osdc-integration-test-claude-code.yaml
