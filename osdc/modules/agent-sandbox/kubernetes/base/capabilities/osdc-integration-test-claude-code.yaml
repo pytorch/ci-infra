@@ -14,3 +14,5 @@ clients:
 sandbox:
   repos: [pytorch/pytorch]
   harness: claude-code
+  # No shell: it could reach every repository git-proxy serves (docs/harness-denied-flags.md).
+  harness_args: [--disallowedTools, Bash]

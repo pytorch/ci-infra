@@ -1027,8 +1027,10 @@ jobs:
           echo "PASS: the agent-sandbox action ran task $TASK_ID and returned its report"
       # The claude-code harness: Claude Code runs in the task pod with the caller's args, on
       # the dispatcher's default model through sigv4-proxy. It starts in the empty
-      # /workspace/run, so --add-dir lets it read the checkout; --tools keeps it to
-      # reading, and --json-schema checks that structured output comes back too.
+      # /workspace/run, so --allowedTools lets it read the checkout (`//` marks an absolute
+      # path; no --add-dir, which would load the checkout's own .claude/ skills and
+      # agents, as pytorch's hardened review does); --tools keeps it to reading, and
+      # --json-schema checks that structured output comes back too.
       - name: Run Claude Code through the sandbox (claude-code harness)
         id: claude-code
         # TODO(huydhn): switch the ref to main before merging, with the step above.
@@ -1039,7 +1041,8 @@ jobs:
           ref: main
           task: Read /workspace/repo/README.md and give the project's name.
           harness-args: >-
-            --add-dir /workspace/repo --tools Read,Grep,Glob --max-turns 10
+            --tools Read,Grep,Glob --max-turns 10
+            --allowedTools "Read(//workspace/repo/**),Grep(//workspace/repo/**),Glob(//workspace/repo/**)"
             --json-schema '{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}'
       - name: Claude Code's run came back
         shell: bash
@@ -1064,6 +1067,25 @@ jobs:
             || { echo "FAIL: execution_file is not a run ending in a result"; exit 1; }
           python3 -c 'import json, sys; assert json.loads(sys.argv[1])["name"]' "$STRUCTURED_OUTPUT" \
             || { echo "FAIL: structured_output has no name: '$STRUCTURED_OUTPUT'"; exit 1; }
+          # A run that could not read the checkout still ends in success, with a name like
+          # "UNKNOWN: could not read ...". So require a Read under /workspace/repo/ whose
+          # result is not an error: pair each tool_use with its tool_result.
+          python3 - "$EXECUTION_FILE" <<'EOF' \
+            || { echo "FAIL: Claude Code read nothing from the checkout"; exit 1; }
+          import json, sys
+          messages = json.load(open(sys.argv[1]))
+          def blocks(kind):
+              for m in messages:
+                  content = (m.get("message") or {}).get("content")
+                  for b in content if isinstance(content, list) else []:
+                      if isinstance(b, dict) and b.get("type") == kind:
+                          yield b
+          reads = {b["id"]: b["input"].get("file_path", "") for b in blocks("tool_use") if b.get("name") == "Read"}
+          done = [reads[b["tool_use_id"]] for b in blocks("tool_result")
+                  if b.get("tool_use_id") in reads and not b.get("is_error")]
+          assert any(p.startswith("/workspace/repo/") for p in done), f"read {done}, tried {sorted(reads.values())}"
+          print("read:", done)
+          EOF
           echo "PASS: Claude Code ran in the sandbox and returned its run and structured output"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
