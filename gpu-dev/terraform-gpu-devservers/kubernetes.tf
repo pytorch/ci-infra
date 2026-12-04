@@ -46,6 +46,15 @@ resource "kubernetes_config_map" "aws_auth" {
         groups = [
           "system:masters" # Full access needed for node/pod queries
         ]
+      },
+      # GitHub Actions deploy role (osdc-production environment), used by
+      # .github/workflows/gpu-dev-deploy-prod.yml to run tofu apply
+      {
+        rolearn  = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/osdc_gha_prod"
+        username = "gha-gpu-dev-deploy"
+        groups = [
+          "system:masters" # tofu manages cluster-wide resources (helm, RBAC, daemonsets)
+        ]
       }
     ])
   }

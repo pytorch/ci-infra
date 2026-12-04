@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # GitHub-hosted larger runners configured in the pytorch org
+  labels:
+    - linux.24_04.4x

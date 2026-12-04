@@ -1,0 +1,125 @@
+name: "~ gpu-dev: Deploy (reusable)"
+
+on:
+  workflow_call:
+    inputs:
+      workspace:
+        description: "OpenTofu workspace (prod, prod-east1)"
+        required: true
+        type: string
+      region:
+        description: "AWS region of the workspace's EKS cluster"
+        required: true
+        type: string
+      environment:
+        description: "GitHub environment for deployment gating and AWS secrets"
+        required: true
+        type: string
+      plan_only:
+        description: "Run tofu plan only, do not apply"
+        required: false
+        type: boolean
+        default: false
+      skip_test:
+        description: "Skip the gpu-dev unit tests (firefighting only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  TOFU_VERSION: "1.12.3"
+  # The Lambda build triggers hash lambda/shared/** including __pycache__, so
+  # tests must not write bytecode there or every run rebuilds the Lambdas.
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.workspace }}
+    # GitHub-hosted larger runner (4 vCPU, 16 GB, 150 GB SSD): the dev image
+    # build does not fit in ubuntu-latest's free disk.
+    runs-on: linux.24_04.4x
+    environment: ${{ inputs.environment }}
+    # The AMI bake alone takes ~20 min and the dev image build can take longer.
+    timeout-minutes: 180
+    # Serialize state-mutating work per workspace.
+    concurrency:
+      group: gpu-dev-tofu-${{ inputs.workspace }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      # setup-uv ignores the step's working-directory and builds its venv at
+      # $GITHUB_WORKSPACE, not gpu-dev/. Hence --active on the run below.
+      - name: Install uv
+        if: ${{ !inputs.skip_test }}
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests
+        if: ${{ !inputs.skip_test }}
+        working-directory: gpu-dev
+        run: |
+          uv pip install -e ".[test]"
+          uv run --active pytest -m "not integration"
+
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@592200bd4b9bbf4772ace78f887668b1aee8f716 # v1.0.5
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ format('arn:aws:iam::{0}:role/{1}', secrets.META_AWS_ACC_ID, secrets.META_AWS_DEPLOY_ROLE) }}
+          aws-region: ${{ inputs.region }}
+          role-duration-seconds: 7200
+
+      # The image prepuller rollout (kubectl in ecr.tf) uses the current
+      # kubeconfig context, so point it at this workspace's cluster.
+      - name: Configure kubectl
+        env:
+          REGION: ${{ inputs.region }}
+        run: aws eks update-kubeconfig --name pytorch-gpu-dev-cluster --region "$REGION"
+
+      - name: tofu init
+        working-directory: gpu-dev/terraform-gpu-devservers
+        env:
+          TF_IN_AUTOMATION: "1"
+          TF_WORKSPACE: ${{ inputs.workspace }}
+        run: tofu init -input=false
+
+      # A fresh checkout has no Lambda zips (they are gitignored), but the
+      # Lambda functions read them whenever they change. Rebuilding the three
+      # packages on every run keeps the zips present; it does not update a
+      # function whose code is unchanged.
+      - name: tofu plan
+        working-directory: gpu-dev/terraform-gpu-devservers
+        env:
+          TF_IN_AUTOMATION: "1"
+          TF_WORKSPACE: ${{ inputs.workspace }}
+        run: |
+          set -o pipefail
+          tofu plan -input=false -lock-timeout=15m -out=tfplan \
+            -replace=null_resource.reservation_processor_build \
+            -replace=null_resource.reservation_expiry_build \
+            -replace=null_resource.availability_updater_build \
+            | tee plan.txt
+          {
+            echo "### tofu plan — ${TF_WORKSPACE}"
+            echo ""
+            grep -E '^  # |^Plan:|^No changes' plan.txt || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: tofu apply
+        if: ${{ !inputs.plan_only }}
+        working-directory: gpu-dev/terraform-gpu-devservers
+        env:
+          TF_IN_AUTOMATION: "1"
+          TF_WORKSPACE: ${{ inputs.workspace }}
+        run: tofu apply -input=false -lock-timeout=15m tfplan
