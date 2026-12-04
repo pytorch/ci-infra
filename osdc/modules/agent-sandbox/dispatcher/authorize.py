@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+import harness
 import manifest as manifest_schema
 
 # What an unauthenticated caller gets if REQUIRE_AUTH is rolled back to false.
@@ -71,6 +72,11 @@ class Grant:
     trusted_files: tuple = ()
     # Seconds the run has, from the request to the result.
     deadline_s: int = manifest_schema.DEFAULT_DEADLINE_S
+    # The harness the manifest picks, and its arguments: the manifest's, then the
+    # caller's (only for a harness that takes them; http_api has already checked their
+    # shape).
+    harness: str = "builtin"
+    harness_args: tuple = ()
 
     @property
     def owner(self) -> str:
@@ -175,6 +181,13 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     pr = request.get("pr", 0)
     if isinstance(pr, bool) or not isinstance(pr, int) or pr < 0:
         raise Denied("'pr' must be a non-negative integer")
+    harness_args = tuple(request.get("harness_args", ()))
+    if harness_args and manifest.harness == "builtin":
+        raise Denied(f"manifest {manifest.name} runs the built-in agent, which takes no harness_args")
+    try:
+        harness.check_denied(manifest.harness, harness_args)
+    except ValueError as exc:
+        raise Denied(str(exc)) from None
 
     return Grant(
         caller=client.repository,
@@ -191,4 +204,8 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         output_limits=manifest.output_limits,
         trusted_files=manifest.trusted_files,
         deadline_s=manifest.deadline_s,
+        harness=manifest.harness,
+        # The manifest's first: a caller's last flag cannot take one of them as its value,
+        # and Claude Code adds up repeated --disallowedTools, so a caller cannot undo them.
+        harness_args=manifest.harness_args + harness_args,
     )

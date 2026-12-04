@@ -363,3 +363,38 @@ def test_the_grant_carries_the_manifests_deadline():
         "ciforge-experiments": dataclasses.replace(MANIFESTS["ciforge-experiments"], deadline_s=2100),
     }
     assert authorize_fn(claims(), request(), custom).deadline_s == 2100
+
+
+def _claude_code_manifests():
+    m = dataclasses.replace(MANIFESTS["ciforge-experiments"], harness="claude-code")
+    return {**MANIFESTS, m.name: m}
+
+
+def test_a_claude_code_manifest_carries_the_harness_args():
+    grant = authorize_fn(claims(), request(harness_args=("--effort", "high")), _claude_code_manifests())
+    assert grant.harness == "claude-code"
+    assert grant.harness_args == ("--effort", "high")
+
+
+def test_the_manifests_harness_args_go_before_the_callers():
+    m = dataclasses.replace(
+        MANIFESTS["ciforge-experiments"], harness="claude-code", harness_args=("--disallowedTools", "Bash")
+    )
+    grant = authorize_fn(claims(), request(harness_args=("--effort", "high")), {**MANIFESTS, m.name: m})
+    assert grant.harness_args == ("--disallowedTools", "Bash", "--effort", "high")
+
+
+def test_harness_args_for_a_builtin_manifest_are_denied():
+    with pytest.raises(Denied, match="harness"):
+        authorize_fn(claims(), request(harness_args=("--effort", "high")), MANIFESTS)
+
+
+def test_a_builtin_manifest_without_harness_args_has_none():
+    grant = authorize_fn(claims(), request(), MANIFESTS)
+    assert grant.harness == "builtin"
+    assert grant.harness_args == ()
+
+
+def test_a_flag_the_harness_refuses_is_denied():
+    with pytest.raises(Denied, match="--dangerously-skip-permissions"):
+        authorize_fn(claims(), request(harness_args=("--dangerously-skip-permissions",)), _claude_code_manifests())

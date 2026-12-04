@@ -188,6 +188,8 @@ sandbox:
   output_files:              # optional; the default
     max_total_bytes: 16777216
   deadline_seconds: 900      # optional, 300..2100: from the request to the result
+  harness: builtin           # optional: builtin (the default) or claude-code
+  # harness_args: [--disallowedTools, Bash]   # optional, claude-code only: go before the caller's
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review

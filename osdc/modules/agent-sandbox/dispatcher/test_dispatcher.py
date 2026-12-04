@@ -302,6 +302,19 @@ class TestTaskEnv:
         assert set(kube.task_env(a_grant(), 0)) - {"GIT_PROXY"} == reads
 
 
+class TestHarnessEnv:
+    def test_a_claude_code_grant_passes_the_harness_and_its_args(self):
+        grant = dataclasses.replace(a_grant(), harness="claude-code", harness_args=("--effort", "high"))
+        env = kube.task_env(grant, 0)
+        assert env["SANDBOX_HARNESS"] == "claude-code"
+        assert json.loads(env["SANDBOX_HARNESS_ARGS"]) == ["--effort", "high"]
+
+    def test_a_builtin_grant_passes_neither(self):
+        env = kube.task_env(a_grant(), 0)
+        assert env["SANDBOX_HARNESS"] == ""
+        assert env["SANDBOX_HARNESS_ARGS"] == ""
+
+
 class TestTrustedFilesEnv:
     def test_a_grant_without_trusted_files_sends_none(self):
         assert kube.task_env(a_grant(), 0)["SANDBOX_TRUSTED_FILES"] == ""
@@ -393,6 +406,8 @@ class TestGitProxy:
             "GIT_PROXY",  # an ADDRESS. The credential stays in the proxy.
             "BEDROCK_DEFAULT_MODEL_ID",
             "SANDBOX_TRUSTED_FILES",  # repository paths from the manifest, no content
+            "SANDBOX_HARNESS",  # the manifest's harness name
+            "SANDBOX_HARNESS_ARGS",  # the caller's harness arguments, checked by harness.py
             "SANDBOX_REPO",
             "SANDBOX_REF",
             "SANDBOX_TASK",
@@ -829,6 +844,19 @@ class TestHTTPSurface:
     def test_text_with_no_utf8_form_is_400_before_taking_a_slot(self, server, fake_k8s):
         with pytest.raises(urllib.error.HTTPError) as exc:
             _post(f"{server}/run", {"task": "\ud800"})
+        assert exc.value.code == 400
+        assert not fake_k8s["claims"]
+        assert tasks.slots_in_use() == 0
+
+    def test_harness_args_without_a_manifest_are_403(self, server, fake_k8s):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"{server}/run", {"task": "hi", "harness_args": ["--effort", "high"]})
+        assert exc.value.code == 403
+        assert not fake_k8s["claims"]
+
+    def test_malformed_harness_args_are_400_before_taking_a_slot(self, server, fake_k8s):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"{server}/run", {"task": "hi", "harness_args": "--effort high"})
         assert exc.value.code == 400
         assert not fake_k8s["claims"]
         assert tasks.slots_in_use() == 0

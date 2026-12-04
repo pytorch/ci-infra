@@ -47,6 +47,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import authorize
+import harness
 import manifest
 import multipart
 import oidc
@@ -243,6 +244,8 @@ class Handler(BaseHTTPRequestHandler):
         # and silently review the default branch while the caller believed otherwise.
         if "pr" in spec and (isinstance(spec["pr"], bool) or not isinstance(spec["pr"], int) or spec["pr"] < 0):
             raise ValueError("'pr' must be a non-negative integer")
+        if "harness_args" in spec:
+            spec["harness_args"] = harness.check_args(spec["harness_args"])
         return spec
 
     def _owner(self, manifest_name: str | None) -> str:
@@ -271,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
             # result would say so. Keyed on presence, so `"manifest": ""` is refused too.
             if "manifest" in spec:
                 raise oidc.InvalidToken("a request that names a manifest must carry a token")
+            if spec.get("harness_args"):
+                raise authorize.Denied("harness_args needs a manifest that runs a harness")
             return authorize.Grant(
                 caller="unauthenticated",
                 manifest="",
@@ -452,9 +457,10 @@ class Handler(BaseHTTPRequestHandler):
         # log rather than only from the claim that has since been deleted. Input files
         # are recorded by digest, which is what a caller can check its own copies against.
         files = "".join(f"; input {f.name} {len(f.data)} bytes sha256:{f.sha256}" for f in inputs)
+        args = f"; harness_args {json.dumps(list(grant.harness_args))}" if grant.harness_args else ""
         print(
             f"[sandbox-dispatcher] task {task_id} granted to {grant.caller} under "
-            f"{grant.manifest or 'no manifest'} ({grant.workflow_ref or 'no workflow'}){files}"
+            f"{grant.manifest or 'no manifest'} ({grant.workflow_ref or 'no workflow'}){files}{args}"
         )
 
         if spec.get("wait", True):
