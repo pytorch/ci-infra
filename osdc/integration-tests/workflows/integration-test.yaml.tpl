@@ -895,9 +895,10 @@ jobs:
   # with no OIDC token and admits this job under the osdc-integration-test manifest,
   # (3) it clones a public repo anonymously with no GitHub credential on the runner or
   # in the agent, (4) it really invokes Bedrock — through sigv4-proxy, which holds the
-  # AWS credential so the sandbox holds none at all — and (5) concurrent requests
+  # AWS credential so the sandbox holds none at all — (5) concurrent requests
   # each get their own gVisor pod, which is what makes the fleet scale out instead of
-  # queueing.
+  # queueing, and (6) files travel both ways: input files reach the task pod and
+  # /workspace/outputs comes back to the runner.
   test-agent-sandbox:
     runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
     # id-token: the job authenticates to the dispatcher with its OIDC token. That token
@@ -1086,6 +1087,52 @@ jobs:
           print("read:", done)
           EOF
           echo "PASS: Claude Code ran in the sandbox and returned its run and structured output"
+      # Input files: the action sends a runner file with /run, the dispatcher writes it
+      # into the task pod through sandboxd's file API on :8080 (open only to the
+      # dispatcher, sandbox-task-ingress in networkpolicy.yaml), and Claude Code reads it
+      # at /workspace/inputs/. The token is random per run, so an answer carrying it
+      # proves the file arrived. The file sits in the workspace, which the job and the
+      # action's step share inside the container.
+      - name: Write an input file for the sandbox
+        id: input-file
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          printf '%s\n' "$TOKEN" > agent-sandbox-input-token.txt
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+      - name: Send an input file to Claude Code in the sandbox
+        id: claude-input
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-claude-code
+          repo: pytorch/pytorch
+          ref: main
+          input-files: agent-sandbox-input-token.txt
+          task: Read /workspace/inputs/agent-sandbox-input-token.txt and return the token it holds, exactly as written.
+          harness-args: >-
+            --tools Read --max-turns 5
+            --allowedTools "Read(//workspace/inputs/**)"
+            --json-schema '{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}}'
+      - name: Claude Code read the input file
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.claude-input.outputs.conclusion }}
+          STRUCTURED_OUTPUT: ${{ steps.claude-input.outputs.structured_output }}
+          TOKEN: ${{ steps.input-file.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the input-file task concluded '$CONCLUSION'"
+            exit 1
+          fi
+          GOT=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["token"].strip())' "$STRUCTURED_OUTPUT") \
+            || { echo "FAIL: structured_output has no token: '$STRUCTURED_OUTPUT'"; exit 1; }
+          if [ "$GOT" != "$TOKEN" ]; then
+            echo "FAIL: Claude Code returned '$GOT', not the token in the input file ('$TOKEN')"
+            exit 1
+          fi
+          echo "PASS: an input file sent with /run reached the task pod at /workspace/inputs/"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is
