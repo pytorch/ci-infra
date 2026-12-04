@@ -995,10 +995,9 @@ jobs:
       # The same call through the module's GitHub Action, the way workflows make it: the
       # action mints the token, sends the request and sets the outputs. Referenced by full
       # path, since OSDC cannot run a relative `uses: ./...` action.
-      # TODO(huydhn): switch the ref to main before merging.
       - name: Run a task through the agent-sandbox action
         id: sandbox-action
-        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@huydhn/claude-harness/action-integration-test
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
         with:
           manifest: osdc-integration-test
           repo: pytorch/pytorch
