@@ -98,10 +98,11 @@ def test_default_hides_cpu_spot_row(cli_runner, mixed_availability):
     assert "Spot instances hidden" in r._clean
 
 
-def test_default_does_not_fetch_east1_spot_section(cli_runner, mixed_availability):
-    """Without --spot the prod east1 spot table is never fetched nor shown."""
+def test_default_does_not_show_east1_spot_section(cli_runner, mixed_availability):
+    """Without --spot the prod east1 spot table is not shown (east1 is still read,
+    for its reserved capacity)."""
     cfg = _make_config(east1_items=[
-        {"gpu_type": "h100", "available_gpus": 8, "total_gpus": 8,
+        {"gpu_type": "b200", "available_gpus": 8, "total_gpus": 8,
          "max_reservable": 8, "spot_info": {"spot_price": "10"}},
     ])
     mgr = _make_mgr(mixed_availability)
@@ -109,9 +110,51 @@ def test_default_does_not_fetch_east1_spot_section(cli_runner, mixed_availabilit
 
     assert r.exit_code == 0
     assert "Spot Instances" not in r._clean
-    # _fetch_east1_spot short-circuits before touching DynamoDB.
+    assert "B200 *" not in r._clean
+    # b200 is a spot type there, not a reserved one.
+    assert "Reserved capacity (us-east-1)" not in r._clean
+
+
+# --- reserved (non-spot) capacity on prod-east1 -------------------------------
+
+def test_default_shows_east1_reserved_capacity(cli_runner, mixed_availability):
+    """Reserved types on prod-east1 (h100) are shown without --spot, not as spot."""
+    cfg = _make_config(east1_items=[
+        {"gpu_type": "h100", "available_gpus": 16, "total_gpus": 16,
+         "max_reservable": 16},
+    ])
+    mgr = _make_mgr(mixed_availability)
+    r = _run(cli_runner, cfg, mgr, ["avail"])
+
+    assert r.exit_code == 0
+    assert "Reserved capacity (us-east-1)" in r._clean
+    assert "H100" in r._clean
+    assert "H100 *" not in r._clean
+    assert "Spot Instances" not in r._clean
+
+
+def test_reserved_section_skips_types_without_capacity(cli_runner, mixed_availability):
+    cfg = _make_config(east1_items=[
+        {"gpu_type": "h100", "available_gpus": 0, "total_gpus": 0, "max_reservable": 0},
+    ])
+    mgr = _make_mgr(mixed_availability)
+    r = _run(cli_runner, cfg, mgr, ["avail"])
+
+    assert r.exit_code == 0
+    assert "Reserved capacity (us-east-1)" not in r._clean
+
+
+def test_reserved_section_only_on_prod(cli_runner, mixed_availability):
+    """Off prod (e.g. already on prod-east1) there is no cross-region section."""
+    cfg = _make_config(environment="prod-east1", east1_items=[
+        {"gpu_type": "h100", "available_gpus": 16, "total_gpus": 16, "max_reservable": 16},
+    ])
+    mgr = _make_mgr(mixed_availability)
+    r = _run(cli_runner, cfg, mgr, ["avail"])
+
+    assert r.exit_code == 0
+    assert "Reserved capacity (us-east-1)" not in r._clean
     assert cfg.session.resource.called is False
-    assert cfg._east1_table.scan.called is False
 
 
 def test_default_still_shows_non_spot_table(cli_runner):
@@ -146,7 +189,7 @@ def test_spot_flag_reveals_cpu_spot_row(cli_runner, mixed_availability):
 
 def test_spot_flag_fetches_and_shows_east1_section(cli_runner, mixed_availability):
     cfg = _make_config(east1_items=[
-        {"gpu_type": "h100", "available_gpus": 8, "total_gpus": 8,
+        {"gpu_type": "b200", "available_gpus": 8, "total_gpus": 8,
          "max_reservable": 8, "spot_info": {"spot_price": "10", "spot_signal": "ok"}},
         {"gpu_type": "t4", "available_gpus": 0, "total_gpus": 4,
          "max_reservable": 4, "spot_info": {}},
@@ -159,7 +202,7 @@ def test_spot_flag_fetches_and_shows_east1_section(cli_runner, mixed_availabilit
     assert cfg._east1_table.scan.called is True
     assert "Spot Instances" in r._clean
     # Spot rows carry the " *" marker and the footnote.
-    assert "H100 *" in r._clean
+    assert "B200 *" in r._clean
     assert "T4 *" in r._clean
     assert "spot: ~70% cheaper" in r._clean
 
@@ -167,7 +210,7 @@ def test_spot_flag_fetches_and_shows_east1_section(cli_runner, mixed_availabilit
 def test_spot_flag_only_includes_known_east1_spot_types(cli_runner, mixed_availability):
     """Items whose gpu_type is not in prod-east1 spot_types are dropped."""
     cfg = _make_config(east1_items=[
-        {"gpu_type": "h100", "available_gpus": 1, "total_gpus": 8,
+        {"gpu_type": "b200", "available_gpus": 1, "total_gpus": 8,
          "max_reservable": 8, "spot_info": {}},
         {"gpu_type": "not-a-spot-type", "available_gpus": 9, "total_gpus": 9,
          "max_reservable": 9, "spot_info": {}},
@@ -176,15 +219,15 @@ def test_spot_flag_only_includes_known_east1_spot_types(cli_runner, mixed_availa
     r = _run(cli_runner, cfg, mgr, ["avail", "--spot"])
 
     assert r.exit_code == 0
-    assert "H100 *" in r._clean
+    assert "B200 *" in r._clean
     assert "NOT-A-SPOT-TYPE" not in r._clean
 
 
 def test_spot_flag_computes_discount_percentage(cli_runner, mixed_availability):
-    """spot_price 49 vs h100 on-demand 98 => 50% off displayed."""
+    """spot_price 47.5 vs b200 on-demand 95 => 50% off displayed."""
     cfg = _make_config(east1_items=[
-        {"gpu_type": "h100", "available_gpus": 8, "total_gpus": 8,
-         "max_reservable": 8, "spot_info": {"spot_price": "49", "spot_signal": "ok"}},
+        {"gpu_type": "b200", "available_gpus": 8, "total_gpus": 8,
+         "max_reservable": 8, "spot_info": {"spot_price": "47.5", "spot_signal": "ok"}},
     ])
     mgr = _make_mgr(mixed_availability)
     r = _run(cli_runner, cfg, mgr, ["avail", "--spot"])

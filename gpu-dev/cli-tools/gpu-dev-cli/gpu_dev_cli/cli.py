@@ -43,6 +43,40 @@ from .interactive import (
 console = Console()
 
 
+def _use_east1_reserved(gpu_type, prod_availability=None) -> bool:
+    """Whether a prod reservation for gpu_type should go to prod-east1's reserved capacity.
+
+    True when the type is one of prod-east1's reserved (non-spot) types and prod
+    has none of it. prod_availability is the prod availability map; it is fetched
+    when not given.
+    """
+    if not gpu_type:
+        return False
+    gpu_type = gpu_type.lower()
+    if gpu_type not in Config.ENVIRONMENTS.get("prod-east1", {}).get("reserved_types", []):
+        return False
+    if prod_availability is None:
+        try:
+            prod_availability = ReservationManager(load_config()).get_gpu_availability_by_type() or {}
+        except Exception:
+            prod_availability = {}
+    return int((prod_availability.get(gpu_type) or {}).get("total", 0)) == 0
+
+
+def _east1_reservation_manager():
+    """A ReservationManager for the prod-east1 cluster (its own SQS queue and tables)."""
+    east1_env = Config.ENVIRONMENTS.get("prod-east1", {})
+    if not east1_env:
+        return None
+    east1_config = Config()
+    east1_config.aws_region = east1_env["region"]
+    return ReservationManager(east1_config)
+
+
+def _is_east1(reservation) -> bool:
+    return reservation.get("_region") in ("east1", "us-east-1")
+
+
 _east1_table = None
 
 def _fetch_reservations_cross_region(reservation_mgr, user_filter, statuses, config=None):
@@ -842,16 +876,28 @@ def reserve(
             # Spot lives on the prod-east1 cluster. Route there for a spot: pick from
             # the cross-region picker, or for --spot on prod (same as the
             # non-interactive path) — via a TEMPORARY config, never persisted.
+            # Reserved (non-spot) capacity on prod-east1 is reached the same way: the
+            # picker's "east1:<type>" row, or a reserved type that prod has none of.
             switch_to_spot_cluster = False
+            switch_to_east1_reserved = False
             if isinstance(gpu_type, str) and gpu_type.startswith("spot:"):
                 gpu_type = gpu_type[5:]  # strip prefix
                 spot = True
                 switch_to_spot_cluster = True
+            elif isinstance(gpu_type, str) and gpu_type.startswith("east1:"):
+                gpu_type = gpu_type[6:]  # strip prefix
+                switch_to_east1_reserved = True
             elif spot and _env_name == "prod" and Config.ENVIRONMENTS.get("prod-east1"):
                 switch_to_spot_cluster = True
-            if switch_to_spot_cluster:
-                rprint(f"\n[cyan]⚡ Switching to spot cluster (us-east-1) for {gpu_type.upper()}[/cyan]")
-                rprint("[dim]Spot instance: ~70% cheaper, may be preempted, separate disks.[/dim]\n")
+            elif _env_name == "prod" and _use_east1_reserved(gpu_type, availability_info):
+                switch_to_east1_reserved = True
+            if switch_to_spot_cluster or switch_to_east1_reserved:
+                if switch_to_spot_cluster:
+                    rprint(f"\n[cyan]⚡ Switching to spot cluster (us-east-1) for {gpu_type.upper()}[/cyan]")
+                    rprint("[dim]Spot instance: ~70% cheaper, may be preempted, separate disks.[/dim]\n")
+                else:
+                    rprint(f"\n[cyan]🖥 Using reserved {gpu_type.upper()} capacity on the us-east-1 cluster[/cyan]")
+                    rprint("[dim]Regular reservation (not spot); disks there are separate from prod's.[/dim]\n")
                 # Build a temporary Config pointing at prod-east1 WITHOUT touching disk
                 import os as _os
                 east1_cfg = Config.ENVIRONMENTS.get("prod-east1", {})
@@ -864,6 +910,9 @@ def reserve(
                 except RuntimeError as e:
                     rprint(f"[red]❌ {str(e)}[/red]")
                     return
+                # The GPU-count picker below should see east1's capacity, not prod's.
+                if switch_to_east1_reserved and availability_info is not None:
+                    availability_info = reservation_mgr.get_gpu_availability_by_type() or availability_info
 
             # Auto-acknowledge spot for spot types in this environment
             if _spot_types_env and gpu_type and gpu_type.lower() in _spot_types_env and not spot:
@@ -970,6 +1019,15 @@ def reserve(
 
             if gpu_type is None:
                 gpu_type = "a100"
+
+            # Route a reserved prod-east1 type there when prod has none of it.
+            if (not spot and load_config().user_config.get("environment") == "prod"
+                    and _use_east1_reserved(gpu_type)):
+                east1_cfg = Config.ENVIRONMENTS.get("prod-east1", {})
+                import os as _os
+                _os.environ["AWS_REGION"] = east1_cfg["region"]
+                rprint(f"[cyan]🖥 Using reserved {gpu_type.upper()} capacity on the us-east-1 cluster[/cyan]")
+
             if hours is None:
                 hours = 8.0
 
@@ -3102,12 +3160,11 @@ def cancel(
 
                 reservation_mgr = ReservationManager(config)
 
-                # Get cancellable reservations (active, queued, pending, preparing)
-                reservations = reservation_mgr.list_reservations(
-                    user_filter=user_info["user_id"],
-                    statuses_to_include=[
-                        "active", "queued", "pending", "preparing"],
-                )
+                # Get cancellable reservations (active, queued, pending, preparing),
+                # including the prod-east1 cluster when on prod.
+                reservations = _fetch_reservations_cross_region(
+                    reservation_mgr, user_info["user_id"],
+                    ["active", "queued", "pending", "preparing"], config)
 
             live.stop()
 
@@ -3154,10 +3211,13 @@ def cancel(
                     Spinner("dots", text="📡 Cancelling all reservations..."),
                     console=console,
                 ) as live:
+                    east1_mgr = (_east1_reservation_manager()
+                                 if any(_is_east1(r) for r in reservations) else None)
                     for reservation in reservations:
                         res_id = reservation.get("reservation_id", "")
                         if res_id:
-                            success = reservation_mgr.cancel_reservation(
+                            mgr = east1_mgr if _is_east1(reservation) and east1_mgr else reservation_mgr
+                            success = mgr.cancel_reservation(
                                 res_id, user_info["user_id"]
                             )
                             if success:
@@ -3203,7 +3263,21 @@ def cancel(
                     rprint(f"[red]❌ {str(e)}[/red]")
                     return
 
-            success = reservation_mgr.cancel_reservation(
+            # A prod-east1 reservation must be cancelled through that cluster's
+            # queue; the prod queue's Lambda can't find it.
+            target_mgr = reservation_mgr
+            if config.user_config.get("environment") == "prod":
+                matches = [
+                    r for r in _fetch_reservations_cross_region(
+                        reservation_mgr, user_info["user_id"],
+                        ["active", "queued", "pending", "preparing"], config)
+                    if str(r.get("reservation_id", "")).startswith(reservation_id)
+                ]
+                # (`all` is the --all flag here, shadowing the builtin)
+                if matches and not [r for r in matches if not _is_east1(r)]:
+                    target_mgr = _east1_reservation_manager() or reservation_mgr
+
+            success = target_mgr.cancel_reservation(
                 reservation_id, user_info["user_id"]
             )
 
@@ -3634,11 +3708,19 @@ def _show_availability(show_spot: bool = False) -> None:
                             }
                     return result
 
-                with ThreadPoolExecutor(max_workers=2) as ex:
+                def _fetch_east1_reserved():
+                    if _env_name != "prod":
+                        return {}
+                    from .config import fetch_east1_reserved_availability
+                    return fetch_east1_reserved_availability(config.session)
+
+                with ThreadPoolExecutor(max_workers=3) as ex:
                     f_avail = ex.submit(reservation_mgr.get_gpu_availability_by_type)
                     f_spot = ex.submit(_fetch_east1_spot)
+                    f_reserved = ex.submit(_fetch_east1_reserved)
                     availability_info = f_avail.result()
                     spot_region_info = f_spot.result()
+                    reserved_region_info = f_reserved.result()
             except RuntimeError as e:
                 live.stop()
                 rprint(f"[red]❌ {str(e)}[/red]")
@@ -3748,6 +3830,12 @@ def _show_availability(show_spot: bool = False) -> None:
             if mig_types:
                 rprint("[dim]  Sliced GPUs — isolated fractions of a physical GPU, perfect for smaller jobs.[/dim]")
                 _build_avail_table("━━━ 🔬 MIG Slices ━━━", mig_types)
+
+            # Reserved (non-spot) capacity on the prod-east1 cluster
+            if reserved_region_info:
+                _build_avail_table("━━━ Reserved capacity (us-east-1) ━━━", reserved_region_info)
+                rprint("[dim]  Regular reservations, not spot. `gpu-dev reserve --gpu-type <type>` "
+                       "uses us-east-1 when this cluster has none of that type.[/dim]")
 
             # Spot section from prod-east1
             if spot_region_info:
@@ -4713,7 +4801,7 @@ def environment(env_name: str) -> None:
     Environment configurations:
         test:       us-west-1, Terraform workspace 'default'
         prod:       us-east-2, Terraform workspace 'prod'
-        prod-east1: us-east-1, Terraform workspace 'prod-east1' (spot-only)'
+        prod-east1: us-east-1, Terraform workspace 'prod-east1' (spot, plus reserved H100)'
     """
     from .config import Config
 
