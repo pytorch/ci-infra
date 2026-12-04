@@ -500,7 +500,9 @@ refuses, with 403, the flags the harness's deny-list names (`--dangerously-skip-
 `--settings`, `--model` and others; the list and the reasons are in
 [docs/harness-denied-flags.md](docs/harness-denied-flags.md)). That list guards against
 mistakes; what a task must not do, such as run shell commands, its manifest denies in its
-own `harness_args`. `harness_args` for a `builtin` manifest is refused with 403 too.
+own `harness_args`. `harness_args` for a `builtin` manifest is refused with 403 too. From
+the action, pass them as `harness-args`: it splits them as a shell would (a
+backslash-newline joins lines; `#` is not a comment).
 
 The permission mode is `manual` because on a newer model Claude Code would otherwise
 start in `auto`, where a model approves each tool call. A caller may pick `plan`,
