@@ -10551,7 +10551,7 @@ def process_extend_reservation_action(record: dict[str, Any]) -> bool:
             MAX_TOTAL_HOURS = 48
             launched_at = reservation.get("launched_at")
             has_unlimited_extensions = (
-                reservation.get("gpu_count") == 1
+                reservation.get("gpu_count", 0) <= 1
                 and reservation.get("user_id") in UNLIMITED_EXTENSION_USER_ALLOWLIST
             )
             if launched_at and not has_unlimited_extensions:
@@ -10574,7 +10574,7 @@ def process_extend_reservation_action(record: dict[str, Any]) -> bool:
                     f"Extension approved: total duration will be {total_duration:.1f}h / {MAX_TOTAL_HOURS}h max")
             elif has_unlimited_extensions:
                 logger.info(
-                    f"Extension approved: allowlisted user {reservation.get('user_id')} has no total duration limit for single-GPU reservations"
+                    f"Extension approved: allowlisted user {reservation.get('user_id')} has no total duration limit for CPU and single-GPU reservations"
                 )
 
             logger.info(

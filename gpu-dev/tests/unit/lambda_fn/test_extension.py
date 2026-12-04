@@ -63,6 +63,33 @@ def test_allowlisted_single_gpu_extension_has_no_total_duration_limit(
     assert update_call["ExpressionAttributeValues"][":new_duration"] == Decimal("744.0")
 
 
+def test_allowlisted_cpu_extension_has_no_total_duration_limit(
+    lambda_index, monkeypatch, aws_mocks
+):
+    reservation = _reservation("bobren@meta.com", Decimal("0"))
+    reservation["gpu_type"] = "cpu-x86"
+    update_error = _patch_extension_dependencies(lambda_index, monkeypatch, reservation)
+
+    assert lambda_index.process_extend_reservation_action(_record("bobren@meta.com")) is True
+
+    update_error.assert_not_called()
+    aws_mocks["dynamodb"].Table.return_value.update_item.assert_called_once()
+
+
+def test_non_allowlisted_cpu_extension_keeps_total_duration_limit(
+    lambda_index, monkeypatch, aws_mocks
+):
+    reservation = _reservation("alice@meta.com", Decimal("0"))
+    reservation["gpu_type"] = "cpu-x86"
+    update_error = _patch_extension_dependencies(lambda_index, monkeypatch, reservation)
+
+    assert lambda_index.process_extend_reservation_action(_record("alice@meta.com")) is True
+
+    update_error.assert_called_once()
+    assert "beyond 48 hours total" in update_error.call_args.args[1]
+    aws_mocks["dynamodb"].Table.return_value.update_item.assert_not_called()
+
+
 def test_non_allowlisted_single_gpu_extension_keeps_total_duration_limit(
     lambda_index, monkeypatch, aws_mocks
 ):
