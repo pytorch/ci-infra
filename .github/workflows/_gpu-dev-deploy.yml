@@ -39,7 +39,9 @@ env:
 jobs:
   deploy:
     name: Deploy ${{ inputs.workspace }}
-    runs-on: ubuntu-latest
+    # GitHub-hosted larger runner (4 vCPU, 16 GB, 150 GB SSD): the dev image
+    # build does not fit in ubuntu-latest's free disk.
+    runs-on: linux.24_04.4x
     environment: ${{ inputs.environment }}
     # The AMI bake alone takes ~20 min and the dev image build can take longer.
     timeout-minutes: 180
@@ -49,14 +51,6 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-
-      # The dev image (pytorch devel + CUDA) does not fit in the runner's
-      # default free disk. Only prod builds it; prod-east1 gets it by replication.
-      - name: Free disk space for the dev image build
-        if: ${{ inputs.workspace == 'prod' }}
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
 
       # setup-uv ignores the step's working-directory and builds its venv at
       # $GITHUB_WORKSPACE, not gpu-dev/. Hence --active on the run below.
