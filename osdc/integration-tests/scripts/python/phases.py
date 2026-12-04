@@ -342,6 +342,7 @@ def generate_workflow(
     ecr_pull_resolved_tag: str = "",
     ecr_pull_sha: str = "",
     region: str = "",
+    network_policy: bool = False,
 ) -> str:
     """Generate the integration test workflow from template."""
     template_path = upstream_dir / "integration-tests" / "workflows" / "integration-test.yaml.tpl"
@@ -363,8 +364,7 @@ def generate_workflow(
     if leftover:
         raise RuntimeError(f"Unsubstituted template placeholders remain: {sorted(set(leftover))}")
 
-    # Before module gating: these tags also live in TAG_REQUIREMENTS, whose loop
-    # consumes their markers. On non-prod, leave them for module/region gating.
+    # Before module gating: TAG_REQUIREMENTS' loop consumes these tags' markers; off prod they stay for it.
     if is_prod_cluster(cluster_id):
         for tag in PROD_EXCLUDED_BLOCKS:
             content = strip_conditional_block(content, tag, keep=False)
@@ -374,12 +374,12 @@ def generate_workflow(
         keep = all(m in modules_set for m in required)
         content = strip_conditional_block(content, tag, keep=keep)
 
-    # Region gate (after module gating, so a block already removed with its parent
-    # is a no-op here): strip GPU test blocks whose fleet is excluded in this region,
-    # and clear the markers from any that survive.
+    # Region gate (after module gating, so a block already removed with its parent is a no-op):
+    # strip GPU test blocks whose fleet is excluded in this region; clear surviving markers.
     excluded_blocks = region_excluded_blocks(upstream_dir, region)
     for tag in REGION_GATED_BLOCKS:
         content = strip_conditional_block(content, tag, keep=tag not in excluded_blocks)
+    content = strip_conditional_block(content, "NETWORK_POLICY", keep=network_policy)
 
     # Resource-assertion guard (after stripping, so placeholders inside a removed
     # job — e.g. b200 on a non-b200 cluster — are already gone). A surviving
