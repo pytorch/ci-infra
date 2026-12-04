@@ -296,17 +296,23 @@ class TestVPCCNINetworkPolicy:
         )
 
     def test_every_node_agent_matches_switch(self, expected_args):
-        """Every node in service, base nodes included, runs a ready node agent with the expected args.
+        """Every Linux node in service, base nodes included, runs a ready node agent with the expected args.
 
         Only nodes being deleted, cordoned, NotReady or disrupted are skipped: a
         young Ready node already carries traffic, so its agent is checked too.
+        Windows nodes are excluded — aws-node runs on Linux nodes only.
         """
 
         def check() -> None:
             nodes = run_kubectl(["get", "nodes"])
             pods = run_kubectl(["get", "pods", "-l", "k8s-app=aws-node"], namespace="kube-system")
             skipped = get_unstable_node_names(nodes, min_node_age=0)
-            in_service = [n for n in nodes.get("items", []) if n["metadata"]["name"] not in skipped]
+            in_service = [
+                n
+                for n in nodes.get("items", [])
+                if n["metadata"]["name"] not in skipped
+                and n["metadata"].get("labels", {}).get("kubernetes.io/os") != "windows"
+            ]
             base = [n for n in in_service if n["metadata"].get("labels", {}).get("role") == _BASE_NODE_ROLE]
             assert base, f"No in-service role={_BASE_NODE_ROLE} node found ({len(skipped)} nodes skipped)"
             pods_by_node: dict[str, list[dict]] = {}
