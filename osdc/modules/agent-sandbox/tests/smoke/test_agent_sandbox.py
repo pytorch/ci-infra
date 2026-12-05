@@ -173,6 +173,11 @@ class TestTaskAdmissionPolicy:
         result = self._server_dry_run(self._task_pod("admission-probe-good"))
         assert result.returncode == 0, f"a compliant task pod was rejected: {result.stderr.strip()}"
 
+    def test_a_task_pod_on_bin_pack_scheduler_is_admitted(self) -> None:
+        """The task template names bin-pack-scheduler, so the policy must let it through."""
+        result = self._server_dry_run(self._task_pod("admission-probe-bin-pack", schedulerName="bin-pack-scheduler"))
+        assert result.returncode == 0, f"a task pod on bin-pack-scheduler was rejected: {result.stderr.strip()}"
+
     # Each violation is chosen so that NOTHING ELSE in the admission chain would reject
     # it first: no `runtimeClassName: runc` (there is no runc RuntimeClass to resolve, so
     # the RuntimeClass admission plugin would answer before this policy did), and an
@@ -186,6 +191,7 @@ class TestTaskAdmissionPolicy:
             ("a mounted token", {"automountServiceAccountToken": True}),
             ("a volume", {"volumes": [{"name": "scratch", "emptyDir": {}}]}),
             ("a pinned nodeName", {"nodeName": "ip-10-0-0-1.ec2.internal"}),
+            ("another scheduler", {"schedulerName": "my-scheduler"}),
             # The two rules whose CEL is not a shape already proven by the cases above: a
             # map-keyed `all`, and a bound on a field the API server defaults. Both are
             # unevaluated until something here denies with them.
