@@ -5,6 +5,7 @@ calls (modules/arc-runners/tests/smoke/test_runner_limits.py) against fake kubec
 """
 
 import functools
+import json
 import re
 import subprocess
 import sys
@@ -160,6 +161,77 @@ def test_empty_expected_map_fails(monkeypatch):
 def test_non_staging_clusters_skip(monkeypatch, cluster):
     with pytest.raises(pytest.skip.Exception):
         run_check(monkeypatch, cluster, ars_list({}))
+
+
+@pytest.mark.parametrize("value", [True, -1, "3", None])
+def test_invalid_configured_limits_fail(monkeypatch, value):
+    monkeypatch.setattr(smoke, "build_max_runners_map", lambda *_: {"a": value, "b": 1})
+    with pytest.raises(AssertionError, match="invalid configured limits"):
+        run_check(monkeypatch, STAGING[0], ars_list({"a": 1, "b": 1}))
+
+
+# --- The real step script, with fake just/kubectl/uv ------------------------------------------
+
+FAKE_JUST = """#!/usr/bin/env bash
+printf 'just %s OSDC_UNTAINT_NODES=%s\\n' "$*" "${OSDC_UNTAINT_NODES-unset}" >> "$FAKE_LOG"
+exit "$FAKE_JUST_EXIT"
+"""
+FAKE_KUBECTL = """#!/usr/bin/env bash
+printf 'kubectl %s\\n' "$*" >> "$FAKE_LOG"
+if [ "$*" = "config current-context" ]; then echo "$FAKE_CONTEXT"; else cat "$FAKE_STATE"; fi
+"""
+FAKE_UV = """#!/usr/bin/env bash
+[ "$1 $2" = "run pytest" ] || { echo "unexpected uv call: $*" >&2; exit 97; }
+shift 2
+exec "$FAKE_PYTHON" -m pytest -p no:cacheprovider "$@"
+"""
+
+
+@pytest.mark.parametrize(
+    ("cluster", "state", "just_exit", "ok"),
+    [
+        (STAGING[0], "resumed", 0, True),
+        (STAGING[1], "resumed", 0, True),
+        (STAGING[0], "drained", 0, False),
+        (STAGING[0], "resumed", 1, False),
+    ],
+)
+def test_step_script_end_to_end(tmp_path, cluster, state, just_exit, ok):
+    for name, body in (("just", FAKE_JUST), ("kubectl", FAKE_KUBECTL), ("uv", FAKE_UV)):
+        (tmp_path / name).write_text(body)
+        (tmp_path / name).chmod(0o755)
+    expected = expected_map(cluster)
+    live = expected if state == "resumed" else dict.fromkeys(expected, 0)
+    (tmp_path / "state.json").write_text(json.dumps(ars_list(live)))
+    (tmp_path / "step.sh").write_text(resume_step()["run"])
+    log = tmp_path / "log"
+    env = {
+        "PATH": f"{tmp_path}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "FAKE_LOG": str(log),
+        "FAKE_STATE": str(tmp_path / "state.json"),
+        "FAKE_PYTHON": sys.executable,
+        "FAKE_JUST_EXIT": str(just_exit),
+        "FAKE_CONTEXT": load_clusters_yaml(OSDC)["clusters"][cluster]["cluster_name"],
+        **{k: (cluster if v == "${{ inputs.cluster }}" else v) for k, v in resume_step()["env"].items()},
+    }
+    result = subprocess.run(
+        # GitHub runs a step without `shell:` as `bash -e {0}`.
+        ["bash", "-e", str(tmp_path / "step.sh")],
+        cwd=OSDC,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    calls = log.read_text().splitlines()
+    assert calls[0] == f"just resume-runners {cluster} OSDC_UNTAINT_NODES=no"
+    if just_exit:
+        assert calls == calls[:1]
+    else:
+        assert "kubectl -n arc-runners get autoscalingrunnersets -o json" in calls
 
 
 # --- Wiring -----------------------------------------------------------------------------------

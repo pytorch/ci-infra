@@ -29,6 +29,7 @@ def test_staging_runner_limits_match_config(cluster_id: str, root_dir: Path) -> 
         pytest.skip("only staging clusters have their runner limits restored by the deploy")
     expected = build_max_runners_map(root_dir, load_clusters_yaml(root_dir), cluster_id)
     assert expected, f"runner_max_map found no AutoscalingRunnerSets configured for {cluster_id}"
+    assert all(type(v) is int and v >= 0 for v in expected.values()), f"invalid configured limits: {expected}"
     assert any(expected.values()), (
         f"configuration sets maxRunners=0 on every runner scale set of {cluster_id} (paused?); CI tests cannot run"
     )
