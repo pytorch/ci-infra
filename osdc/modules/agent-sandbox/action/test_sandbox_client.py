@@ -746,3 +746,10 @@ def test_blank_harness_args_send_nothing():
 def test_backslash_line_continuations_join_like_a_shell():
     body = sandbox_client.build_body({**_BODY_ENV, "INPUT_HARNESS_ARGS": "--effort high \\\n  --max-turns 60\n"})
     assert body["harness_args"] == ["--effort", "high", "--max-turns", "60"]
+
+
+def test_a_pinned_manifest_name_is_sent_as_given():
+    """`ciforge-pinned/<name>` names a manifest pinned in the caller's repository; the
+    action passes it through and the dispatcher resolves it (dispatcher/pinned.py)."""
+    body = sandbox_client.build_body({"INPUT_MANIFEST": " ciforge-pinned/pr-review-eval ", "INPUT_TASK": "review"})
+    assert body["manifest"] == "ciforge-pinned/pr-review-eval"

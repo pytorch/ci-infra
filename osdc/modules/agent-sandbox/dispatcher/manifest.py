@@ -15,6 +15,12 @@ erase an earlier restriction). A mistyped constraint fails the deploy instead of
 granting more than its author meant. Regions follow the RFC's names (name, owner,
 clients, model, sandbox, capabilities); the rest of the RFC schema arrives with the
 features that need it.
+
+One exception to "pinned on the default branch", by opt-in: a DELEGATING manifest
+(`delegate:` instead of `sandbox:`) names a directory in its client's repository, and a
+request for `<delegation>/<name>` is judged against `<path>/<name>.yaml` read from that
+repository at the commit of the calling workflow (pinned.py). Its trust anchor is whoever
+can push to the client repository; see the README's Enforcement section.
 """
 
 from __future__ import annotations
@@ -59,6 +65,16 @@ MAX_DEADLINE_S = 2100
 HARNESSES = frozenset({"builtin", "claude-code"})
 TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
 MAX_TRUSTED_FILES = 16
+# The triggers a delegating manifest may admit: events only someone with write access to
+# the client repository can cause, so the commit the pinned manifest is read at is one a
+# writer chose. A deliberate scope limit: a pull_request run of a workflow defined in the
+# PR reads the PR's own commit, letting its author write the manifest that judges it.
+# Telling that apart from a PR run of a reusable workflow pinned to a trusted ref is not
+# attempted; PR-triggered clients use a deployed manifest.
+DELEGATION_TRIGGERS = frozenset({"push", "workflow_dispatch", "schedule"})
+# A delegating manifest has no sandbox, model or capabilities of its own: the pinned file
+# supplies them, so a region here would be one nobody applies.
+DELEGATION_KEYS = {"name", "owner", "clients", "delegate"}
 
 
 class ManifestError(ValueError):
@@ -151,9 +167,31 @@ class Manifest:
     harness_args: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Delegation:
+    """A manifest that hands the decision to its client: a request for `<name>/<pinned>`
+    is judged against `<path>/<pinned>.yaml` in the admitted client's repository, read at
+    the token's job_workflow_sha. The `clients` region applies first, as for any manifest;
+    the pinned file must then admit exactly that client and only triggers listed here."""
+
+    name: str
+    owner: str
+    clients: tuple[ClientRepo, ...]
+    triggers: frozenset[str]
+    workflows: frozenset[str]
+    runner_environments: frozenset[str]
+    # A directory of the client repository (delegate.path).
+    path: str
+
+
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
     if not isinstance(value, dict):
         raise ManifestError(f"{where}: expected a mapping, got {type(value).__name__}")
+    # A caller-written (pinned) manifest may use non-string keys, which sorting below
+    # cannot compare with strings.
+    odd = sorted({type(k).__name__ for k in value if not isinstance(k, str)})
+    if odd:
+        raise ManifestError(f"{where}: keys must be strings, found {odd}")
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise ManifestError(f"{where}: unknown key(s) {unknown}")
@@ -265,20 +303,10 @@ def _effect(entry, where: str) -> EffectSpec:
     raise ManifestError(f"{where}.effect: unknown effect {kind!r}; known are pr_comment, check_run")
 
 
-def parse(document, expected_name: str) -> Manifest:
-    """Validate one parsed YAML document. `expected_name` is the file's stem."""
-    top = _mapping(
-        document,
-        expected_name,
-        {"name", "owner", "clients", "model", "sandbox", "capabilities"},
-        {"name", "owner", "clients", "sandbox"},
-    )
-    name = _string(top["name"], "name", NAME_RE)
-    if name != expected_name:
-        raise ManifestError(f"name {name!r} must match its file name {expected_name!r}")
-
+def _clients(value, name: str) -> tuple[tuple[ClientRepo, ...], frozenset[str], frozenset[str], frozenset[str]]:
+    """The `clients` region: repos, triggers, workflows and runner environments."""
     clients = _mapping(
-        top["clients"],
+        value,
         f"{name}.clients",
         {"repos", "triggers", "workflows", "runner_environments"},
         {"repos", "triggers"},
@@ -297,6 +325,42 @@ def parse(document, expected_name: str) -> Manifest:
                 f"{name}.clients.runner_environments: {sorted(runners - RUNNER_ENVIRONMENTS)} not in "
                 f"{sorted(RUNNER_ENVIRONMENTS)}"
             )
+    triggers = frozenset(_string_list(clients["triggers"], f"{name}.clients.triggers"))
+    workflows = frozenset(
+        _string_list(clients.get("workflows", []), f"{name}.clients.workflows", WORKFLOW_RE, allow_empty=True)
+    )
+    return repos, triggers, workflows, runners
+
+
+def parse(document, expected_name: str) -> Manifest | Delegation:
+    """Validate one parsed YAML document. `expected_name` is the file's stem."""
+    delegating = isinstance(document, dict) and "delegate" in document
+    top = _mapping(
+        document,
+        expected_name,
+        DELEGATION_KEYS if delegating else {"name", "owner", "clients", "model", "sandbox", "capabilities"},
+        DELEGATION_KEYS if delegating else {"name", "owner", "clients", "sandbox"},
+    )
+    name = _string(top["name"], "name", NAME_RE)
+    if name != expected_name:
+        raise ManifestError(f"name {name!r} must match its file name {expected_name!r}")
+    repos, triggers, workflows, runners = _clients(top["clients"], name)
+
+    if delegating:
+        if not triggers <= DELEGATION_TRIGGERS:
+            raise ManifestError(
+                f"{name}.clients.triggers: a delegating manifest admits only {sorted(DELEGATION_TRIGGERS)}"
+            )
+        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path"}, {"path"})
+        return Delegation(
+            name=name,
+            owner=_string(top["owner"], f"{name}.owner"),
+            clients=repos,
+            triggers=triggers,
+            workflows=workflows,
+            runner_environments=runners,
+            path=_string(delegate["path"], f"{name}.delegate.path", TRUSTED_PATH_RE),
+        )
 
     model = ""
     if "model" in top:
@@ -343,10 +407,8 @@ def parse(document, expected_name: str) -> Manifest:
         name=name,
         owner=_string(top["owner"], f"{name}.owner"),
         clients=repos,
-        triggers=frozenset(_string_list(clients["triggers"], f"{name}.clients.triggers")),
-        workflows=frozenset(
-            _string_list(clients.get("workflows", []), f"{name}.clients.workflows", WORKFLOW_RE, allow_empty=True)
-        ),
+        triggers=triggers,
+        workflows=workflows,
         model=model,
         sandbox_repos=tuple(_string_list(sandbox["repos"], f"{name}.sandbox.repos", REPO_RE)),
         effects=effects,
@@ -361,13 +423,22 @@ def parse(document, expected_name: str) -> Manifest:
 
 
 class _StrictLoader(yaml.SafeLoader):
-    """SafeLoader that refuses a repeated key and YAML merge keys (`<<`).
+    """SafeLoader that refuses a repeated key, YAML merge keys (`<<`) and aliases (`*a`).
 
     Merge keys are refused rather than supported because a merge is exactly an override
     that the reader of the file does not see; a manifest is short enough to spell out.
     So is a mapping read as a scalar (`!!str {=: "1", =: "2"}`): SafeLoader takes its `=`
-    value without ever calling construct_mapping, which would skip both checks.
+    value without ever calling construct_mapping, which would skip both checks. Aliases
+    for the same reason, and because a pinned manifest is caller-written: a few KiB of
+    nested aliases is a structure exponential in size to walk or print.
     """
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.events.AliasEvent):
+            raise yaml.composer.ComposerError(
+                None, None, "aliases (*name) are not allowed", self.peek_event().start_mark
+            )
+        return super().compose_node(parent, index)
 
     def construct_scalar(self, node):
         if isinstance(node, yaml.MappingNode):
@@ -395,7 +466,17 @@ class _StrictLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-def load_dir(directory: Path) -> dict[str, Manifest]:
+def load_document(text: str, where: str):
+    """One YAML document under the strict loader. Raises ManifestError for what PyYAML
+    reports as malformed; pinned.load turns anything else a caller-written file causes
+    into ManifestError too."""
+    try:
+        return yaml.load(text, Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
+    except yaml.YAMLError as exc:
+        raise ManifestError(f"{where}: not valid YAML: {exc}") from None
+
+
+def load_dir(directory: Path) -> dict[str, Manifest | Delegation]:
     """Every *.yaml in `directory`, keyed by name. Raises ManifestError on any problem.
 
     An empty or missing directory is an error rather than an empty policy: the dispatcher
@@ -406,9 +487,5 @@ def load_dir(directory: Path) -> dict[str, Manifest]:
         raise ManifestError(f"no capability manifests found in {directory}")
     manifests = {}
     for path in files:
-        try:
-            document = yaml.load(path.read_text(), Loader=_StrictLoader)  # noqa: S506 - SafeLoader subclass
-        except yaml.YAMLError as exc:
-            raise ManifestError(f"{path.name}: not valid YAML: {exc}") from None
-        manifests[path.stem] = parse(document, path.stem)
+        manifests[path.stem] = parse(load_document(path.read_text(), path.name), path.stem)
     return manifests

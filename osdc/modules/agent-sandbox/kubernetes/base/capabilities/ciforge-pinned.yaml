@@ -1,0 +1,18 @@
+# Escape hatch for ciforge experiments: the manifest for a workflow lives beside it in
+# pytorch/ciforge, at .github/agent-sandbox/<name>.yaml, and is read at the commit of the
+# calling workflow (dispatcher/pinned.py). A request names `ciforge-pinned/<name>`. A
+# branch can therefore try a manifest change through workflow_dispatch without a ci-infra
+# deploy. The cost: anyone with write access to pytorch/ciforge decides what such a run
+# may use (README, Enforcement). Only write-gated triggers; PR-triggered review keeps
+# ciforge-pr-review. The pinned file must list exactly this client and a subset of these
+# triggers, under the same schema and ceilings as the manifests here.
+name: ciforge-pinned
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/ciforge
+      repository_id: "1133856973"
+      repository_owner_id: "21003710"
+  triggers: [push, workflow_dispatch, schedule]
+delegate:
+  path: .github/agent-sandbox

@@ -11,6 +11,8 @@ Endpoints:
                         commit sha whose diff against the checked-out commit the task is
                         given.
                         `manifest` names the capability manifest; required with a token.
+                        `<delegation>/<name>` names one pinned in the caller's repository
+                        (pinned.py); a 502 means it could not be fetched.
                         wait=true (default): blocks, returns the task result
                         wait=false: returns {"task_id": ...} immediately
                         `repo` picks among the repositories the manifest allows; `pr` is a
@@ -51,6 +53,7 @@ import harness
 import manifest
 import multipart
 import oidc
+import pinned
 import tasks
 
 # Request-surface bounds. The body is read under a size cap and the connection under a
@@ -171,6 +174,9 @@ class Handler(BaseHTTPRequestHandler):
             except authorize.Denied as exc:
                 self._send(403, {"error": str(exc)})
                 return
+            except pinned.Unavailable as exc:
+                self._send(502, {"error": str(exc)})
+                return
             # A task belonging to someone else is 404, not 403 — see tasks.status().
             payload = tasks.status(task_id, caller)
             if payload is None:
@@ -249,8 +255,8 @@ class Handler(BaseHTTPRequestHandler):
         return spec
 
     def _owner(self, manifest_name: str | None) -> str:
-        """Who is asking, as a task-ownership key. Raises oidc.InvalidToken (401) or
-        authorize.Denied (403).
+        """Who is asking, as a task-ownership key. Raises oidc.InvalidToken (401),
+        authorize.Denied (403) or pinned.Unavailable (502).
 
         Literally _grant_for's answer for an empty request under the named manifest, so
         /status applies exactly the rules /run does. The unauthenticated identity is a
@@ -262,8 +268,9 @@ class Handler(BaseHTTPRequestHandler):
     def _grant_for(self, spec: dict):
         """Authenticate the caller and turn the request into a Grant.
 
-        Raises oidc.InvalidToken (401) or authorize.Denied (403). Splitting the two is
-        deliberate: 401 means "I do not know who you are", 403 means "I do, and no".
+        Raises oidc.InvalidToken (401), authorize.Denied (403) or pinned.Unavailable
+        (502). Splitting them is deliberate: 401 means "I do not know who you are", 403
+        means "I do, and no", 502 "I could not read the manifest you named".
         """
         header = self.headers.get("Authorization")
         if header is None and not REQUIRE_AUTH:
@@ -399,6 +406,9 @@ class Handler(BaseHTTPRequestHandler):
         except authorize.Denied as exc:
             self._refuse(403, str(exc))
             return
+        except pinned.Unavailable as exc:
+            self._refuse(502, str(exc))
+            return
 
         # authorize.py already refused an authenticated `repo` the manifest does not
         # allow; this catches the unauthenticated path, which is pinned to one repo. The
@@ -458,9 +468,10 @@ class Handler(BaseHTTPRequestHandler):
         # are recorded by digest, which is what a caller can check its own copies against.
         files = "".join(f"; input {f.name} {len(f.data)} bytes sha256:{f.sha256}" for f in inputs)
         args = f"; harness_args {json.dumps(list(grant.harness_args))}" if grant.harness_args else ""
+        at = f" at {grant.manifest_sha}" if grant.manifest_sha else ""
         print(
             f"[sandbox-dispatcher] task {task_id} granted to {grant.caller} under "
-            f"{grant.manifest or 'no manifest'} ({grant.workflow_ref or 'no workflow'}){files}{args}"
+            f"{grant.manifest or 'no manifest'}{at} ({grant.workflow_ref or 'no workflow'}){files}{args}"
         )
 
         if spec.get("wait", True):
