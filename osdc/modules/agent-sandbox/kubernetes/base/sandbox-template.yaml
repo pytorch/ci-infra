@@ -43,6 +43,11 @@ spec:
           operator: Equal
           value: ai-sandbox
           effect: NoSchedule
+      # Fill the fullest node first, as runner pods do: the fleet removes only empty
+      # nodes, and the default scheduler spreads pods so nodes rarely empty. One sandbox
+      # fits per node today, so this changes nothing yet; it matters once a size that
+      # shares nodes is added.
+      schedulerName: bin-pack-scheduler
       serviceAccountName: sandbox-agent
       automountServiceAccountToken: false
       containers:
