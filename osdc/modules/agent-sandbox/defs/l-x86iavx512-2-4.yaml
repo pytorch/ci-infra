@@ -1,0 +1,13 @@
+# Agent sandbox size: l-x86iavx512-2-4 (the default size)
+# A runner def plus `runtime`: the same field names and meanings as
+# modules/arc-runners/defs. scripts/generate_sizes.py renders it into the task pod
+# template and warm pool sandbox-l-x86iavx512-2-4.
+sandbox:
+  name: l-x86iavx512-2-4
+  instance_type: c7a.4xlarge
+  node_fleet: ai-sandbox
+  disk_size: 20
+  vcpu: 2
+  memory: 4Gi
+  gpu: 0
+  runtime: gvisor

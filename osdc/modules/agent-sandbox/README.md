@@ -29,7 +29,7 @@ actually holds (see *Limitations*).
    │   • no AWS identity, never clones, never prompts a model                │
    │                       │ claim + sandboxd call                           │
    │                       ▼                                                 │
-   │ [UNTRUSTED] sandbox-task-<id>   pod from the sandbox-task template,     │
+   │ [UNTRUSTED] sandbox-task-<id>   pod from its size's sandbox template,   │
    │   runtimeClassName: gvisor, running sandboxd until the dispatcher asks  │
    │   • one task then exits; no credentials, no K8s token                   │
    │   • http ─────────► sigv4-proxy (signs Bedrock with IRSA)               │
@@ -304,9 +304,11 @@ release in `kubernetes/controller/kustomization.yaml`.
 
 ## How a task runs
 
-1. The dispatcher creates a `SandboxClaim` against the `sandbox-task` warm pool: the pool
-   name and a `shutdownTime` (the deadline plus a minute), nothing about the task.
-2. The controller turns it into a pod from `kubernetes/base/sandbox-template.yaml`. The
+1. The dispatcher creates a `SandboxClaim` against its manifest's size's warm pool,
+   `sandbox-<size>` (see [Sandbox sizes](#sandbox-sizes)): the pool name, the size label and
+   a `shutdownTime` (the deadline plus a minute), nothing about the task.
+2. The controller turns it into a pod from that size's template, rendered from
+   `scripts/sandbox-template.yaml.tpl`. The
    pod runs `sandboxd`, not the task. The pool is at 0 replicas, so today every claim
    is a cold start; warm pods are a replica change away.
 3. When the claim is Ready, the dispatcher calls the pod's `sandboxd`
@@ -558,6 +560,47 @@ For PR-triggered callers, run the whole call — `/run` and the apply step — i
 `workflow_run` job on the default branch, fed only the PR number by the untrusted stage;
 never apply an artifact produced by another job.
 
+## Sandbox sizes
+
+Each size is a def in `defs/`, one file per size, written as a runner def
+(`modules/arc-runners/defs`) plus `runtime`, with the same field names and meanings:
+
+```yaml
+sandbox:
+  name: l-x86iavx512-2-4      # also the file name
+  instance_type: c7a.4xlarge  # an instance type its fleet runs
+  node_fleet: ai-sandbox      # a fleet in nodepools-agent-sandbox/defs
+  disk_size: 20               # GiB of ephemeral storage
+  vcpu: 2
+  memory: 4Gi
+  gpu: 0                      # only 0 for now
+  runtime: gvisor             # only gvisor
+```
+
+`deploy.sh` runs `scripts/generate_sizes.py`, which turns each def into a SandboxTemplate
+and a warm pool named `sandbox-<size>` (from `scripts/sandbox-template.yaml.tpl`, with
+requests equal to limits from the def) and lists them all in the `sandbox-sizes` ConfigMap.
+The output lands in `generated/` and is applied with the rest of the module. A manifest's
+tasks run on `l-x86iavx512-2-4`; the dispatcher refuses to start if a manifest names a size
+with no pool.
+
+The generator fails the deploy on a def that is malformed, carries a runner capacity field
+(`max_runners`, `proactive_capacity`, ...: nothing here would enforce them), asks for a GPU
+or another runtime, names a fleet or instance type the gVisor fleets do not have, or does
+not fit once on its instance type. Fit counts the node's kube-reserved, eviction and fleet
+daemonsets: the 0.92 vCPU / 2142 MiB measured on a sandbox node
+(`FLEET_DAEMONSET_MEASURED`), plus whatever the repo's daemonset scan has grown by since,
+so a daemonset gaining requests changes the pinned packing and fails CI.
+
+A GPU size needs more than a def: its own fleet with a GPU gVisor image, a RuntimeClass of
+its own (`gvisor-gpu`: GPU mode needs a different handler), the generator accepting
+`gpu` above 0, and the pod admission policy allowing `nvidia.com/gpu`.
+
+To add a size: add `defs/<name>.yaml`, check how many fit per node with
+`generate_sizes.slots_per_node` and pin that in `scripts/test_generate_sizes.py`
+(`test_packing_is_pinned`), and redo the quota (see [Capacity](#capacity)) if it is the
+largest slot.
+
 ## Capacity
 
 A sandbox slot is **2 vCPU / 4 GiB / 20 GiB disk with requests == limits** (Guaranteed QoS), so
@@ -633,7 +676,7 @@ Background: [Securing Amazon Bedrock cross-Region inference](https://aws.amazon.
 
 ## The task-pod contract, and adding a volume
 
-`kubernetes/base/sandbox-template.yaml` is every task pod, and
+`scripts/sandbox-template.yaml.tpl` is every task pod (one rendered copy per size), and
 `kubernetes/base/admissionpolicy.yaml` restates the same contract in CEL so the API
 server rejects a pod that does not match it — plus a policy bounding what the dispatcher
 may put in a claim. The copies are deliberately redundant;

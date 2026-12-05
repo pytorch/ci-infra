@@ -77,6 +77,8 @@ class Grant:
     # shape).
     harness: str = "builtin"
     harness_args: tuple = ()
+    # The sandbox size: the claim draws from that size's warm pool.
+    size: str = manifest_schema.DEFAULT_SIZE
 
     @property
     def owner(self) -> str:
@@ -208,4 +210,5 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         # The manifest's first: a caller's last flag cannot take one of them as its value,
         # and Claude Code adds up repeated --disallowedTools, so a caller cannot undo them.
         harness_args=manifest.harness_args + harness_args,
+        size=manifest.size,
     )

@@ -1,11 +1,12 @@
 # Cluster-side enforcement of the task-pod isolation contract.
 #
 # Every isolation property of a task pod — gVisor, no service-account token, no volumes,
-# the task image and nothing else — comes from the sandbox-task SandboxTemplate, and the
-# agent-sandbox controller turns each of the dispatcher's SandboxClaims into a pod from
-# it. This file is the second copy of that contract, in the API server, so that a bad
-# template edit, a controller bug or a compromised dispatcher is rejected rather than
-# trusted. It is deliberately redundant with sandbox-template.yaml — that is the point.
+# the task image and nothing else — comes from the sandbox size SandboxTemplates
+# (scripts/sandbox-template.yaml.tpl, one per size), and the agent-sandbox controller turns
+# each of the dispatcher's SandboxClaims into a pod from one. This file is the second copy
+# of that contract, in the API server, so that a bad template edit, a controller bug or a
+# compromised dispatcher is rejected rather than trusted. It is deliberately redundant
+# with the template — that is the point.
 #
 # It is also what makes it safe to put OIDC verification inside the dispatcher process
 # rather than in a separate pod in front of it: the worst case of a parser bug there is
@@ -19,7 +20,7 @@
 #     was written. The label comes from the template; a claim cannot set it (the claims
 #     policy forbids pod metadata).
 #   - agent-sandbox-task-claims checks claims created BY THE DISPATCHER'S SERVICE ACCOUNT:
-#     they may only name the sandbox-task pool and must expire.
+#     they may only name the warm pool of the size they are labelled with, and must expire.
 #
 # WHAT IT STILL DOES NOT COVER, so nobody reads more into it than it does:
 #   - It does not stop a task pod REACHING the API server, and NetworkPolicy does not
@@ -295,8 +296,8 @@ spec:
 ---
 # What the dispatcher may put in a SandboxClaim. The claim is the only object it writes,
 # so this is the whole of what a compromised dispatcher can ask the agent-sandbox
-# controller for: a pod from the sandbox-task template, nothing added to it, gone by a set
-# time. The pod itself is then checked by the Pod pass above.
+# controller for: a pod from one sandbox size's template, nothing added to it, gone by a
+# set time. The pod itself is then checked by the Pod pass above.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -317,9 +318,13 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["sandboxclaims"]
   validations:
-    - expression: "object.spec.warmPoolRef.name == 'sandbox-task'"
+    # One warm pool per sandbox size, `sandbox-<size>`, all created by deploy.sh (the
+    # dispatcher cannot create pools), and the claim's size label must name the same size.
+    - expression: >-
+        has(object.metadata.labels) && 'osdc.io/sandbox-size' in object.metadata.labels &&
+        object.spec.warmPoolRef.name == 'sandbox-' + object.metadata.labels['osdc.io/sandbox-size']
       reason: Forbidden
-      message: "task claims must draw from the sandbox-task warm pool"
+      message: "task claims must draw from the warm pool of the size they are labelled with"
     # The task's inputs go over the sandboxd call, never into the pod: env baked into a
     # pod is replayed by every replacement pod the controller creates. The template's
     # envVarsInjectionPolicy says the same; this does not rely on it.

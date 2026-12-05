@@ -3,7 +3,7 @@
 Stdlib-only, so nothing needs stubbing: the dispatcher runs against a fake Kubernetes
 API on a real socket, and its HTTP surface is driven over a real socket too. The fake
 API records the claims created, and sandboxd is replaced by a recorder of the calls made
-to it. The task pod itself is asserted from sandbox-template.yaml — it is the security
+to it. The task pod itself is asserted from the default size's rendered template — it is the security
 boundary for every task pod (gVisor, no token, capped disk).
 
 One file for four modules, deliberately: these are the same assertions the single-file
@@ -18,6 +18,7 @@ import json
 import re
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -39,14 +40,19 @@ import sandboxd_files
 import tasks
 import test_authorize
 import test_oidc
+import test_sizes
 import yaml
 
 GIT_PROXY_MANIFEST = Path(__file__).resolve().parent.parent / "kubernetes" / "base" / "git-proxy.yaml"
-TEMPLATE_MANIFEST = Path(__file__).resolve().parent.parent / "kubernetes" / "base" / "sandbox-template.yaml"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import generate_sizes  # noqa: E402
 
 
 def _manifests():
-    return {d["kind"]: d for d in yaml.safe_load_all(TEMPLATE_MANIFEST.read_text())}
+    """The default size's template and pool, as generate_sizes renders them for deploy.sh."""
+    defs = [d for d in generate_sizes.load_defs() if d.name == manifest.DEFAULT_SIZE]
+    objects, _sizes_json = generate_sizes.render(defs)
+    return {d["kind"]: d for d in yaml.safe_load_all(objects)}
 
 
 def _template_pod():
@@ -286,6 +292,7 @@ class TestTaskTemplate:
             "AWS_REGION",
             "SIGV4_PROXY",
             "BEDROCK_DEFAULT_MODEL_ID",
+            "SANDBOX_SIZE",
         }
         assert all("valueFrom" not in e for e in container["env"])
         assert "envFrom" not in container
@@ -425,6 +432,7 @@ class TestGitProxy:
             "SIGV4_PROXY",
             "GIT_PROXY",  # an ADDRESS. The credential stays in the proxy.
             "BEDROCK_DEFAULT_MODEL_ID",
+            "SANDBOX_SIZE",  # the size's name, from its template
             "SANDBOX_TRUSTED_FILES",  # repository paths from the manifest, no content
             "SANDBOX_HARNESS",  # the manifest's harness name
             "SANDBOX_HARNESS_ARGS",  # the caller's harness arguments, checked by harness.py
@@ -592,17 +600,19 @@ class TestClaim:
         """Nothing about the task is in it, and a forgotten claim lasts the deadline plus
         a minute — a pending pod has no deadline of its own, so this bounds its quota."""
         now = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-        claim = kube.claim_manifest("abc123abc123", now=now)
+        claim = kube.claim_manifest("abc123abc123", "l-x86iavx512-2-4", now=now)
         assert claim["metadata"]["name"] == "sandbox-task-abc123abc123"
+        assert claim["metadata"]["labels"]["osdc.io/sandbox-size"] == "l-x86iavx512-2-4"
         shutdown = now + datetime.timedelta(seconds=kube.TASK_DEADLINE_S + kube.CLAIM_GRACE_S)
         assert claim["spec"] == {
-            "warmPoolRef": {"name": kube.WARM_POOL},
+            "warmPoolRef": {"name": "sandbox-l-x86iavx512-2-4"},
             "lifecycle": {"shutdownTime": shutdown.strftime("%Y-%m-%dT%H:%M:%SZ"), "shutdownPolicy": "Delete"},
         }
         assert kube.CLAIM_GRACE_S <= 120
 
     def test_the_pool_is_the_one_deployed(self):
-        assert _manifests()["SandboxWarmPool"]["metadata"]["name"] == kube.WARM_POOL
+        claim = kube.claim_manifest("abc123abc123", manifest.DEFAULT_SIZE)
+        assert _manifests()["SandboxWarmPool"]["metadata"]["name"] == claim["spec"]["warmPoolRef"]["name"]
 
     def test_a_ready_claim_without_a_pod_ip_is_still_pending(self, fake_k8s):
         fake_k8s["claim_status"] = {"conditions": [{"type": "Ready", "status": "True"}]}
@@ -1127,8 +1137,31 @@ class TestServerShape:
         with pytest.raises(http_api.manifest.ManifestError):
             entrypoint.main()
 
-    def test_manifests_are_loaded_once(self, monkeypatch):
+    def test_startup_fails_without_sizes_file(self, monkeypatch, tmp_path):
+        """No sizes means no pool to claim from; crashlooping says why."""
         monkeypatch.setattr(http_api, "_MANIFESTS", None)
+        monkeypatch.setattr(http_api.sizes, "SIZES_FILE", tmp_path / "sizes.json")
+        monkeypatch.setattr(
+            http_api.manifest, "MANIFEST_DIR", test_authorize.MODULE / "kubernetes" / "base" / "capabilities"
+        )
+        with pytest.raises(http_api.sizes.SizesError):
+            http_api.manifests()
+
+    def test_startup_fails_when_a_manifest_names_an_unknown_size(self, monkeypatch, tmp_path):
+        """A size with no pool would fail every one of that manifest's tasks."""
+        path = tmp_path / "sizes.json"
+        path.write_text('{"l-other-1-2": {"pool": "sandbox-l-other-1-2", "vcpu": 1, "memory": "2Gi", "gpu": 0}}')
+        monkeypatch.setattr(http_api, "_MANIFESTS", None)
+        monkeypatch.setattr(http_api.sizes, "SIZES_FILE", path)
+        monkeypatch.setattr(
+            http_api.manifest, "MANIFEST_DIR", test_authorize.MODULE / "kubernetes" / "base" / "capabilities"
+        )
+        with pytest.raises(http_api.manifest.ManifestError, match=manifest.DEFAULT_SIZE):
+            http_api.manifests()
+
+    def test_manifests_are_loaded_once(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(http_api, "_MANIFESTS", None)
+        monkeypatch.setattr(http_api.sizes, "SIZES_FILE", test_sizes.write_generated(tmp_path / "sizes.json"))
         monkeypatch.setattr(
             http_api.manifest, "MANIFEST_DIR", test_authorize.MODULE / "kubernetes" / "base" / "capabilities"
         )

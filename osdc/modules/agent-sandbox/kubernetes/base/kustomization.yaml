@@ -6,8 +6,10 @@
 # outputs, nor the cluster's own Service CIDR).
 #
 # There is no Deployment for the sandbox itself: the dispatcher creates one SandboxClaim
-# per request against the sandbox-task warm pool (sandbox-template.yaml), and the
-# agent-sandbox controller turns it into a pod. admissionpolicy.yaml is the cluster-side
+# per request against its size's warm pool, and the agent-sandbox controller turns it into
+# a pod. The pools, their templates and the sandbox-sizes ConfigMap are not here:
+# scripts/generate_sizes.py renders them from defs/ and deploy.sh applies them with this
+# output. admissionpolicy.yaml is the cluster-side
 # check on what that pod and claim are allowed to contain.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -25,8 +27,6 @@ resources:
   - proxy-pdb.yaml
   - dispatcher.yaml
   - networkpolicy.yaml
-  # Needs the agent-sandbox CRDs, which deploy.sh applies first (../controller).
-  - sandbox-template.yaml
 
 # Capability manifests (see dispatcher/manifest.py). The name hash suffix rolls the
 # dispatcher whenever a manifest changes, since it loads them once at startup. Every file
