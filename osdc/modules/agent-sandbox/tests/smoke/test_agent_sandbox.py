@@ -460,6 +460,19 @@ class TestTaskTemplate:
         pool = run_kubectl(["get", "sandboxwarmpool", "sandbox-task"], namespace=NAMESPACE)
         assert pool["spec"]["sandboxTemplateRef"]["name"] == "sandbox-task"
 
+    def test_nothing_runs_while_idle(self) -> None:
+        """No warm pods: every task pod belongs to a claim, so its claim's shutdownTime
+        bounds how long it can hold a node."""
+        pool = run_kubectl(["get", "sandboxwarmpool", "sandbox-task"], namespace=NAMESPACE)
+        assert pool["spec"]["replicas"] == 0
+
+    def test_running_tasks_are_never_disrupted(self) -> None:
+        template = run_kubectl(["get", "sandboxtemplate", "sandbox-task"], namespace=NAMESPACE)
+        annotations = template["spec"]["podTemplate"].get("metadata", {}).get("annotations", {})
+        assert annotations.get("karpenter.sh/do-not-disrupt") == "true", (
+            f"task pods must carry karpenter.sh/do-not-disrupt=true, got {annotations!r}."
+        )
+
     def test_template_is_substituted(self) -> None:
         """Unsubstituted, the image rule rejects every task pod, and sandboxd accepts no
         token at all."""
