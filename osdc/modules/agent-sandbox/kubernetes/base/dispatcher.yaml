@@ -20,9 +20,12 @@ metadata:
     osdc.io/module: agent-sandbox
     app: sandbox-dispatcher
 spec:
-  # Two, so a rolling update doesn't take the entry point away. MAX_CONCURRENT_TASKS is
-  # per replica (2 x 6 = 12), which is what the namespace ResourceQuota is sized for.
-  replicas: 2
+  # Three, one per base node (the anti-affinity below spreads them, and the staging
+  # clusters have 3 base nodes), so a rolling update doesn't take the entry point away.
+  # MAX_CONCURRENT_TASKS is per replica: 3 x 20 = 60 tasks of any size is the sandbox's
+  # ceiling, which the namespace ResourceQuota is sized for (scripts/test_generate_sizes.py
+  # pins both).
+  replicas: 3
   selector:
     matchLabels:
       app: sandbox-dispatcher
@@ -86,8 +89,10 @@ spec:
               value: "git-proxy.ai-sandbox.svc.cluster.local:8080"
             - name: SANDBOXD_TOKEN_FILE
               value: /var/run/secrets/sandboxd/token
+            # Also this replica's memory guard: it holds up to 40 MiB of a task's files
+            # (manifest.py ceilings), and 20 x 40 MiB fits the 1Gi limit below.
             - name: MAX_CONCURRENT_TASKS
-              value: "6"
+              value: "20"
             # Whether a request with NO Authorization header is refused. A token that IS
             # presented is always verified whatever this says, so this governs one case:
             # the caller that authenticates with nothing. "false" is a rollback switch
@@ -138,7 +143,7 @@ spec:
               ephemeral-storage: "1Gi"
             limits:
               cpu: "500m"
-              memory: "512Mi"
+              memory: "1Gi"
               ephemeral-storage: "1Gi"
       volumes:
         - name: oidc-jwks

@@ -553,6 +553,13 @@ class TestAgentSandboxQuota:
         for key in ("pods", "requests.cpu", "requests.memory", "requests.ephemeral-storage"):
             assert key in hard, f"ResourceQuota must bound {key}; got {sorted(hard)}."
 
+    def test_live_quota_is_the_one_checked_in(self) -> None:
+        """quota.yaml is what the unit tests size against the ceiling; the live one must be it."""
+        rq = run_kubectl(["get", "resourcequota", "ai-sandbox"], namespace=NAMESPACE)
+        quota_file = Path(__file__).resolve().parents[2] / "kubernetes" / "base" / "quota.yaml"
+        checked_in = next(d for d in yaml.safe_load_all(quota_file.read_text()) if d)["spec"]["hard"]
+        assert rq["spec"]["hard"] == checked_in
+
 
 class TestDispatcherRBAC:
     """Creating a pod is privileged, so the dispatcher's permissions are the trust shift

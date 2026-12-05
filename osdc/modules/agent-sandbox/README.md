@@ -41,9 +41,10 @@ actually holds (see *Limitations*).
 ```
 
 Concurrency comes from Karpenter rather than from replicas: N concurrent requests are
-N task pods, 3 fit per fleet node, and a pending pod adds one. The ceiling is
-`MAX_CONCURRENT_TASKS` per dispatcher replica (2 x 6) and the namespace
-`ResourceQuota` (12 slots) behind it — past that a caller gets `429 at capacity`.
+N task pods, packed onto c7a.4xlarge (or c7a.8xlarge) fleet nodes, and a pending pod
+adds one. The ceiling is `MAX_CONCURRENT_TASKS` per dispatcher replica (3 x 20 = 60
+tasks of any size), with the namespace `ResourceQuota` sized behind it — past that a
+caller gets `429 at capacity`, which the action retries.
 
 - **Isolation:** `nodepools-agent-sandbox` nodes boot from a custom AMI with
   gVisor (runsc) baked in; the `gvisor` RuntimeClass pins task pods there. IMDS
@@ -623,8 +624,12 @@ size: kube-reserved grows with `maxPods`.
 Memory is the tighter dimension, so a cluster-wide daemonset gaining memory requests
 can silently cost slots. Recheck the table after adding anything cluster-wide.
 
-Concurrency is bounded by the `ResourceQuota` (12 slots, 2 fleet nodes), not by the
-node count: Karpenter adds a node when a task pod is pending and takes it back when the
+Concurrency is bounded by the dispatcher's ceiling, 3 replicas x `MAX_CONCURRENT_TASKS`
+20 = 60 tasks of any size, not by the node count. The `ResourceQuota` is sized for 60
+tasks at the largest slot plus the standing pods (its comment shows the arithmetic), so a
+caller over the ceiling always gets the dispatcher's 429, never a pod the quota refuses;
+`scripts/test_generate_sizes.py` fails when a bigger size or more replicas outgrow it.
+Karpenter adds a node when a task pod is pending and takes it back when the
 node empties. The trade is latency — a request that has to wait for a new node pays
 1–2 minutes before the task starts.
 

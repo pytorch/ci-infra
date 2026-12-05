@@ -1,34 +1,35 @@
-# The concurrency ceiling, and the thing that stops a caller loop spending money.
+# The backstop behind the dispatcher's ceiling, and the thing that stops a caller loop
+# spending money even if a dispatcher is buggy or someone runs a second one.
 #
-# /run is unauthenticated — any pod in arc-runners can call it — and each call creates a
-# task pod. Without a cap, a loop turns into pending pods, Karpenter turns pending pods into
-# ai-sandbox nodes, and nothing stops until an AWS quota does. The dispatcher's own
-# MAX_CONCURRENT_TASKS gives a caller a clean 429; this is the bound that holds even if
-# a dispatcher is buggy or someone runs a second one.
+# The ceiling is the dispatcher's: 3 replicas x MAX_CONCURRENT_TASKS 20 = 60 tasks of any
+# size, each refused past that with a clean 429. Without a bound here, a loop turns into
+# pending pods, Karpenter turns pending pods into ai-sandbox nodes, and nothing stops
+# until an AWS quota does.
 #
-# Sized for 12 task slots (2 vCPU / 4 GiB / 20 GiB each = 24 / 48Gi / 240Gi) plus the
-# standing pods: 2 dispatchers (200m/256Mi req, 500m/512Mi lim), 2 sigv4-proxies
-# (100m/128Mi req, 500m/256Mi lim) and 2 git-proxies (50m/64Mi req, 500m/256Mi lim).
-# 12 slots is 4 fleet nodes at 3
-# per node.
+# Sized so the 429 always comes first: 60 tasks at the LARGEST slot of any size in defs/
+# (7 vCPU / 12 GiB / 20 GiB) plus every standing pod and its rollout surge. Getting this
+# wrong is nasty rather than loud: a task claim over quota is CREATED with only its POD
+# refused, so the caller hangs to its deadline instead of getting a 429, and at full load
+# a deploy cannot create its surge pod and the rollout stalls.
 #
-# EVERY key carries rollout headroom on top of that, not just cpu. Three Deployments
-# surge by one pod each (maxSurge 1 / maxUnavailable 0) and the jwks-refresher CronJob
-# can fire during a deploy, so the steady figures below need room for ~4 extra pods:
+#   tasks          60 x (7 / 12Gi / 20Gi)                       420 / 720Gi / 1200Gi
+#   dispatchers    4 (3 + 1 surge) x req 200m/256Mi/1Gi, lim 500m/1Gi/1Gi
+#   sigv4-proxies  3 (2 + 1 surge) x req 100m/128Mi,     lim 500m/256Mi
+#   git-proxies    3 (2 + 1 surge) x req 50m/64Mi/256Mi, lim 500m/256Mi/1Gi
+#   jwks-refresher 1 x req 50m/64Mi/100Mi, lim 200m/128Mi/100Mi
 #
-#   pods                       12 + 2 + 2 + 2 = 18 steady, + 4 surge/refresher -> 24
-#   requests.cpu               24 + 0.4 + 0.2 + 0.1 = 24.7, + 350m of surge     -> 26
-#   limits.cpu                 24 + 1 + 1 + 1 = 27, + 500m for one surge        -> 28
-#   limits.ephemeral-storage   240 + 2 + 0 + 2 = 244Gi, + 3Gi of surge          -> 248Gi
+#   pods                       60 + 4 + 3 + 3 + 1                         -> 71
+#   requests.cpu               420 + 0.8 + 0.3 + 0.15 + 0.05 = 421.3      -> 422
+#   limits.cpu                 420 + 2 + 1.5 + 1.5 + 0.2 = 425.2          -> 426
+#   requests.memory            720Gi + 1024 + 384 + 192 + 64 Mi           -> 722Gi
+#   limits.memory              720Gi + 4096 + 768 + 768 + 128 Mi          -> 726Gi
+#   requests.ephemeral-storage 1200Gi + 4Gi + 768Mi + 100Mi               -> 1205Gi
+#   limits.ephemeral-storage   1200Gi + 4Gi + 3Gi + 100Mi                 -> 1208Gi
 #
-# Getting this wrong is nasty rather than loud: at 12 running tasks a deploy cannot
-# create its surge pod and the rollout stalls, and a task claim over quota is CREATED with
-# only its POD refused — so the caller hangs to its 900s deadline instead of getting a
-# clean 429.
-#
-# Raising the task slot size or the fleet's node_disk_size means redoing these numbers —
-# a quota that rejects pods is indistinguishable from a fleet that cannot schedule them
-# unless you go looking at events.
+# A quota is a cap, not a cost: nodes follow the tasks actually running.
+# scripts/test_generate_sizes.py::test_quota_covers_the_ceiling recomputes this from the
+# size defs and the Deployments, and fails when a bigger size, more dispatcher replicas or
+# a bigger standing pod outgrows it. Redo the numbers then.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -38,10 +39,10 @@ metadata:
     osdc.io/module: agent-sandbox
 spec:
   hard:
-    pods: "24"
-    requests.cpu: "26"
-    requests.memory: "50Gi"
-    requests.ephemeral-storage: "248Gi"
-    limits.cpu: "28"
-    limits.memory: "51Gi"
-    limits.ephemeral-storage: "248Gi"
+    pods: "71"
+    requests.cpu: "422"
+    requests.memory: "722Gi"
+    requests.ephemeral-storage: "1205Gi"
+    limits.cpu: "426"
+    limits.memory: "726Gi"
+    limits.ephemeral-storage: "1208Gi"
