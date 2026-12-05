@@ -162,7 +162,20 @@ class TestEKSIPv6Config:
     in dual-stack/IPv4 mode. Service CIDR is auto-assigned by EKS from the
     RFC 4193 locally-assigned ULA range (fd00::/8); the /48 ID is random per
     cluster, so only the ULA-range invariant is asserted.
+
+    These invariants only hold for ipv6 clusters; ipv4 clusters skip them.
     """
+
+    @pytest.fixture(autouse=True)
+    def _skip_if_not_ipv6(self, cluster_config):
+        # ip_family lives under base: in clusters.yaml, with a flat fallback in
+        # defaults: — reading it from the top level always yields the "ipv6"
+        # default and never skips. Resolve it the way cluster-config.py does.
+        cluster = cluster_config["cluster"]
+        defaults = cluster_config["defaults"]
+        ip_family = (cluster.get("base") or {}).get("ip_family", defaults.get("ip_family", "ipv6"))
+        if ip_family != "ipv6":
+            pytest.skip("cluster is not IPv6-only")
 
     def test_ip_family_is_ipv6(self, eks_cluster_info, cluster_config):
         cluster_name = cluster_config["cluster"]["cluster_name"]
@@ -289,17 +302,23 @@ class TestVPCCNINetworkPolicy:
         )
 
     def test_every_node_agent_matches_switch(self, expected_args):
-        """Every node in service, base nodes included, runs a ready node agent with the expected args.
+        """Every Linux node in service, base nodes included, runs a ready node agent with the expected args.
 
         Only nodes being deleted, cordoned, NotReady or disrupted are skipped: a
         young Ready node already carries traffic, so its agent is checked too.
+        Windows nodes are excluded — aws-node runs on Linux nodes only.
         """
 
         def check() -> None:
             nodes = run_kubectl(["get", "nodes"])
             pods = run_kubectl(["get", "pods", "-l", "k8s-app=aws-node"], namespace="kube-system")
             skipped = get_unstable_node_names(nodes, min_node_age=0)
-            in_service = [n for n in nodes.get("items", []) if n["metadata"]["name"] not in skipped]
+            in_service = [
+                n
+                for n in nodes.get("items", [])
+                if n["metadata"]["name"] not in skipped
+                and n["metadata"].get("labels", {}).get("kubernetes.io/os") != "windows"
+            ]
             base = [n for n in in_service if n["metadata"].get("labels", {}).get("role") == _BASE_NODE_ROLE]
             assert base, f"No in-service role={_BASE_NODE_ROLE} node found ({len(skipped)} nodes skipped)"
             pods_by_node: dict[str, list[dict]] = {}

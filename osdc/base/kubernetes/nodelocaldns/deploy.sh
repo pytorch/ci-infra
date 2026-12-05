@@ -34,6 +34,20 @@ source "$OSDC_UPSTREAM/scripts/mise-activate.sh"
 # shellcheck source=/dev/null
 source "$OSDC_UPSTREAM/scripts/kubectl-apply.sh"
 
+CFG="$OSDC_UPSTREAM/scripts/cluster-config.py"
+
+# --- Per-cluster kill switch ---
+# Some clusters can't run NLD: its Corefile binds the IPv6 ULA fd00::10, so an
+# IPv4-only cluster (e.g. the Windows cluster, where Windows containers/CNI
+# can't do IPv6) is incompatible. Skip the whole deploy when disabled; kubelet
+# still points pods at the kube-dns IP, so DNS falls straight through to
+# CoreDNS. Default true so existing IPv6 clusters are unaffected.
+ENABLED=$(uv run "$CFG" "$CLUSTER" nodelocaldns.enabled "true")
+if [[ "$ENABLED" != "true" ]]; then
+  echo "→ NodeLocal DNSCache: disabled for cluster $CLUSTER (nodelocaldns.enabled=false), skipping."
+  exit 0
+fi
+
 # --- Cleanup trap ---
 WORK_DIR=""
 cleanup() {
