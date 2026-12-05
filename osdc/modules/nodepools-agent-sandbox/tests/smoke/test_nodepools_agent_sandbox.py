@@ -77,6 +77,13 @@ class TestAgentSandboxNodePool:
             f"NodePool '{nodepool['metadata']['name']}' must label its nodes osdc.io/runtime=gvisor; got {labels}."
         )
 
+    def test_only_empty_nodes_are_removed(self, nodepool: dict) -> None:
+        """Consolidating an underutilized node would evict the tasks on it."""
+        policy = nodepool["spec"]["disruption"]["consolidationPolicy"]
+        assert policy == "WhenEmpty", (
+            f"NodePool '{nodepool['metadata']['name']}' must consolidate only empty nodes, got {policy!r}."
+        )
+
     def test_module_label(self, nodepool: dict) -> None:
         labels = nodepool["metadata"].get("labels", {})
         assert labels.get("osdc.io/module") == MODULE_LABEL, (
