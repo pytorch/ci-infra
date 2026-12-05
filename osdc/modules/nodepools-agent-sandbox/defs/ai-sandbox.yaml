@@ -13,34 +13,39 @@
 # fixes from an AL2023_AMI_VERSION bump — rebuild to refresh. See the module README.
 #
 # The node-fleet=ai-sandbox taint isolates the pool; the task template tolerates
-# it and selects node-fleet=ai-sandbox, as a runner pod names its fleet. Deliberately a single small CPU instance
-# type for the prototype — no NVMe, no GPU.
+# it and selects node-fleet=ai-sandbox, as a runner pod names its fleet. CPU only:
+# no NVMe, no GPU.
 #
-# c7a.2xlarge is the smallest CPU node OSDC already uses (modules/nodepools
-# c7a-2xl), so this fleet adds no new instance type.
+# c7a.4xlarge is preferred and c7a.8xlarge is the fallback (lower weight), the
+# pattern of modules/nodepools c7a-4xl. Smaller nodes empty and scale down sooner
+# (PR #902's pilot measured ~14% fewer vCPU-hours on size-matched small nodes).
 #
-# Sizing — 2xlarge holds exactly 3 sandboxes (all figures measured on a live node,
-# not derived from AWS-advertised specs, which overstate usable memory):
-#   allocatable            7.91 vCPU / 14624 MiB  (8 vCPU / 16 GiB, maxPods 58)
-#   less fleet daemonsets  0.92 vCPU /  2142 MiB  (alloy-logging + hf-cache mount
-#                                                  dominate; see the README table)
-#   free for sandboxes     7.00 vCPU / 12482 MiB
-#   sandbox slot           2 vCPU / 4 GiB, requests == limits
-#                          -> 3 by CPU (7.00/2), 3 by memory (12482/4096)
-# The 2:4 slot matches c7a's 1:2 vCPU:GiB ratio, so neither dimension strands
-# capacity. Memory is the tighter of the two: only ~194 MiB spare beyond the 3rd
-# slot, so a daemonset gaining ~200 MiB of requests costs a slot — recheck this
-# after adding anything cluster-wide. Step up to c7a.4xlarge when the prototype
-# needs more concurrency, but redo the arithmetic rather than scaling it linearly:
-# kube-reserved grows with maxPods (58 -> 234).
+# Sizing. Both sandbox sizes share this fleet: 2 vCPU / 4 GiB and 7 vCPU / 12 GiB,
+# requests == limits, whole CPUs (the static CPU manager pins cores). Estimated from
+# instance_specs.py memory (92.5% of advertised), EKS kube-reserved for 234 pods
+# (11 x 234 + 255 MiB, CPU by the EKS tiers), 100 MiB eviction, and the fleet
+# daemonsets measured on a live 2xlarge (0.92 vCPU / 2142 MiB: alloy-logging and
+# the hf-cache mount dominate; see the README table):
+#
+#                  free for tasks          7/12 per node        2/4 per node
+#   c7a.4xlarge    14.97 vCPU / 25239 MiB  2 (0.97 / 663 left)  6
+#   c7a.8xlarge    30.93 vCPU / 55549 MiB  4 (2.93 / 6397 left) 13
+#
+# Memory is the tighter dimension. The 663 MiB left on a 4xlarge is the room for
+# daemonset growth (live 2xlarge capacity measured ~3% above the 92.5% estimate,
+# so the real margin is likely nearer 1.5 GiB); past it a 4xlarge holds one 7/12
+# task, not two. Recheck after adding anything cluster-wide.
+#
+# Disk: up to 6 (4xlarge) or 13 (8xlarge) tasks of 20 GiB each, plus images and
+# logs.
 fleet:
   name: ai-sandbox
   arch: amd64
   gpu: false
   instances:
-    - type: c7a.2xlarge
+    - type: c7a.4xlarge
       weight: 100
-      node_disk_size: 100
+      node_disk_size: 200
       # The gvisor RuntimeClass (modules/agent-sandbox) pins task pods to this label,
       # so every instance of every gVisor fleet carries it.
       extra_labels:
@@ -55,5 +60,12 @@ fleet:
       # every cluster); test_ami_exists_in_region fails on the skew meanwhile.
       # Fail closed instead by adding K8sVersion here, which means plumbing the
       # cluster's eks_version through the nodepool generator.
+      ami_selector_tags:
+        osdc.io/ami: ai-sandbox-gvisor
+    - type: c7a.8xlarge
+      weight: 50
+      node_disk_size: 400
+      extra_labels:
+        osdc.io/runtime: gvisor
       ami_selector_tags:
         osdc.io/ami: ai-sandbox-gvisor
