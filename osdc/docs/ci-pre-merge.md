@@ -9,7 +9,7 @@ The pre-merge CI runs the OSDC validation battery against the `meta-staging-aws-
 The workflow is defined in `.github/workflows/osdc-pre-merge.yml` and triggers on `merge_group` and `workflow_dispatch`. It is composed of four jobs:
 
 1. `changes` — uses `dorny/paths-filter` to detect whether the PR touches osdc-related files. Outputs `osdc: true|false`.
-2. `deploy-fast` — calls reusable `_osdc-deploy.yml` (lint+test → deploy `meta-staging-aws-ue1` → smoke + integration tests). Runs only when osdc files changed.
+2. `deploy-fast` — calls reusable `_osdc-deploy.yml` (lint+test → deploy `meta-staging-aws-ue1` → resume and verify its configured runner limits → smoke + integration tests). Runs only when osdc files changed.
 3. `slow-tests` — calls reusable `_osdc-slow-tests.yml` (load-test → compactor + janitor → drain-test). Runs after `deploy-fast` succeeds. Informational only. Drain/undrain waits for both compactor and janitor, because it changes runner limits cluster-wide.
 4. `pre-merge-ok` — marker job that always runs and reports SUCCESS when the gate is satisfied.
 
@@ -32,7 +32,7 @@ Dependency chain:
 
 | Aspect            | Fast (`deploy-fast`)                       | Slow (`slow-tests`)                  |
 |-------------------|--------------------------------------------|--------------------------------------|
-| What it runs      | lint + test, deploy meta-staging-aws-ue1, smoke, integration | load-test, compactor e2e, janitor e2e, drain/undrain |
+| What it runs      | lint + test, deploy meta-staging-aws-ue1, resume + verify runner limits, smoke, integration | load-test, compactor e2e, janitor e2e, drain/undrain |
 | Gates merge?      | Yes (via `pre-merge-ok`)                   | No (informational only)              |
 | Typical duration  | ~30-60 min                                 | ~2.5-4 h (estimate; pending live validation) |
 | Failure effect    | Blocks merge                               | Surfaces red check, merge still allowed |
@@ -132,6 +132,6 @@ For implementation details, offline checks, and live acceptance steps, see [`osd
 | File | Role |
 |------|------|
 | `.github/workflows/osdc-pre-merge.yml` | Entry point, orchestrates fast + slow + marker job |
-| `.github/workflows/_osdc-deploy.yml` | Reusable: deploy + smoke + integration |
+| `.github/workflows/_osdc-deploy.yml` | Reusable: deploy (+ staging runner resume/verify) + smoke + integration |
 | `.github/workflows/_osdc-slow-tests.yml` | Reusable: load-test + compactor + janitor + drain-test |
 | `osdc/integration-tests/drain-test/` | Offline assertions/tests, real canary probe template and drain/undrain controller |

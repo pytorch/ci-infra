@@ -106,6 +106,20 @@ jobs:
           OSDC_TAINT_NODES: ${{ inputs.taint_nodes && 'yes' || 'no' }}
           ARC_RESTART_LISTENERS: ${{ inputs.restart_listeners && 'yes' || 'no' }}
 
+      # `just deploy` skips unchanged Helm releases, so a staging drain from an
+      # earlier run (maxRunners=0) survives it. resume-runners can exit 0 without
+      # restoring anything, so the staging smoke check gates the job here too.
+      - name: Resume and verify staging runners
+        if: ${{ contains(inputs.cluster, '-staging-') }}
+        timeout-minutes: 15
+        env:
+          CLUSTER: ${{ inputs.cluster }}
+          OSDC_UNTAINT_NODES: "no"
+        run: |
+          just resume-runners "$CLUSTER"
+          OSDC_ROOT="$PWD" OSDC_UPSTREAM="$PWD" PYTHONPATH="$PWD/tests/smoke" \
+            uv run pytest modules/arc-runners/tests/smoke/test_runner_limits.py --cluster-id="$CLUSTER"
+
   smoke:
     name: Smoke tests
     needs: deploy
