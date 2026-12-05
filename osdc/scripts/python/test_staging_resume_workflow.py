@@ -1,14 +1,11 @@
 """Offline tests for the staging runner resume/verify step of _osdc-deploy.yml.
 
-The step's real `run` script is executed with fake `just`, `kubectl` and `uv` on PATH. The `uv`
-fake runs `uv run python ...` with this interpreter, so the real runner_max_map.py and
-drain_test_checks.py decide the outcome. No cluster, network or AWS access.
+Checks how the step is wired into the deploy workflows, and runs the staging smoke check it
+calls (modules/arc-runners/tests/smoke/test_runner_limits.py) against fake kubectl payloads.
 """
 
 import functools
-import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,43 +15,21 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 OSDC = REPO / "osdc"
-sys.path.insert(0, str(OSDC / "modules" / "arc-runners" / "scripts" / "python"))
+for _path in (
+    OSDC / "tests" / "smoke",
+    OSDC / "modules" / "arc-runners" / "tests" / "smoke",
+    OSDC / "modules" / "arc-runners" / "scripts" / "python",
+):
+    sys.path.insert(0, str(_path))
 
+import test_runner_limits as smoke  # noqa: E402
 from runner_max_map import MAX_INT32, build_max_runners_map, load_clusters_yaml  # noqa: E402
 
 DEPLOY = REPO / ".github/workflows/_osdc-deploy.yml"
 STEP = "Resume and verify staging runners"
 SELECTOR = "${{ contains(inputs.cluster, '-staging-') }}"
 STAGING = ("meta-staging-aws-ue1", "meta-staging-aws-ue2")
-KUBECTL_GET = "--request-timeout=30s get autoscalingrunnersets -n arc-runners -o json"
-
-FAKE_JUST = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$FAKE_LOG/just.args"
-printf '%s\\n' "${OSDC_UNTAINT_NODES-unset}" >> "$FAKE_LOG/just.untaint"
-if [ -n "${FAKE_RESUMED:-}" ]; then cp "$FAKE_RESUMED" "$FAKE_STATE"; fi
-exit "${FAKE_JUST_EXIT:-0}"
-"""
-FAKE_KUBECTL = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$FAKE_LOG/kubectl.args"
-if [ "${FAKE_KUBECTL_EXIT:-0}" != 0 ]; then
-  echo "error: the server is currently unable to handle the request" >&2
-  exit "$FAKE_KUBECTL_EXIT"
-fi
-cat "$FAKE_STATE"
-"""
-FAKE_UV = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$FAKE_LOG/uv.args"
-if [ "${1:-}" != run ] || [ "${2:-}" != python ]; then
-  echo "unexpected uv call: $*" >&2
-  exit 97
-fi
-shift 2
-if [ -n "${FAKE_MAP:-}" ] && [ "${1:-}" = modules/arc-runners/scripts/python/runner_max_map.py ]; then
-  cat "$FAKE_MAP"
-  exit 0
-fi
-exec "$FAKE_PYTHON" "$@"
-"""
+SMOKE_FILE = "modules/arc-runners/tests/smoke/test_runner_limits.py"
 
 
 @functools.cache
@@ -77,92 +52,27 @@ def expected_map(cluster: str, root: Path = OSDC) -> dict[str, int]:
 
 
 def ars_list(limits: dict[str, int | None]) -> dict:
-    """A `kubectl get -o json` list; None omits maxRunners, as ARC does for unlimited."""
+    """A `kubectl get -o json` payload; None omits maxRunners, which ARC reads as unlimited."""
     return {
-        "kind": "List",
         "items": [
             {"metadata": {"name": name}, "spec": {} if value is None else {"maxRunners": value}}
             for name, value in limits.items()
-        ],
+        ]
     }
 
 
-class Harness:
-    def __init__(self, tmp_path: Path):
-        self.tmp = tmp_path
-        self.bin = tmp_path / "bin"
-        self.log = tmp_path / "log"
-        self.tmpdir = tmp_path / "tmpdir"
-        for d in (self.bin, self.log, self.tmpdir):
-            d.mkdir()
-        for name, body in (("just", FAKE_JUST), ("kubectl", FAKE_KUBECTL), ("uv", FAKE_UV)):
-            fake = self.bin / name
-            fake.write_text(body)
-            fake.chmod(0o755)
-        self.state = tmp_path / "state.json"
-        self.script = tmp_path / "step.sh"
-        self.script.write_text(resume_step()["run"])
+def run_check(monkeypatch, cluster: str, payload, root: Path = OSDC) -> list:
+    calls = []
 
-    def write(self, name: str, content) -> Path:
-        path = self.tmp / name
-        path.write_text(content if isinstance(content, str) else json.dumps(content))
-        return path
+    def fake_kubectl(args, namespace=None):
+        calls.append((args, namespace))
+        if isinstance(payload, Exception):
+            raise payload
+        return payload
 
-    def run(
-        self,
-        cluster: str,
-        state=None,
-        resumed=None,
-        root: Path | None = None,
-        fake_map=None,
-        just_exit: int = 0,
-        kubectl_exit: int = 0,
-    ) -> subprocess.CompletedProcess:
-        step_env = resume_step()["env"]
-        env = {
-            "PATH": f"{self.bin}:/usr/bin:/bin",
-            "HOME": str(self.tmp),
-            "TMPDIR": str(self.tmpdir),
-            "FAKE_LOG": str(self.log),
-            "FAKE_STATE": str(self.state),
-            "FAKE_PYTHON": sys.executable,
-            "FAKE_JUST_EXIT": str(just_exit),
-            "FAKE_KUBECTL_EXIT": str(kubectl_exit),
-            **{k: (cluster if v == "${{ inputs.cluster }}" else v) for k, v in step_env.items()},
-        }
-        self.state.write_text(state if isinstance(state, str) else json.dumps(state or {}))
-        if resumed is not None:
-            env["FAKE_RESUMED"] = str(self.write("resumed.json", resumed))
-        if root is not None:
-            env["OSDC_ROOT"] = str(root)
-        if fake_map is not None:
-            env["FAKE_MAP"] = str(self.write("map.json", fake_map))
-        bash = shutil.which("bash")
-        assert bash
-        result = subprocess.run(
-            [bash, "--noprofile", "--norc", "-eo", "pipefail", str(self.script)],
-            cwd=OSDC,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        assert list(self.tmpdir.iterdir()) == [], "the step must remove its temp directory"
-        return result
-
-    def calls(self, tool: str) -> list[str]:
-        path = self.log / f"{tool}.args"
-        return path.read_text().splitlines() if path.exists() else []
-
-    def untaint(self) -> list[str]:
-        path = self.log / "just.untaint"
-        return path.read_text().splitlines() if path.exists() else []
-
-
-@pytest.fixture
-def harness(tmp_path):
-    return Harness(tmp_path)
+    monkeypatch.setattr(smoke, "run_kubectl", fake_kubectl)
+    smoke.test_staging_runner_limits_match_config(cluster, root)
+    return calls
 
 
 def configured_root(tmp_path: Path, cluster: str, *, paused: bool = False, exclude: str | None = None) -> Path:
@@ -185,121 +95,71 @@ def configured_root(tmp_path: Path, cluster: str, *, paused: bool = False, exclu
     return root
 
 
-# --- Executing the real step ------------------------------------------------------------------
+# --- The staging smoke check ------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("cluster", STAGING)
-def test_drained_cluster_is_resumed_then_verified(harness, cluster):
+def test_resumed_cluster_passes(monkeypatch, cluster):
     expected = expected_map(cluster)
-    assert expected
-    assert any(expected.values())
-    result = harness.run(cluster, state=ars_list(dict.fromkeys(expected, 0)), resumed=ars_list(expected))
-    assert result.returncode == 0, result.stderr
-    assert harness.calls("just") == [f"resume-runners {cluster}"]
-    assert harness.untaint() == ["no"]
-    assert harness.calls("kubectl") == [KUBECTL_GET]
-    assert f"Verified configured maxRunners on all {len(expected)} AutoscalingRunnerSets." in result.stdout
-
-
-@pytest.mark.parametrize("cluster", STAGING)
-def test_already_resumed_cluster_passes_with_omitted_max_runners(harness, cluster):
-    expected = expected_map(cluster)
-    assert MAX_INT32 in expected.values()
     live = {name: (None if value == MAX_INT32 else value) for name, value in expected.items()}
-    result = harness.run(cluster, state=ars_list(live))
-    assert result.returncode == 0, result.stderr
-    assert harness.calls("just") == [f"resume-runners {cluster}"]
+    calls = run_check(monkeypatch, cluster, ars_list(live))
+    assert calls == [(["get", "autoscalingrunnersets"], "arc-runners")]
 
 
-def test_resume_failure_fails_before_reading_the_cluster(harness):
-    cluster = STAGING[0]
-    result = harness.run(cluster, state=ars_list(expected_map(cluster)), just_exit=1)
-    assert result.returncode != 0
-    assert harness.calls("kubectl") == []
-
-
-def test_kubernetes_api_failure_fails_the_step(harness):
-    cluster = STAGING[0]
-    result = harness.run(cluster, state=ars_list(expected_map(cluster)), kubectl_exit=1)
-    assert result.returncode != 0
-    assert "unable to handle the request" in result.stderr
-
-
-def _bad_states(expected: dict[str, int]) -> dict[str, object]:
+def _bad_payloads(expected: dict[str, int]) -> dict[str, object]:
     names = sorted(expected)
     first = names[0]
     return {
         "still_drained": ars_list(dict.fromkeys(expected, 0)),
-        "malformed_json": '{"items": [',
-        "not_an_object": json.dumps([]),
-        "no_items": {"kind": "List"},
-        "items_not_a_list": {"items": {}},
         "empty": ars_list({}),
         "missing_scale_set": ars_list({n: expected[n] for n in names[1:]}),
         "extra_scale_set": ars_list({**expected, "c-mt-unconfigured": 1}),
         "mismatched_limit": ars_list({**expected, first: 3}),
-        "negative_limit": ars_list({**expected, first: -1}),
-        "string_limit": ars_list({**expected, first: str(expected[first])}),
-        "duplicate_name": {"items": ars_list(expected)["items"] + ars_list({first: expected[first]})["items"]},
-        "missing_metadata": {"items": [{"spec": {"maxRunners": 1}}]},
+        "not_an_object": [],
+        "no_items": {"kind": "List"},
+        "null_items": {"items": None},
+        "kubectl_error": subprocess.CalledProcessError(1, ["kubectl"], stderr="server unavailable"),
     }
 
 
-@pytest.mark.parametrize("case", sorted(_bad_states({"a": 1, "b": 2})))
-def test_bad_live_state_fails_the_step(harness, case):
+@pytest.mark.parametrize("case", sorted(_bad_payloads({"a": 1, "b": 2})))
+def test_bad_live_state_fails(monkeypatch, case):
     cluster = STAGING[0]
-    state = _bad_states(expected_map(cluster))[case]
-    result = harness.run(cluster, state=ars_list({}), resumed=state)
-    assert result.returncode != 0, result.stdout
-    assert "Verified configured maxRunners" not in result.stdout
-    assert harness.calls("kubectl") == [KUBECTL_GET]
+    payload = _bad_payloads(expected_map(cluster))[case]
+    with pytest.raises((AssertionError, ValueError, subprocess.CalledProcessError)):
+        run_check(monkeypatch, cluster, payload)
 
 
-def test_configured_zero_exclusions_must_stay_zero(harness, tmp_path):
+def test_region_excluded_zero_limits_must_stay_zero(monkeypatch, tmp_path):
     cluster = STAGING[0]
     root = configured_root(tmp_path, cluster, exclude="c7i.12xlarge")
     expected = expected_map(cluster, root)
     zeros = {name for name, value in expected.items() if value == 0}
     assert zeros
-    assert any(expected.values())
-
-    result = harness.run(cluster, state=ars_list(dict.fromkeys(expected, 0)), resumed=ars_list(expected), root=root)
-    assert result.returncode == 0, result.stderr
-
+    run_check(monkeypatch, cluster, ars_list(expected), root)
     unlimited = {name: (None if name in zeros else value) for name, value in expected.items()}
-    result = harness.run(cluster, state=ars_list(unlimited), root=root)
-    assert result.returncode != 0
-    assert "Runner limits differ" in result.stderr
+    with pytest.raises(ValueError, match="Runner limits differ"):
+        run_check(monkeypatch, cluster, ars_list(unlimited), root)
 
 
-def test_paused_configuration_fails_before_resume(harness, tmp_path):
+def test_paused_configuration_fails(monkeypatch, tmp_path):
     cluster = STAGING[0]
     root = configured_root(tmp_path, cluster, paused=True)
-    result = harness.run(cluster, state=ars_list(dict.fromkeys(expected_map(cluster, root), 0)), root=root)
-    assert result.returncode != 0
-    assert f"maxRunners=0 on every runner scale set of {cluster}" in result.stderr
-    assert harness.calls("just") == []
-    assert harness.calls("kubectl") == []
+    zeros = dict.fromkeys(expected_map(cluster, root), 0)
+    with pytest.raises(AssertionError, match="maxRunners=0 on every runner scale set"):
+        run_check(monkeypatch, cluster, ars_list(zeros), root)
 
 
-@pytest.mark.parametrize(
-    "fake_map",
-    ["not json", "[]", "{}", '{"a": true}', '{"a": -1}', '{"a": 1.5}', '{"a": "3"}', '{"": 3}', '{"a": null}'],
-)
-def test_invalid_expected_map_fails_before_resume(harness, fake_map):
-    result = harness.run(STAGING[0], state=ars_list({"a": 1}), fake_map=fake_map)
-    assert result.returncode != 0
-    assert harness.calls("just") == []
+def test_empty_expected_map_fails(monkeypatch):
+    monkeypatch.setattr(smoke, "build_max_runners_map", lambda *_: {})
+    with pytest.raises(AssertionError, match="no AutoscalingRunnerSets configured"):
+        run_check(monkeypatch, STAGING[0], ars_list({}))
 
 
-@pytest.mark.parametrize("cluster", ["$(touch pwned)", 'meta-staging-aws-ue1"; touch pwned; "', "`touch pwned`"])
-def test_cluster_value_is_data_not_code(harness, cluster):
-    result = harness.run(cluster, state=ars_list({"a": 1}))
-    assert result.returncode != 0
-    assert "Unknown cluster" in result.stderr
-    assert not (OSDC / "pwned").exists()
-    assert harness.calls("just") == []
-    assert harness.calls("uv")[0] == f"run python modules/arc-runners/scripts/python/runner_max_map.py {cluster}"
+@pytest.mark.parametrize("cluster", ["meta-prod-aws-ue2", "lf-dev-aws-ue1"])
+def test_non_staging_clusters_skip(monkeypatch, cluster):
+    with pytest.raises(pytest.skip.Exception):
+        run_check(monkeypatch, cluster, ars_list({}))
 
 
 # --- Wiring -----------------------------------------------------------------------------------
@@ -315,14 +175,19 @@ def test_step_is_the_last_step_of_the_deploy_job_and_follows_deploy():
         assert "continue-on-error" not in step
 
 
-def test_step_is_selected_by_cluster_identity_only_and_gated_on_success():
+def test_step_resumes_then_runs_the_smoke_check():
     step = resume_step()
     assert step["if"] == SELECTOR
     # No status function: GitHub's implicit success() skips the step after a failed deploy.
     assert not re.search(r"\b(always|failure|cancelled|success)\(", step["if"])
     assert 0 < step["timeout-minutes"] <= 30
-    assert "${{" not in step["run"]
     assert step["env"] == {"CLUSTER": "${{ inputs.cluster }}", "OSDC_UNTAINT_NODES": "no"}
+    run = step["run"]
+    assert "${{" not in run
+    assert run.index('just resume-runners "$CLUSTER"') < run.index(
+        f'uv run pytest {SMOKE_FILE} --cluster-id="$CLUSTER"'
+    )
+    assert (OSDC / SMOKE_FILE).is_file()
 
 
 def test_selector_matches_staging_clusters_and_skips_the_rest():
@@ -333,7 +198,6 @@ def test_selector_matches_staging_clusters_and_skips_the_rest():
         return needle[1].lower() in cluster.lower()  # GitHub's contains() ignores case
 
     clusters = load_clusters_yaml(OSDC)["clusters"]
-    assert set(STAGING) <= set(clusters)
     assert {c for c in clusters if selected(c)} >= set(STAGING)
     skipped = [c for c in clusters if "-prod-" in c or "-dev-" in c]
     assert skipped

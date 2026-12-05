@@ -107,10 +107,8 @@ jobs:
           ARC_RESTART_LISTENERS: ${{ inputs.restart_listeners && 'yes' || 'no' }}
 
       # `just deploy` skips unchanged Helm releases, so a staging drain from an
-      # earlier run (maxRunners=0) survives it. Restore configured limits and
-      # verify them live before smoke, integration and slow tests start.
-      # resume-runners' own exit code is not enough: it treats a failed or
-      # empty ARS list as success.
+      # earlier run (maxRunners=0) survives it. resume-runners can exit 0 without
+      # restoring anything, so the staging smoke check gates the job here too.
       - name: Resume and verify staging runners
         if: ${{ contains(inputs.cluster, '-staging-') }}
         timeout-minutes: 15
@@ -118,47 +116,9 @@ jobs:
           CLUSTER: ${{ inputs.cluster }}
           OSDC_UNTAINT_NODES: "no"
         run: |
-          set -euo pipefail
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
-
-          uv run python modules/arc-runners/scripts/python/runner_max_map.py "$CLUSTER" > "$tmp/expected.json"
-          uv run python - "$CLUSTER" "$tmp/expected.json" <<'PY'
-          import json
-          import sys
-
-          cluster, path = sys.argv[1:]
-          with open(path) as f:
-              limits = json.load(f)
-          if (
-              not isinstance(limits, dict)
-              or not limits
-              or any(not isinstance(k, str) or not k or type(v) is not int or v < 0 for k, v in limits.items())
-          ):
-              sys.exit(f"error: runner_max_map for {cluster} is not a nonempty object of nonnegative integer limits")
-          if not any(limits.values()):
-              sys.exit(f"error: configuration sets maxRunners=0 on every runner scale set of {cluster} (paused?); refusing to start CI tests")
-          PY
-
           just resume-runners "$CLUSTER"
-
-          kubectl --request-timeout=30s get autoscalingrunnersets -n arc-runners -o json > "$tmp/actual.json"
-          uv run python - "$tmp/expected.json" "$tmp/actual.json" <<'PY'
-          import json
-          import sys
-
-          sys.path.insert(0, "integration-tests/drain-test/scripts/python")
-          from drain_test_checks import require_limits, runner_limits
-
-          with open(sys.argv[1]) as f:
-              expected = json.load(f)
-          with open(sys.argv[2]) as f:
-              data = json.load(f)
-          if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-              sys.exit("error: kubectl returned no AutoscalingRunnerSet list")
-          require_limits(runner_limits(data["items"]), expected)
-          print(f"Verified configured maxRunners on all {len(expected)} AutoscalingRunnerSets.")
-          PY
+          OSDC_ROOT="$PWD" OSDC_UPSTREAM="$PWD" PYTHONPATH="$PWD/tests/smoke" \
+            uv run pytest modules/arc-runners/tests/smoke/test_runner_limits.py --cluster-id="$CLUSTER"
 
   smoke:
     name: Smoke tests
