@@ -1125,6 +1125,70 @@ jobs:
           print("read:", done)
           EOF
           echo "PASS: Claude Code ran in the sandbox and returned its run and structured output"
+      # Sub-agents: pytorch's PR review fans out to parallel sub-agents with Claude Code's
+      # Agent tool, on the 7/12 size. This runs the same shape small: two sub-agents in
+      # one turn, each reading one file, on the size the review uses.
+      - name: Run Claude Code sub-agents through the sandbox (7/12 size)
+        id: subagents
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-subagents
+          repo: pytorch/pytorch
+          ref: main
+          task: >-
+            Spawn two sub-agents in parallel with the Agent tool, in a single message: one
+            reads /workspace/repo/README.md, the other /workspace/repo/CONTRIBUTING.md, and
+            each returns the first Markdown heading of its file. Do not read the files
+            yourself. Return both headings.
+          harness-args: >-
+            --tools Read,Grep,Glob,Agent --max-turns 20
+            --allowedTools "Read(//workspace/repo/**),Grep(//workspace/repo/**),Glob(//workspace/repo/**),Agent"
+            --json-schema '{"type":"object","required":["readme_heading","contributing_heading"],"properties":{"readme_heading":{"type":"string"},"contributing_heading":{"type":"string"}}}'
+      - name: Claude Code's sub-agents ran on the 7/12 size
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.subagents.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.subagents.outputs.execution_file }}
+          STRUCTURED_OUTPUT: ${{ steps.subagents.outputs.structured_output }}
+          RESULT_FILE: ${{ steps.subagents.outputs.result-file }}
+        run: |
+          set -euo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the sub-agent task concluded '$CONCLUSION'"
+            exit 1
+          fi
+          if ! grep -q '"size": *"l-x86iavx512-7-12"' "$RESULT_FILE"; then
+            echo "FAIL: the sub-agent task did not run on l-x86iavx512-7-12"
+            cat "$RESULT_FILE"
+            exit 1
+          fi
+          python3 -c 'import json, sys; o = json.loads(sys.argv[1]); assert o["readme_heading"] and o["contributing_heading"], o' "$STRUCTURED_OUTPUT" \
+            || { echo "FAIL: structured_output lacks a heading: '$STRUCTURED_OUTPUT'"; exit 1; }
+          # A run can reach the schema without the fan-out (reading the files itself), so
+          # require two Agent calls in one assistant message, each with a non-error result.
+          python3 - "$EXECUTION_FILE" <<'EOF' \
+            || { echo "FAIL: Claude Code did not run two sub-agents in parallel"; exit 1; }
+          import json, sys
+          messages = json.load(open(sys.argv[1]))
+          def content(m):
+              c = (m.get("message") or {}).get("content")
+              return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
+          # stream-json emits each content block of a turn as its own event; one model
+          # turn shares message.id.
+          turns = {}
+          for m in messages:
+              if m.get("type") == "assistant":
+                  turns.setdefault((m.get("message") or {}).get("id"), []).extend(
+                      b["id"] for b in content(m) if b.get("type") == "tool_use" and b.get("name") == "Agent"
+                  )
+          calls = max(turns.values(), key=len, default=[])
+          assert len(calls) >= 2, f"at most {len(calls)} Agent call(s) in one message"
+          ok = {b["tool_use_id"] for m in messages for b in content(m)
+                if b.get("type") == "tool_result" and not b.get("is_error")}
+          assert set(calls) <= ok, f"Agent calls without a successful result: {sorted(set(calls) - ok)}"
+          print("parallel sub-agents:", calls)
+          EOF
+          echo "PASS: Claude Code fanned out to sub-agents on the 7/12 size"
       # Input files: the action sends a runner file with /run, the dispatcher writes it
       # into the task pod through sandboxd's file API on :8080 (open only to the
       # dispatcher, sandbox-task-ingress in networkpolicy.yaml), and Claude Code reads it
