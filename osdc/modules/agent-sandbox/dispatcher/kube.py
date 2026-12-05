@@ -8,9 +8,9 @@ Access is stdlib urllib against the in-cluster API with the projected SA token, 
 shape as base/kubernetes/node-taint-remover. RBAC is namespaced to sandboxclaims in
 ai-sandbox.
 
-A task's pod is the `sandbox-task` SandboxTemplate (kubernetes/base/sandbox-template.yaml);
-a claim only names its warm pool and an expiry, and the task itself is started in the pod
-through sandboxd (sandboxd.py).
+A task's pod comes from its size's SandboxTemplate, `sandbox-<size>` (rendered from defs/ by
+scripts/generate_sizes.py); a claim only names that size's warm pool and an expiry, and the
+task itself is started in the pod through sandboxd (sandboxd.py).
 """
 
 from __future__ import annotations
@@ -31,8 +31,9 @@ CA_PATH = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
 
 NAMESPACE = os.environ.get("NAMESPACE", "ai-sandbox")
 CLAIMS_PATH = f"/apis/extensions.agents.x-k8s.io/v1beta1/namespaces/{NAMESPACE}/sandboxclaims"
-# The SandboxWarmPool (and SandboxTemplate) every claim draws from.
-WARM_POOL = "sandbox-task"
+# The label naming a claim's size. admissionpolicy.yaml admits a dispatcher claim only when
+# its warm pool is `sandbox-` + this label.
+SIZE_LABEL = "osdc.io/sandbox-size"
 # Where the git credential proxy listens. dispatcher.yaml sets it; empty disables the
 # proxy path entirely.
 GIT_PROXY = os.environ.get("GIT_PROXY", "")
@@ -199,8 +200,10 @@ def task_env(grant, deadline: int) -> dict[str, str]:
     }
 
 
-def claim_manifest(task_id: str, now: datetime.datetime | None = None, deadline_s: int = TASK_DEADLINE_S) -> dict:
-    """The SandboxClaim for one task: the pool and an expiry, nothing about the task.
+def claim_manifest(
+    task_id: str, size: str, now: datetime.datetime | None = None, deadline_s: int = TASK_DEADLINE_S
+) -> dict:
+    """The SandboxClaim for one task: its size's pool and an expiry, nothing about the task.
 
     The task's inputs go to the pod over the sandboxd call, never into the pod spec, so a
     pod the controller replaces has nothing in it to run again. admissionpolicy.yaml
@@ -214,17 +217,17 @@ def claim_manifest(task_id: str, now: datetime.datetime | None = None, deadline_
         "metadata": {
             "name": f"sandbox-task-{task_id}",
             "namespace": NAMESPACE,
-            "labels": {"osdc.io/module": "agent-sandbox"},
+            "labels": {"osdc.io/module": "agent-sandbox", SIZE_LABEL: size},
         },
         "spec": {
-            "warmPoolRef": {"name": WARM_POOL},
+            "warmPoolRef": {"name": f"sandbox-{size}"},
             "lifecycle": {"shutdownTime": shutdown.strftime("%Y-%m-%dT%H:%M:%SZ"), "shutdownPolicy": "Delete"},
         },
     }
 
 
-def create_claim(task_id: str, deadline_s: int = TASK_DEADLINE_S) -> None:
-    api_request("POST", CLAIMS_PATH, body=claim_manifest(task_id, deadline_s=deadline_s))
+def create_claim(task_id: str, size: str, deadline_s: int = TASK_DEADLINE_S) -> None:
+    api_request("POST", CLAIMS_PATH, body=claim_manifest(task_id, size, deadline_s=deadline_s))
 
 
 def claim_state(task_id: str) -> tuple[str, str]:

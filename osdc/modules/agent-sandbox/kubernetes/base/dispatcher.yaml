@@ -9,8 +9,8 @@
 # so it must not share nodes with the untrusted work it launches. It never clones and
 # never prompts a model — those only ever happen inside a task pod.
 #
-# __DISPATCHER_IMAGE__ is substituted by deploy.sh. The task pod's image, region and model
-# are in sandbox-template.yaml.
+# __DISPATCHER_IMAGE__ and __SIZES_SHA256__ are substituted by deploy.sh. The task pod's
+# image, region and model are in scripts/sandbox-template.yaml.tpl.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,6 +31,10 @@ spec:
       labels:
         app: sandbox-dispatcher
         osdc.io/module: agent-sandbox
+      # The digest of the sandbox-sizes ConfigMap's sizes.json, substituted by deploy.sh:
+      # the dispatcher reads the sizes once at startup, so a changed size rolls it.
+      annotations:
+        osdc.io/sizes-sha256: "__SIZES_SHA256__"
     spec:
       serviceAccountName: sandbox-dispatcher
       affinity:
@@ -104,6 +108,11 @@ spec:
             - name: agent-capabilities
               mountPath: /etc/agent-sandbox/capabilities
               readOnly: true
+            # The sandbox sizes (dispatcher/sizes.py), read once at startup; the
+            # osdc.io/sizes-sha256 annotation above rolls the pod when they change.
+            - name: sandbox-sizes
+              mountPath: /etc/agent-sandbox/sizes
+              readOnly: true
             # The token task pods' sandboxd accepts (they hold only its digest). A volume,
             # not env, so a rotation reaches the running dispatcher.
             - name: sandboxd-token
@@ -138,6 +147,9 @@ spec:
         - name: agent-capabilities
           configMap:
             name: agent-capabilities
+        - name: sandbox-sizes
+          configMap:
+            name: sandbox-sizes
         - name: sandboxd-token
           secret:
             secretName: sandboxd-token
