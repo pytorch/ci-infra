@@ -17,7 +17,7 @@ manifest (below).
 | `--mcp-config` | An MCP server is a program Claude starts. |
 | `--plugin-dir`, `--plugin-url` | Plugins can bring hooks and MCP servers; `--plugin-url` downloads one. |
 | `--remote-control` | Hands the session to something outside the sandbox. |
-| `--agents`, `--agent` | An agent definition can set its own permission mode, hooks and MCP servers, and this list does not look inside it. Refused until the sandbox supports sub-agents. |
+| `--agents`, `--agent` | An agent definition can set its own permission mode, hooks and MCP servers, and this list does not look inside it. pytorch's review uses the built-in `Agent` tool, which needs neither; refused until a caller needs custom agents. |
 | `--model`, `--fallback-model` | The manifest picks the model. |
 | `-p`, `--print`, `--output-format`, `--input-format` | The sandbox sets these. Reading the result (`execution.json`, `structured_output.json`) depends on them. |
 

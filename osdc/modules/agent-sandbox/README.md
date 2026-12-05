@@ -790,7 +790,9 @@ token for the dispatcher; the task pod holds no credential at all. It also runs 
 through this module's GitHub Action (`action/`), referenced from GitHub by full path. A
 last task runs under `osdc-integration-test-claude-code` (`harness: claude-code`): Claude
 Code reads the checkout and returns `execution_file` and a `--json-schema` structured
-output.
+output. Another task under the same manifest has Claude Code spawn two sub-agents with the
+`Agent` tool, as pytorch's PR review does. The check requires both to have run and read the
+checkout, and no `Bash` call to have run, and warns if they were not launched together.
 
 ## Limitations (prototype — read before trusting it)
 

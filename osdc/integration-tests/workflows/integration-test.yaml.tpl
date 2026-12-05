@@ -1125,6 +1125,86 @@ jobs:
           print("read:", done)
           EOF
           echo "PASS: Claude Code ran in the sandbox and returned its run and structured output"
+      # Sub-agents: pytorch's PR review fans out to parallel sub-agents with Claude Code's
+      # Agent tool, on the 6/11 size. This runs the same shape small: two sub-agents in
+      # one turn, each reading one file, on the size the review uses.
+      - name: Run Claude Code sub-agents through the sandbox (6/11 size)
+        id: subagents
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-claude-code
+          repo: pytorch/pytorch
+          ref: main
+          task: >-
+            Spawn two sub-agents in parallel with the Agent tool, in a single message: one
+            reads /workspace/repo/README.md, the other /workspace/repo/CONTRIBUTING.md, and
+            each returns the first Markdown heading of its file. Do not read the files
+            yourself. Return both headings.
+          harness-args: >-
+            --tools Read,Grep,Glob,Agent --max-turns 20
+            --allowedTools "Read(//workspace/repo/**),Grep(//workspace/repo/**),Glob(//workspace/repo/**),Agent"
+            --json-schema '{"type":"object","required":["readme_heading","contributing_heading"],"properties":{"readme_heading":{"type":"string"},"contributing_heading":{"type":"string"}}}'
+      - name: Claude Code's sub-agents ran on the 6/11 size
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.subagents.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.subagents.outputs.execution_file }}
+          STRUCTURED_OUTPUT: ${{ steps.subagents.outputs.structured_output }}
+          RESULT_FILE: ${{ steps.subagents.outputs.result-file }}
+        run: |
+          set -euo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the sub-agent task concluded '$CONCLUSION'"
+            exit 1
+          fi
+          if ! grep -q '"size": *"l-x86iavx512-6-11"' "$RESULT_FILE"; then
+            echo "FAIL: the sub-agent task did not run on l-x86iavx512-6-11"
+            cat "$RESULT_FILE"
+            exit 1
+          fi
+          python3 -c 'import json, sys; o = json.loads(sys.argv[1]); assert o["readme_heading"] and o["contributing_heading"], o' "$STRUCTURED_OUTPUT" \
+            || { echo "FAIL: structured_output lacks a heading: '$STRUCTURED_OUTPUT'"; exit 1; }
+          # A run can reach the schema without the fan-out: the main agent can read the files
+          # itself, and a sub-agent whose Read is refused still hands back a report. So check
+          # the transcript: at least two Agent calls with a successful result, each whose
+          # sub-agent made a successful Read or Grep in the checkout, and no Bash anywhere.
+          # Launching them in one turn, as the review does, is the model's choice: a warning.
+          python3 - "$EXECUTION_FILE" <<'EOF' \
+            || { echo "FAIL: Claude Code's sub-agents did not run and read the checkout"; exit 1; }
+          import json, sys
+          messages = [m for m in json.load(open(sys.argv[1])) if isinstance(m, dict)]
+          def message(m):
+              return m["message"] if isinstance(m.get("message"), dict) else {}
+          def content(m):
+              c = message(m).get("content")
+              return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
+          # Every tool call (name, input, the Agent call it ran under, its turn), and the ids of
+          # the ones whose result was not an error. Sub-agent events carry parent_tool_use_id.
+          uses, ok = {}, set()
+          for m in messages:
+              for b in content(m):
+                  if m.get("type") == "assistant" and b.get("type") == "tool_use":
+                      uses[b["id"]] = (b.get("name"), b.get("input") or {}, m.get("parent_tool_use_id"), message(m).get("id"))
+                  elif b.get("type") == "tool_result" and not b.get("is_error"):
+                      ok.add(b.get("tool_use_id"))
+          agents = [i for i, (name, _, parent, _) in uses.items() if name == "Agent" and parent is None and i in ok]
+          assert len(agents) >= 2, f"{len(agents)} Agent call(s) with a successful result, want 2"
+          def reads_checkout(i):
+              name, args, _, _ = uses[i]
+              path = args.get("file_path") or args.get("path") or ""
+              return name in ("Read", "Grep") and i in ok and (path == "/workspace/repo" or path.startswith("/workspace/repo/"))
+          for a in agents:
+              assert any(parent == a and reads_checkout(i) for i, (_, _, parent, _) in uses.items()), (
+                  f"sub-agent {a} made no successful Read or Grep under /workspace/repo/"
+              )
+          bash = sorted(i for i, (name, _, _, _) in uses.items() if name == "Bash" and i in ok)
+          assert not bash, f"Bash ran: {bash}"
+          if len({uses[a][3] for a in agents}) < len(agents):
+              print("sub-agents launched together in one turn:", agents)
+          else:
+              print("::warning::the sub-agents ran one after another, not in one turn:", agents)
+          EOF
+          echo "PASS: Claude Code fanned out to sub-agents on the 6/11 size"
       # Input files: the action sends a runner file with /run, the dispatcher writes it
       # into the task pod through sandboxd's file API on :8080 (open only to the
       # dispatcher, sandbox-task-ingress in networkpolicy.yaml), and Claude Code reads it
