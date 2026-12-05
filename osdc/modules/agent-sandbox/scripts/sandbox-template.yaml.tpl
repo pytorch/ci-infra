@@ -1,4 +1,6 @@
-# The task pod, as an agent-sandbox SandboxTemplate, served by the warm pool below.
+# One sandbox size's task pod, as an agent-sandbox SandboxTemplate, served by the warm
+# pool below. generate_sizes.py renders one copy per def in ../defs/, filling in the
+# size's name, fleet, vCPU, memory and disk.
 #
 # The pod runs sandboxd, not the task: it starts idle, and the dispatcher starts
 # task.py through sandboxd's process API (:9090) with that task's env, once per claim.
@@ -11,7 +13,7 @@
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxTemplate
 metadata:
-  name: sandbox-task
+  name: sandbox-__SIZE__
   namespace: ai-sandbox
   labels:
     osdc.io/module: agent-sandbox
@@ -27,6 +29,7 @@ spec:
       labels:
         app: sandbox-task
         osdc.io/module: agent-sandbox
+        osdc.io/sandbox-size: __SIZE__
       # Karpenter drift (an AMI rebuild, a NodePool edit) or expiry waits for the task to
       # finish instead of draining its node, as for runner pods. The claim's shutdownTime
       # still bounds how long a pod can hold a node.
@@ -42,11 +45,11 @@ spec:
       # The fleet, as a runner pod names it. The RuntimeClass above only keeps the pod
       # on gVisor nodes; without this toleration the fleet's taint keeps it pending.
       nodeSelector:
-        node-fleet: ai-sandbox
+        node-fleet: __NODE_FLEET__
       tolerations:
         - key: node-fleet
           operator: Equal
-          value: ai-sandbox
+          value: __NODE_FLEET__
           effect: NoSchedule
       # Fill the fullest node first, as runner pods do: the fleet removes only empty
       # nodes, and the default scheduler spreads pods so nodes rarely empty. One sandbox
@@ -87,25 +90,24 @@ spec:
               value: "sigv4-proxy.ai-sandbox.svc.cluster.local:8080"
             - name: BEDROCK_DEFAULT_MODEL_ID
               value: "__BEDROCK_DEFAULT_MODEL_ID__"
+            - name: SANDBOX_SIZE
+              value: "__SIZE__"
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
             allowPrivilegeEscalation: false
           # requests == limits (Guaranteed QoS): fleet capacity stays a division, and an
           # uncapped clone evicts its own pod instead of pushing the node into DiskPressure.
-          # quota.yaml is sized for this slot. 6 vCPU / 11 GiB is the most that fits once
-          # on a c7a.2xlarge fleet node, and what it leaves is too little for a second
-          # sandbox, so every task has its node to itself (nodepools-agent-sandbox
-          # defs/ai-sandbox.yaml).
+          # quota.yaml is sized for the largest slot.
           resources:
             requests:
-              cpu: "6"
-              memory: "11Gi"
-              ephemeral-storage: "20Gi"
+              cpu: "__VCPU__"
+              memory: "__MEMORY__"
+              ephemeral-storage: "__DISK__Gi"
             limits:
-              cpu: "6"
-              memory: "11Gi"
-              ephemeral-storage: "20Gi"
+              cpu: "__VCPU__"
+              memory: "__MEMORY__"
+              ephemeral-storage: "__DISK__Gi"
 
 ---
 # Claims must name a warm pool. At zero replicas every claim is a cold start — one pod
@@ -114,11 +116,11 @@ spec:
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxWarmPool
 metadata:
-  name: sandbox-task
+  name: sandbox-__SIZE__
   namespace: ai-sandbox
   labels:
     osdc.io/module: agent-sandbox
 spec:
   replicas: 0
   sandboxTemplateRef:
-    name: sandbox-task
+    name: sandbox-__SIZE__

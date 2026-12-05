@@ -80,7 +80,7 @@ def _run_to_completion(
     limit_s = min(grant.deadline_s, kube.TASK_DEADLINE_S)
     deadline = time.monotonic() + limit_s
     try:
-        kube.create_claim(task_id, limit_s)
+        kube.create_claim(task_id, grant.size, limit_s)
     except (kube.ApiError, OSError) as exc:
         return {}, {"dispatch": str(exc)}, []
 

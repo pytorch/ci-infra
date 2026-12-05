@@ -86,6 +86,8 @@ class Grant:
     harness_args: tuple = ()
     # The client-repository commit a pinned manifest was read at; empty for a deployed one.
     manifest_sha: str = ""
+    # The sandbox size: the claim draws from that size's warm pool.
+    size: str = manifest_schema.DEFAULT_SIZE
 
     @property
     def owner(self) -> str:
@@ -262,4 +264,5 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         # and Claude Code adds up repeated --disallowedTools, so a caller cannot undo them.
         harness_args=manifest.harness_args + harness_args,
         manifest_sha=sha,
+        size=manifest.size,
     )

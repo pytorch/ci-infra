@@ -10,10 +10,11 @@ set -euo pipefail
 #   2. Reads the sigv4-proxy IRSA role ARN from terraform outputs.
 #   3. Applies the upstream agent-sandbox controller and its CRDs (kubernetes/controller).
 #   4. Applies the namespace, quota, gvisor RuntimeClass, service accounts, dispatcher
-#      RBAC, sigv4-proxy, git-proxy, the dispatcher + Service, the NetworkPolicies and
-#      the task SandboxTemplate + warm pool. Both image tags, the region, the Bedrock
-#      model, the proxy's IRSA role ARN, the cluster's API-server ClusterIP, its kube-dns
-#      ClusterIP and the sandboxd token digest are substituted in.
+#      RBAC, sigv4-proxy, git-proxy, the dispatcher + Service, the NetworkPolicies and,
+#      from defs/ through scripts/generate_sizes.py, one task SandboxTemplate + warm pool
+#      per sandbox size and the sandbox-sizes ConfigMap. Both image tags, the region, the
+#      Bedrock model, the proxy's IRSA role ARN, the cluster's API-server ClusterIP, its
+#      kube-dns ClusterIP, the sandboxd token digest and the sizes digest are substituted in.
 #
 # The AWS credential lives on the sigv4-proxy pod; task pods hold none. Public repos are
 # cloned directly, so the only GitHub credential is the one git-proxy holds, for private
@@ -196,7 +197,7 @@ fi
 
 # --- The sandboxd token ---
 # Task pods run sandboxd, which accepts a call only with this bearer token. The pod spec
-# gets only its SHA-256 digest (substituted into sandbox-template.yaml); the dispatcher
+# gets only its SHA-256 digest (substituted into every size's template); the dispatcher
 # reads the token from the Secret and sends it on each call, so a claimed pod does see it:
 # task pods are kept apart by sandbox-task-ingress, not by the token alone. Minted here on
 # the first deploy — it is internal to this namespace, unlike the GitHub credential.
@@ -250,9 +251,21 @@ kubectl wait --for=condition=Established --timeout=2m \
   crd/sandboxclaims.extensions.agents.x-k8s.io \
   crd/sandboxwarmpools.extensions.agents.x-k8s.io
 
+# --- Sandbox sizes: defs/ -> generated/ (one template + warm pool per size) ---
+# Fails the deploy on a def that is malformed or does not fit its fleet. Applied with the
+# base below rather than through kustomize, like the arc-runners and nodepools generated/
+# output, so kubernetes/base stays buildable on its own (lint renders it).
+echo "[agent-sandbox] Generating sandbox sizes from defs/..."
+uv run "$MODULE_DIR/scripts/generate_sizes.py"
+SIZES_SHA256=$(shasum -a 256 "$MODULE_DIR/generated/sizes.json" | cut -d' ' -f1)
+
 # --- Apply manifests (substitute both images, region, model, role ARN, API CIDR, DNS) ---
 echo "[agent-sandbox] Applying base manifests (task image: ${AGENT_IMAGE}, dispatcher: ${DISPATCHER_IMAGE}, default model: ${BEDROCK_DEFAULT_MODEL_ID})..."
-kubectl kustomize "$MODULE_DIR/kubernetes/base/" \
+{
+  kubectl kustomize "$MODULE_DIR/kubernetes/base/"
+  echo "---"
+  cat "$MODULE_DIR/generated/sandbox-sizes.yaml"
+} \
   | sed -e "s|__AGENT_IMAGE__|${AGENT_IMAGE}|g" \
     -e "s|__DISPATCHER_IMAGE__|${DISPATCHER_IMAGE}|g" \
     -e "s|__AWS_REGION__|${REGION}|g" \
@@ -261,6 +274,7 @@ kubectl kustomize "$MODULE_DIR/kubernetes/base/" \
     -e "s|__K8S_API_CIDR__|${K8S_API_CIDR}|g" \
     -e "s|__KUBE_DNS_IP__|${KUBE_DNS_RESOLVER}|g" \
     -e "s|__SANDBOXD_TOKEN_SHA256__|${SANDBOXD_TOKEN_SHA256}|g" \
+    -e "s|__SIZES_SHA256__|${SIZES_SHA256}|g" \
   | kubectl_apply_if_changed -f -
 
 # Roll git-proxy ONLY when its config actually changed — and right here, before any step
@@ -420,6 +434,9 @@ fi
 #                            policy, replaced by agent-sandbox-task-pods and -claims. The
 #                            Pod binding is renamed in place by the apply above, so this
 #                            runs after it.
+#   (sandbox-task, the single warm pool + template before sandbox sizes, is deleted
+#   further down, once the dispatcher has rolled out: until then old replicas still
+#   claim from it.)
 kubectl delete networkpolicy default-deny-ingress -n "$NAMESPACE" --ignore-not-found
 kubectl delete networkpolicy sandbox-agent-egress -n "$NAMESPACE" --ignore-not-found
 kubectl delete deployment sandbox-agent -n "$NAMESPACE" --ignore-not-found
@@ -455,6 +472,12 @@ kubectl rollout status deployment/sigv4-proxy -n "$NAMESPACE" --timeout=5m
 # the first symptom would be a private clone failing inside a task.
 kubectl rollout status deployment/git-proxy -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/sandbox-dispatcher -n "$NAMESPACE" --timeout=10m
+
+# The single warm pool + template from before sandbox sizes, replaced by one
+# sandbox-<size> pair per def. Only now: every dispatcher replica claims from the new
+# pools, and a claim already running keeps its Sandbox without the template.
+kubectl delete sandboxwarmpool sandbox-task -n "$NAMESPACE" --ignore-not-found
+kubectl delete sandboxtemplate sandbox-task -n "$NAMESPACE" --ignore-not-found
 
 # A signing-key problem recorded above fails the deploy only here, after every step that
 # changes the cluster: exiting before the git-proxy restart left a config change in this

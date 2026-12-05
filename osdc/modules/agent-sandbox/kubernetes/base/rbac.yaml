@@ -1,8 +1,9 @@
 # The dispatcher's Kubernetes permissions — the trust shift this design introduces.
 #
 # Namespaced to ai-sandbox (never a ClusterRole), and narrower than "create pods": the
-# dispatcher creates SandboxClaims, which can only name the sandbox-task pool and an
-# expiry (admissionpolicy.yaml), so the pod spec is the template's, not the dispatcher's.
+# dispatcher creates SandboxClaims, which can only name the warm pool of the size they are
+# labelled with and an expiry (admissionpolicy.yaml), so the pod spec is a size template's,
+# not the dispatcher's.
 # The agent-sandbox controller creates the pod. Task pods keep the sandbox-agent SA,
 # which has no RBAC at all and no token mounted, so nothing the untrusted side runs can
 # reach the API server.
