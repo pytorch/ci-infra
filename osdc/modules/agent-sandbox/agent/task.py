@@ -53,7 +53,11 @@ def main() -> int:
         # No spec means the task was started wrong — a dispatcher bug, not a task result.
         print(f"[sandbox-task] {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(run_task(spec)))
+    result = run_task(spec)
+    # Which size really ran it: the size's template sets SANDBOX_SIZE on the pod.
+    if os.environ.get("SANDBOX_SIZE"):
+        result["size"] = os.environ["SANDBOX_SIZE"]
+    print(json.dumps(result))
     return 0
 
 
