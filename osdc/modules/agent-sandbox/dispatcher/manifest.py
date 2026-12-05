@@ -310,7 +310,16 @@ def parse(document, expected_name: str) -> Manifest:
     sandbox = _mapping(
         top["sandbox"],
         f"{name}.sandbox",
-        {"repos", "input_files", "output_files", "trusted_files", "deadline_seconds", "harness", "harness_args"},
+        {
+            "repos",
+            "input_files",
+            "output_files",
+            "trusted_files",
+            "deadline_seconds",
+            "harness",
+            "harness_args",
+            "size",
+        },
         {"repos"},
     )
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
@@ -319,6 +328,8 @@ def parse(document, expected_name: str) -> Manifest:
     deadline = sandbox.get("deadline_seconds", DEFAULT_DEADLINE_S)
     if isinstance(deadline, bool) or not isinstance(deadline, int) or not 300 <= deadline <= MAX_DEADLINE_S:
         raise ManifestError(f"{name}.sandbox.deadline_seconds: must be an integer in 300..{MAX_DEADLINE_S}")
+    # The size's def name (defs/<size>.yaml); whether it has a pool is checked at startup.
+    size = _string(sandbox.get("size", DEFAULT_SIZE), f"{name}.sandbox.size", NAME_RE)
     harness_name = _string(sandbox.get("harness", "builtin"), f"{name}.sandbox.harness")
     if harness_name not in HARNESSES:
         raise ManifestError(f"{name}.sandbox.harness: must be one of {sorted(HARNESSES)}")
@@ -361,6 +372,7 @@ def parse(document, expected_name: str) -> Manifest:
         deadline_s=deadline,
         harness=harness_name,
         harness_args=harness_args,
+        size=size,
     )
 
 
