@@ -91,6 +91,53 @@ class TestAgentSandboxNodePool:
         )
 
 
+# How many 7 vCPU / 12 GiB review tasks each instance type must hold
+# (defs/ai-sandbox.yaml's sizing table; modules/agent-sandbox defs/l-x86iavx512-7-12.yaml).
+REVIEW_SLOT = (7000, 12 * 1024)  # millicores, MiB
+REVIEW_SLOTS_PER_NODE = {"c7a.4xlarge": 2, "c7a.8xlarge": 4}
+
+
+def _millicores(value: str) -> int:
+    return int(value[:-1]) if value.endswith("m") else int(float(value) * 1000)
+
+
+def _mib(value: str) -> int:
+    units = {"Ki": 1 / 1024, "Mi": 1, "Gi": 1024}
+    for suffix, factor in units.items():
+        if value.endswith(suffix):
+            return int(float(value[: -len(suffix)]) * factor)
+    return int(value) // (1024 * 1024)
+
+
+class TestLivePacking:
+    def test_live_node_fits_its_slots(self) -> None:
+        """The sizing table is an estimate; a live node is the truth. Allocatable less the
+        requests of the daemonset pods actually on the node must still hold the review
+        tasks the fleet was sized for — a daemonset gaining memory costs a slot here
+        before it shows up as halved capacity."""
+        nodes = run_kubectl(["get", "nodes", "-l", "node-fleet=ai-sandbox"])["items"]
+        if not nodes:
+            pytest.skip("no ai-sandbox node is running to measure")
+        for node in nodes:
+            name = node["metadata"]["name"]
+            instance_type = node["metadata"]["labels"]["node.kubernetes.io/instance-type"]
+            pods = run_kubectl(["get", "pods", "-A", "--field-selector", f"spec.nodeName={name}"])["items"]
+            cpu = _millicores(node["status"]["allocatable"]["cpu"])
+            mem = _mib(node["status"]["allocatable"]["memory"])
+            for pod in pods:
+                if not any(o.get("kind") == "DaemonSet" for o in pod["metadata"].get("ownerReferences", [])):
+                    continue
+                for container in pod["spec"]["containers"]:
+                    requests = container.get("resources", {}).get("requests", {})
+                    cpu -= _millicores(requests.get("cpu", "0"))
+                    mem -= _mib(requests.get("memory", "0"))
+            slots = min(cpu // REVIEW_SLOT[0], mem // REVIEW_SLOT[1])
+            assert slots >= REVIEW_SLOTS_PER_NODE[instance_type], (
+                f"{name} ({instance_type}) leaves {cpu}m / {mem} MiB after daemonsets: {slots} review "
+                f"tasks, not {REVIEW_SLOTS_PER_NODE[instance_type]}. Redo the sizing in defs/ai-sandbox.yaml."
+            )
+
+
 class TestAgentSandboxNodeClass:
     def test_selects_the_gvisor_ami(self, nodepool_name: str) -> None:
         """Nodes must come up from the custom AMI with runsc baked in — a stock

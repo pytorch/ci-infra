@@ -61,6 +61,20 @@ def test_the_size_defaults_to_the_default_size():
     assert manifest.parse(GOOD, "example").size == manifest.DEFAULT_SIZE == "l-x86iavx512-2-4"
 
 
+def test_a_manifest_may_pick_a_size():
+    assert manifest.parse(mutated("sandbox.size", "l-x86iavx512-7-12"), "example").size == "l-x86iavx512-7-12"
+
+
+@pytest.mark.parametrize("value", ["", "Big", "l_x86", "../x", 7])
+def test_a_size_must_be_a_dns_label(value):
+    with pytest.raises(manifest.ManifestError, match=r"sandbox\.size"):
+        manifest.parse(mutated("sandbox.size", value), "example")
+
+
+def test_the_pr_review_runs_on_the_review_size():
+    assert manifest.load_dir(CAPABILITIES)["ciforge-pr-review"].size == "l-x86iavx512-7-12"
+
+
 def test_every_checked_in_manifest_names_a_defined_size():
     """Manifests and size defs ship together, so a size with no def is caught here, before
     the dispatcher would refuse to start on it."""

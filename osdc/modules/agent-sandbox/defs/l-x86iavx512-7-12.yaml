@@ -1,0 +1,14 @@
+# Agent sandbox size: l-x86iavx512-7-12 (the PR review, with its sub-agent fan-out)
+# The l-x86iavx512-8-16 runner's shape, trimmed so exactly 2 fit on a c7a.4xlarge and 4
+# on a c7a.8xlarge (see the sizing table in nodepools-agent-sandbox/defs/ai-sandbox.yaml;
+# test_generate_sizes.py::test_packing_is_pinned holds it). CPU stays a whole number for
+# the static CPU manager.
+sandbox:
+  name: l-x86iavx512-7-12
+  instance_type: c7a.4xlarge
+  node_fleet: ai-sandbox
+  disk_size: 20
+  vcpu: 7
+  memory: 12Gi
+  gpu: 0
+  runtime: gvisor

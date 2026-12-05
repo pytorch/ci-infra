@@ -581,9 +581,23 @@ sandbox:
 `deploy.sh` runs `scripts/generate_sizes.py`, which turns each def into a SandboxTemplate
 and a warm pool named `sandbox-<size>` (from `scripts/sandbox-template.yaml.tpl`, with
 requests equal to limits from the def) and lists them all in the `sandbox-sizes` ConfigMap.
-The output lands in `generated/` and is applied with the rest of the module. A manifest's
-tasks run on `l-x86iavx512-2-4`; the dispatcher refuses to start if a manifest names a size
-with no pool.
+The output lands in `generated/` and is applied with the rest of the module.
+
+| Size | vCPU / memory | Per c7a.4xlarge / c7a.8xlarge | Used by |
+|---|---|---|---|
+| `l-x86iavx512-2-4` | 2 / 4 GiB | 6 / 13 | the default |
+| `l-x86iavx512-7-12` | 7 / 12 GiB | 2 / 4 | `ciforge-pr-review` (sub-agent fan-out) |
+
+A manifest picks its size with `sandbox.size` (default `l-x86iavx512-2-4`):
+
+```yaml
+sandbox:
+  repos: [pytorch/pytorch]
+  size: l-x86iavx512-7-12
+```
+
+The dispatcher refuses to start if a manifest names a size with no pool, and
+`dispatcher/test_manifest.py` fails first if it names one with no def.
 
 The generator fails the deploy on a def that is malformed, carries a runner capacity field
 (`max_runners`, `proactive_capacity`, ...: nothing here would enforce them), asks for a GPU
@@ -604,15 +618,16 @@ largest slot.
 
 ## Capacity
 
-A sandbox slot is **2 vCPU / 4 GiB / 20 GiB disk with requests == limits** (Guaranteed QoS), so
-capacity per node is a division rather than a guess — and one untrusted sandbox
-can't burst into another's CPU. The fleet prefers `c7a.4xlarge` and falls back to
+Each sandbox size is a slot **with requests == limits** (Guaranteed QoS): 2 vCPU / 4 GiB
+or 7 vCPU / 12 GiB, each with 20 GiB of disk (see [Sandbox sizes](#sandbox-sizes)). So
+capacity per node is a division rather than a guess — and one untrusted sandbox can't
+burst into another's CPU. The fleet prefers `c7a.4xlarge` and falls back to
 `c7a.8xlarge` (`nodepools-agent-sandbox/defs/ai-sandbox.yaml`):
 
-| | vCPU | MiB | 2/4 slots |
-|---|---|---|---|
-| `c7a.4xlarge` free for sandboxes | 14.97 | 25239 | **6** |
-| `c7a.8xlarge` free for sandboxes | 30.93 | 55549 | **13** |
+| | vCPU | MiB | 2/4 slots | 7/12 slots |
+|---|---|---|---|---|
+| `c7a.4xlarge` free for sandboxes | 14.97 | 25239 | **6** | **2** |
+| `c7a.8xlarge` free for sandboxes | 30.93 | 55549 | **13** | **4** |
 
 "Free" is the node's memory (92.5% of advertised, from `instance_specs.py`) less EKS
 kube-reserved for 234 pods, eviction, and the fleet daemonsets measured on a live

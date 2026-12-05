@@ -132,6 +132,9 @@ def test_packing_is_pinned():
     small = a_def()
     assert generate_sizes.slots_per_node(small, "c7a.4xlarge") == 6
     assert generate_sizes.slots_per_node(small, "c7a.8xlarge") == 13
+    review = a_def(name="l-x86iavx512-7-12", vcpu=7, memory="12Gi")
+    assert generate_sizes.slots_per_node(review, "c7a.4xlarge") == 2
+    assert generate_sizes.slots_per_node(review, "c7a.8xlarge") == 4
 
 
 def test_render_emits_the_template_and_pool():
@@ -188,7 +191,11 @@ def test_the_shipped_defs_generate():
     defs = generate_sizes.load_defs(MODULE / "defs")
     for d in defs:
         generate_sizes.check_fit(d, FLEETS)
-    assert [d.name for d in defs] == ["l-x86iavx512-2-4"]
+    assert defs == [a_def(), a_def(name="l-x86iavx512-7-12", vcpu=7, memory="12Gi")]
+    objects, _sizes_json = generate_sizes.render(defs)
+    template = next(d for d in yaml.safe_load_all(objects) if d["metadata"]["name"] == "sandbox-l-x86iavx512-7-12")
+    resources = template["spec"]["podTemplate"]["spec"]["containers"][0]["resources"]
+    assert resources["requests"] == {"cpu": "7", "memory": "12Gi", "ephemeral-storage": "20Gi"}
 
 
 BASE = MODULE / "kubernetes" / "base"
