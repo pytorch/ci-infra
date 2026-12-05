@@ -131,7 +131,7 @@ def _nodename_rule(spec: dict, *, operation: str) -> bool:
 # makes drift loud: reword a message in the policy and this test names the rule that lost
 # its mirror.
 MIRRORS = {
-    "task pods must set runtimeClassName: gvisor (this is also what confines them to the ai-sandbox fleet)": (
+    "task pods must set runtimeClassName: gvisor (this is also what confines them to gVisor nodes)": (
         lambda p: _pod(p).get("runtimeClassName") == "gvisor",
         lambda: a_pod(runtimeClassName="runc"),
     ),
@@ -449,7 +449,7 @@ def test_the_pod_pass_is_unconditional(policy):
 # and decide whether it still describes the rule. Re-pin deliberately, never by pasting the
 # digest the failure prints without reading the diff it is telling you about.
 EXPRESSION_DIGESTS = {
-    "task pods must set runtimeClassName: gvisor (this is also what confines them to the ai-sandbox fleet)": "93161384aabc",
+    "task pods must set runtimeClassName: gvisor (this is also what confines them to gVisor nodes)": "93161384aabc",
     "task pods must run as serviceAccountName: sandbox-agent, which holds no RBAC": "2779cb7d8a6b",
     "task pods must set automountServiceAccountToken: false — a mounted token is API access from inside the sandbox": "224303faac17",
     "task pods must not pin nodeName — it bypasses the scheduler, and with it the RuntimeClass node selector": "8e885c64824f",

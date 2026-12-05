@@ -75,7 +75,7 @@ spec:
     # inherit sandbox-agent — it gets `default`, which is a token-mounting account.
     - expression: "has(variables.pod.runtimeClassName) && variables.pod.runtimeClassName == 'gvisor'"
       reason: Forbidden
-      message: "task pods must set runtimeClassName: gvisor (this is also what confines them to the ai-sandbox fleet)"
+      message: "task pods must set runtimeClassName: gvisor (this is also what confines them to gVisor nodes)"
     - expression: "has(variables.pod.serviceAccountName) && variables.pod.serviceAccountName == 'sandbox-agent'"
       reason: Forbidden
       message: "task pods must run as serviceAccountName: sandbox-agent, which holds no RBAC"
@@ -85,7 +85,7 @@ spec:
 
     # --- Placement: the RuntimeClass node selector only binds a cooperating scheduler --
     #
-    # runtimeClassName above is what stamps the ai-sandbox nodeSelector onto the pod, but
+    # runtimeClassName above is what stamps the gVisor nodeSelector onto the pod, but
     # that is honoured by the scheduler, not by the kubelet. A pod that names its own
     # scheduler, or pins nodeName outright, is placed without anyone consulting it — and
     # a task pod on a base node sits beside the dispatcher's projected token.

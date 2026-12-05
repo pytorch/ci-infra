@@ -214,6 +214,15 @@ class TestTaskTemplate:
     def test_runs_under_gvisor_on_the_sandbox_fleet(self):
         assert _template_pod()["spec"]["runtimeClassName"] == "gvisor"
 
+    def test_pod_picks_its_fleet(self):
+        """The gvisor RuntimeClass only keeps a pod on gVisor nodes; the pod names its own
+        fleet, as a runner pod does, and must tolerate that fleet's taint to land there."""
+        spec = _template_pod()["spec"]
+        assert spec["nodeSelector"] == {"node-fleet": "ai-sandbox"}
+        assert {"key": "node-fleet", "operator": "Equal", "value": "ai-sandbox", "effect": "NoSchedule"} in spec[
+            "tolerations"
+        ]
+
     def test_task_pod_gets_no_kubernetes_identity(self):
         """The dispatcher holds the RBAC; a task pod that could reach the API server
         would hand the untrusted side the ability to create its own pods."""
