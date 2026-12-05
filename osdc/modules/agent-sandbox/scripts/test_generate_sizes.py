@@ -189,3 +189,84 @@ def test_the_shipped_defs_generate():
     for d in defs:
         generate_sizes.check_fit(d, FLEETS)
     assert [d.name for d in defs] == ["l-x86iavx512-2-4"]
+
+
+BASE = MODULE / "kubernetes" / "base"
+QUANTITY = re.compile(r"^(\d+(?:\.\d+)?)(m|Mi|Gi)?$")
+
+
+def _milli_or_mib(key: str, value: str) -> float:
+    """CPU in millicores, memory and storage in MiB."""
+    number, unit = QUANTITY.match(str(value)).groups()
+    number = float(number)
+    if key.endswith("cpu"):
+        return number if unit == "m" else number * 1000
+    return {"Mi": 1, "Gi": 1024, None: 1 / (1024 * 1024)}[unit] * number
+
+
+def _documents(name: str) -> list[dict]:
+    return [d for d in yaml.safe_load_all((BASE / name).read_text()) if d]
+
+
+def _dispatcher() -> dict:
+    return next(d for d in _documents("dispatcher.yaml") if d["kind"] == "Deployment")
+
+
+def _dispatcher_cap() -> int:
+    env = {e["name"]: e.get("value") for e in _dispatcher()["spec"]["template"]["spec"]["containers"][0]["env"]}
+    return int(env["MAX_CONCURRENT_TASKS"])
+
+
+def _standing_pods() -> list[tuple[int, dict]]:
+    """(how many at once, container resources) for every pod that is not a task: each
+    Deployment at its replicas plus one rollout surge pod, and one jwks-refresher run."""
+    pods = []
+    for name in ("dispatcher.yaml", "sigv4-proxy.yaml", "git-proxy.yaml", "oidc.yaml"):
+        for doc in _documents(name):
+            if doc["kind"] == "Deployment":
+                count, pod = doc["spec"]["replicas"] + 1, doc["spec"]["template"]["spec"]
+            elif doc["kind"] == "CronJob":
+                count, pod = 1, doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+            else:
+                continue
+            pods += [(count, c.get("resources", {})) for c in pod["containers"]]
+    return pods
+
+
+def test_required_quota_is_the_ceiling_at_the_largest_slot():
+    sizes = [a_def(), a_def(name="big", vcpu=7, memory="12Gi")]
+    assert generate_sizes.required_quota(sizes, replicas=3, cap=20) == {
+        "pods": 60,
+        "requests.cpu": 420_000,
+        "limits.cpu": 420_000,
+        "requests.memory": 720 * 1024,
+        "limits.memory": 720 * 1024,
+        "requests.ephemeral-storage": 1200 * 1024,
+        "limits.ephemeral-storage": 1200 * 1024,
+    }
+
+
+def test_dispatcher_ceiling_is_60():
+    """The documented ceiling: 3 replicas, one per base node, each holding at most 20 tasks."""
+    assert _dispatcher()["spec"]["replicas"] * _dispatcher_cap() == 60
+
+
+def test_quota_covers_the_ceiling():
+    """At the dispatcher's ceiling, every task at the largest slot, with every standing
+    pod and its rollout surge, the quota must still admit the pods. Otherwise a claim over
+    quota is created with its pod refused, and the caller hangs to the deadline instead of
+    getting the dispatcher's 429."""
+    defs = generate_sizes.load_defs(MODULE / "defs")
+    required = generate_sizes.required_quota(defs, _dispatcher()["spec"]["replicas"], _dispatcher_cap())
+    for count, resources in _standing_pods():
+        required["pods"] += count
+        for kind in ("requests", "limits"):
+            for resource, value in resources.get(kind, {}).items():
+                required[f"{kind}.{resource}"] += count * _milli_or_mib(resource, value)
+    quota = next(d for d in _documents("quota.yaml") if d["kind"] == "ResourceQuota")["spec"]["hard"]
+    short = {
+        key: (quota.get(key), need)
+        for key, need in required.items()
+        if key not in quota or (int(quota[key]) if key == "pods" else _milli_or_mib(key, quota[key])) < need
+    }
+    assert not short, f"quota.yaml is below what the ceiling needs (have, need in millicores/MiB): {short}"

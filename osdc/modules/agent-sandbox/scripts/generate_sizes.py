@@ -175,6 +175,25 @@ def check_fit(size: SizeDef, fleets_dir: Path = FLEETS_DIR) -> None:
         )
 
 
+def required_quota(sizes: list[SizeDef], replicas: int, cap: int) -> dict[str, int]:
+    """What the dispatcher's ceiling (replicas x cap tasks of any size) needs from the
+    namespace ResourceQuota for task pods alone, at the largest slot per resource:
+    millicores for CPU, MiB for memory and storage. quota.yaml adds the standing pods."""
+    tasks = replicas * cap
+    cpu_m = tasks * max(s.vcpu for s in sizes) * 1000
+    mem_mi = tasks * max(s.memory_mib for s in sizes)
+    disk_mi = tasks * max(s.disk_size for s in sizes) * 1024
+    return {
+        "pods": tasks,
+        "requests.cpu": cpu_m,
+        "limits.cpu": cpu_m,
+        "requests.memory": mem_mi,
+        "limits.memory": mem_mi,
+        "requests.ephemeral-storage": disk_mi,
+        "limits.ephemeral-storage": disk_mi,
+    }
+
+
 def render(sizes: list[SizeDef]) -> tuple[str, str]:
     """(every size's SandboxTemplate and SandboxWarmPool plus the sandbox-sizes ConfigMap as
     YAML, the sizes.json the ConfigMap carries)."""
