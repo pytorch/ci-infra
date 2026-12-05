@@ -562,23 +562,25 @@ never apply an artifact produced by another job.
 
 A sandbox slot is **2 vCPU / 4 GiB / 20 GiB disk with requests == limits** (Guaranteed QoS), so
 capacity per node is a division rather than a guess — and one untrusted sandbox
-can't burst into another's CPU. **3 slots per `c7a.2xlarge`** fleet node:
+can't burst into another's CPU. The fleet prefers `c7a.4xlarge` and falls back to
+`c7a.8xlarge` (`nodepools-agent-sandbox/defs/ai-sandbox.yaml`):
 
-| | vCPU | MiB |
-|---|---|---|
-| allocatable (8 vCPU / 16 GiB, maxPods 58) | 7.91 | 14624 |
-| less fleet daemonsets (`alloy-logging` 0.51/1074, `hf-cache-mount` 0.11/672, rest ~0.30/396) | 0.92 | 2142 |
-| free for sandboxes | 7.00 | 12482 |
-| ÷ slot (2 vCPU / 4 GiB) | **3** | **3** |
+| | vCPU | MiB | 2/4 slots |
+|---|---|---|---|
+| `c7a.4xlarge` free for sandboxes | 14.97 | 25239 | **6** |
+| `c7a.8xlarge` free for sandboxes | 30.93 | 55549 | **13** |
 
-Both numbers are measured on a live node — AWS-advertised specs overstate usable
-memory, and `allocatable` already nets out kube-reserved, which scales with
-`maxPods`. Don't scale this table linearly when changing instance size.
+"Free" is the node's memory (92.5% of advertised, from `instance_specs.py`) less EKS
+kube-reserved for 234 pods, eviction, and the fleet daemonsets measured on a live
+`c7a.2xlarge` (`alloy-logging` 0.51/1074, `hf-cache-mount` 0.11/672, rest ~0.30/396:
+0.92 vCPU / 2142 MiB). These are estimates; the live 2xlarge measured about 3% more
+memory than the 92.5% rule. Don't scale the table linearly when changing instance
+size: kube-reserved grows with `maxPods`.
 
-Memory is the tighter dimension: ~194 MiB spare beyond the 3rd slot, so a
-cluster-wide daemonset gaining ~200 MiB of requests silently costs a slot.
+Memory is the tighter dimension, so a cluster-wide daemonset gaining memory requests
+can silently cost slots. Recheck the table after adding anything cluster-wide.
 
-Concurrency is bounded by the `ResourceQuota` (12 slots = 4 fleet nodes), not by the
+Concurrency is bounded by the `ResourceQuota` (12 slots, 2 fleet nodes), not by the
 node count: Karpenter adds a node when a task pod is pending and takes it back when the
 node empties. The trade is latency — a request that has to wait for a new node pays
 1–2 minutes before the task starts.

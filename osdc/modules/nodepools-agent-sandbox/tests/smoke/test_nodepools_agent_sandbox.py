@@ -1,7 +1,7 @@
 """Smoke tests for the nodepools-agent-sandbox module.
 
-Validates the dedicated gVisor fleet: the NodePool exists with the isolating
-node-fleet=ai-sandbox taint, and its EC2NodeClass launches nodes from the custom
+Validates the dedicated gVisor fleet: both NodePools exist with the isolating
+node-fleet=ai-sandbox taint, and their EC2NodeClasses launch nodes from the custom
 AMI with runsc baked in (without which runtimeClassName=gvisor pods can never
 start) rather than installing it from userData at boot.
 """
@@ -16,34 +16,50 @@ from helpers import run_kubectl
 
 pytestmark = [pytest.mark.live]
 
-# The generator names each NodePool "<fleet>-<instance size>", so resolve it from
-# the fleet prefix rather than pinning a size — otherwise resizing the fleet in
-# defs/ai-sandbox.yaml silently breaks every test in this file.
+# The generator names each NodePool "<fleet>-<instance size>". The fleet prefers
+# c7a.4xlarge and falls back to c7a.8xlarge (defs/ai-sandbox.yaml), so exactly these two.
 NODEPOOL_PREFIX = "ai-sandbox-"
+EXPECTED_NODEPOOLS = {"ai-sandbox-4xlarge": "c7a.4xlarge", "ai-sandbox-8xlarge": "c7a.8xlarge"}
 MODULE_LABEL = "nodepools-agent-sandbox"
 
 
-@pytest.fixture
-def nodepool_name(all_nodepools: dict) -> str:
-    all_names = sorted(np["metadata"]["name"] for np in all_nodepools.get("items", []))
-    names = [n for n in all_names if n.startswith(NODEPOOL_PREFIX)]
-    assert names, (
-        f"No NodePool named {NODEPOOL_PREFIX}* found — nodepools-agent-sandbox not deployed. Existing: {all_names}"
+def _sandbox_nodepools(all_nodepools: dict) -> dict[str, dict]:
+    return {
+        np["metadata"]["name"]: np
+        for np in all_nodepools.get("items", [])
+        if np["metadata"]["name"].startswith(NODEPOOL_PREFIX)
+    }
+
+
+@pytest.fixture(params=sorted(EXPECTED_NODEPOOLS))
+def nodepool_name(request, all_nodepools: dict) -> str:
+    names = sorted(_sandbox_nodepools(all_nodepools))
+    assert request.param in names, (
+        f"No NodePool {request.param} found — nodepools-agent-sandbox not deployed. Existing: {names}"
     )
-    assert len(names) == 1, (
-        f"Expected exactly one {NODEPOOL_PREFIX}* NodePool (a stale one left behind by a fleet resize?), got {names}."
-    )
-    return names[0]
+    return request.param
 
 
 @pytest.fixture
 def nodepool(all_nodepools: dict, nodepool_name: str) -> dict:
-    return next(n for n in all_nodepools["items"] if n["metadata"]["name"] == nodepool_name)
+    return _sandbox_nodepools(all_nodepools)[nodepool_name]
 
 
 class TestAgentSandboxNodePool:
-    def test_nodepool_exists(self, nodepool_name: str) -> None:
-        assert nodepool_name.startswith(NODEPOOL_PREFIX)
+    def test_fleet_has_the_4xlarge_and_8xlarge_pools(self, all_nodepools: dict) -> None:
+        """Exactly the two pools, on their instance types, the 4xlarge preferred. A
+        stale pool left by a fleet resize would keep launching the old size."""
+        pools = _sandbox_nodepools(all_nodepools)
+        assert set(pools) == set(EXPECTED_NODEPOOLS), (
+            f"Expected NodePools {sorted(EXPECTED_NODEPOOLS)}, got {sorted(pools)}."
+        )
+        for name, instance_type in EXPECTED_NODEPOOLS.items():
+            requirements = pools[name]["spec"]["template"]["spec"]["requirements"]
+            types = next(r["values"] for r in requirements if r["key"] == "node.kubernetes.io/instance-type")
+            assert types == [instance_type], f"NodePool {name} must launch only {instance_type}, got {types}."
+        assert pools["ai-sandbox-4xlarge"]["spec"]["weight"] > pools["ai-sandbox-8xlarge"]["spec"]["weight"], (
+            "The c7a.4xlarge pool must outweigh the c7a.8xlarge fallback."
+        )
 
     def test_nodepool_has_fleet_taint(self, nodepool: dict) -> None:
         taints = nodepool["spec"]["template"]["spec"].get("taints", [])
