@@ -53,6 +53,14 @@ class TestAgentSandboxNodePool:
             f"NoSchedule taint; got {taints}."
         )
 
+    def test_nodes_carry_the_gvisor_label(self, nodepool: dict) -> None:
+        """The gvisor RuntimeClass pins task pods to this label, so a node without it can
+        never run a task, and a node with it must have runsc."""
+        labels = nodepool["spec"]["template"]["metadata"].get("labels", {})
+        assert labels.get("osdc.io/runtime") == "gvisor", (
+            f"NodePool '{nodepool['metadata']['name']}' must label its nodes osdc.io/runtime=gvisor; got {labels}."
+        )
+
     def test_module_label(self, nodepool: dict) -> None:
         labels = nodepool["metadata"].get("labels", {})
         assert labels.get("osdc.io/module") == MODULE_LABEL, (

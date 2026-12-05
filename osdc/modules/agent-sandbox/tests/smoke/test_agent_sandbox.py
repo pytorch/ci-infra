@@ -55,13 +55,18 @@ class TestAgentSandboxRuntimeClass:
         rc = run_kubectl(["get", "runtimeclass", "gvisor"])
         assert rc["handler"] == "runsc", f"gvisor RuntimeClass must use handler 'runsc', got {rc.get('handler')!r}."
 
-    def test_gvisor_pins_sandbox_fleet(self) -> None:
-        """scheduling.nodeSelector must pin agent pods to the ai-sandbox fleet so
-        they can only land on nodes that actually have the runsc handler."""
+    def test_gvisor_pins_gvisor_nodes(self) -> None:
+        """scheduling.nodeSelector must pin agent pods to nodes labelled
+        osdc.io/runtime=gvisor, the ones that actually have the runsc handler. The fleet
+        itself is the pod's own choice (its node-fleet selector and toleration), so the
+        class tolerates no node-fleet taint."""
         rc = run_kubectl(["get", "runtimeclass", "gvisor"])
-        node_selector = rc.get("scheduling", {}).get("nodeSelector", {})
-        assert node_selector.get("node-fleet") == "ai-sandbox", (
-            f"gvisor RuntimeClass must pin node-fleet=ai-sandbox, got {node_selector!r}."
+        scheduling = rc.get("scheduling", {})
+        assert scheduling.get("nodeSelector") == {"osdc.io/runtime": "gvisor"}, (
+            f"gvisor RuntimeClass must pin osdc.io/runtime=gvisor, got {scheduling.get('nodeSelector')!r}."
+        )
+        assert not [t for t in scheduling.get("tolerations", []) if t.get("key") == "node-fleet"], (
+            f"gvisor RuntimeClass must not tolerate a node-fleet taint, got {scheduling.get('tolerations')!r}."
         )
 
 
