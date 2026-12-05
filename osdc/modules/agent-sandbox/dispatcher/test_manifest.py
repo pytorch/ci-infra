@@ -61,6 +61,17 @@ def test_the_size_defaults_to_the_default_size():
     assert manifest.parse(GOOD, "example").size == manifest.DEFAULT_SIZE == "l-x86iavx512-6-11"
 
 
+def test_a_manifest_may_pick_a_size():
+    """Any def name parses; whether it has a pool is the dispatcher's startup check."""
+    assert manifest.parse(mutated("sandbox.size", "l-x86iavx512-46-85"), "example").size == "l-x86iavx512-46-85"
+
+
+@pytest.mark.parametrize("value", ["", "Big", "l_x86", "../x", 7])
+def test_a_size_must_be_a_dns_label(value):
+    with pytest.raises(manifest.ManifestError, match=r"sandbox\.size"):
+        manifest.parse(mutated("sandbox.size", value), "example")
+
+
 def test_every_checked_in_manifest_names_a_defined_size():
     """Manifests and size defs ship together, so a size with no def is caught here, before
     the dispatcher would refuse to start on it."""

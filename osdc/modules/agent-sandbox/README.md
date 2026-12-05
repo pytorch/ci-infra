@@ -644,9 +644,23 @@ sandbox:
 `deploy.sh` runs `scripts/generate_sizes.py`, which turns each def into a SandboxTemplate
 and a warm pool named `sandbox-<size>` (from `scripts/sandbox-template.yaml.tpl`, with
 requests equal to limits from the def) and lists them all in the `sandbox-sizes` ConfigMap.
-The output lands in `generated/` and is applied with the rest of the module. A manifest's
-tasks run on `l-x86iavx512-6-11`; the dispatcher refuses to start if a manifest names a size
-with no pool.
+The output lands in `generated/` and is applied with the rest of the module.
+
+| Size | vCPU / memory | Per c7a.2xlarge | Used by |
+|---|---|---|---|
+| `l-x86iavx512-6-11` | 6 / 11 GiB | 1, alone on its node | every manifest (the default) |
+
+A manifest picks its size with `sandbox.size` (default `l-x86iavx512-6-11`, today the only
+one), so a size added later is opted into per manifest:
+
+```yaml
+sandbox:
+  repos: [pytorch/pytorch]
+  size: l-x86iavx512-6-11
+```
+
+The dispatcher refuses to start if a manifest names a size with no pool, and
+`dispatcher/test_manifest.py` fails first if it names one with no def.
 
 The generator fails the deploy on a def that is malformed, carries a runner capacity field
 (`max_runners`, `proactive_capacity`, ...: nothing here would enforce them), asks for a GPU
