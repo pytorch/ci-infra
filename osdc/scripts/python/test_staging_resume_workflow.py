@@ -204,8 +204,9 @@ def test_drained_cluster_is_resumed_then_verified(harness, cluster):
 @pytest.mark.parametrize("cluster", STAGING)
 def test_already_resumed_cluster_passes_with_omitted_max_runners(harness, cluster):
     expected = expected_map(cluster)
-    assert set(expected.values()) == {MAX_INT32}
-    result = harness.run(cluster, state=ars_list(dict.fromkeys(expected)))
+    assert MAX_INT32 in expected.values()
+    live = {name: (None if value == MAX_INT32 else value) for name, value in expected.items()}
+    result = harness.run(cluster, state=ars_list(live))
     assert result.returncode == 0, result.stderr
     assert harness.calls("just") == [f"resume-runners {cluster}"]
 
