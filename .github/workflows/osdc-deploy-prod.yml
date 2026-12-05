@@ -6,7 +6,10 @@ name: "OSDC: Deploy production"
 #
 # Default behavior (target = all): sequential rollout of all clusters.
 #   Meta: meta-prod-aws-ue2 → meta-prod-aws-ue1 → meta-prod-aws-uw2
-#   LF:   lf-prod-aws-ue1 (runs in parallel with Meta)
+#   LF:   lf-prod-aws-ue1, only after meta-prod-aws-ue2's deploy, smoke and
+#         integration tests succeed, then in parallel with the rest of Meta.
+#         LF has a single prod cluster, so a bad change must fail on a Meta
+#         cluster before it can reach the whole LF fleet.
 #
 # Use `all-meta` or `all-lf` to deploy only one account's clusters.
 #
@@ -109,7 +112,13 @@ jobs:
   # --- LF clusters ---
 
   deploy_lf_ue1:
-    if: ${{ inputs.target == 'all' || inputs.target == 'all-lf' || inputs.target == 'lf-prod-aws-ue1' }}
+    needs: deploy_ue2
+    if: |
+      !cancelled() && (
+        inputs.target == 'all-lf' ||
+        inputs.target == 'lf-prod-aws-ue1' ||
+        (inputs.target == 'all' && needs.deploy_ue2.result == 'success')
+      )
     uses: ./.github/workflows/_osdc-deploy.yml
     with:
       cluster: lf-prod-aws-ue1
