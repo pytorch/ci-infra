@@ -10,7 +10,6 @@ resources:
   - storageclass-gp3.yaml
   - node-performance-tuning.yaml
   - nvidia-device-plugin.yaml
-  - directx-device-plugin-wddm.yaml
   - harbor-namespace.yaml
   - harbor-networkpolicy.yaml
   - registry-mirror-config.yaml

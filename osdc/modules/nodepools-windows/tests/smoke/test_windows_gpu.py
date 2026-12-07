@@ -46,12 +46,13 @@ class TestWindowsGPU:
     def test_cuda_smoke_passes(self, all_nodes, upstream_dir):
         if not _windows_nodes(all_nodes):
             pytest.skip("no Windows node")
-        manifest = upstream_dir / "base/kubernetes/tests/windows-cuda-smoke-test.yaml"
+        manifest = upstream_dir / "modules/nodepools-windows/tests/smoke/windows-cuda-smoke-test.yaml"
         run_kubectl(["delete", "job", SMOKE_JOB, "--ignore-not-found"], json_output=False)
         run_kubectl(["apply", "-f", str(manifest)], json_output=False)
         run_kubectl(
             ["wait", "--for=condition=complete", f"job/{SMOKE_JOB}", "--timeout=600s"],
             json_output=False,
+            timeout=610,
         )
         logs = run_kubectl(["logs", f"job/{SMOKE_JOB}"], json_output=False)
         assert "Result = PASS" in logs, f"CUDA smoke test did not pass:\n{logs}"

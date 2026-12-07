@@ -34,7 +34,6 @@ spec:
       containers:
         - name: device-plugin-wddm
           image: "index.docker.io/tensorworks/wddm-device-plugin:0.0.1"
-          imagePullPolicy: Always
           # 1 = exclusive: advertise one directx device per physical GPU so each
           # CI job gets the whole GPU. This matches the NodeOverlay's "1", which
           # sizes the Windows GPU NodePool for one GPU job per node. Multi-GPU
