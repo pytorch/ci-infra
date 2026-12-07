@@ -52,19 +52,18 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
-      # No python-version here: it activates a pip-less venv for every later
-      # step, and the Lambda builds in tofu apply need python3 -m pip.
+      # v6+ only sets UV_PYTHON here. v5 also activated a pip-less venv for
+      # every later step, which broke the Lambda builds (python3 -m pip).
       - name: Install uv
         if: ${{ !inputs.skip_test }}
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
 
       - name: Unit tests
         if: ${{ !inputs.skip_test }}
         working-directory: gpu-dev
-        run: |
-          uv venv --python 3.12
-          uv pip install --python .venv/bin/python -e ".[test]"
-          .venv/bin/python -m pytest -m "not integration"
+        run: uv run --extra test pytest -m "not integration"
 
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@592200bd4b9bbf4772ace78f887668b1aee8f716 # v1.0.5
