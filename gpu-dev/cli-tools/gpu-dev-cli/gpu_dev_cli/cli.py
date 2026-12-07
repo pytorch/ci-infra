@@ -77,6 +77,17 @@ def _is_east1(reservation) -> bool:
     return reservation.get("_region") in ("east1", "us-east-1")
 
 
+def _resolve_reservation(reservation_mgr, config, reservation_id, user_id):
+    """(manager, connection_info) for a reservation on the current cluster or, from
+    prod, on prod-east1. The manager is the one that owns it."""
+    info = reservation_mgr.get_connection_info(reservation_id, user_id)
+    if info or config.user_config.get("environment") != "prod":
+        return reservation_mgr, info
+    east1_mgr = _east1_reservation_manager()
+    info = east1_mgr.get_connection_info(reservation_id, user_id) if east1_mgr else None
+    return (east1_mgr, info) if info else (reservation_mgr, None)
+
+
 _east1_table = None
 
 def _fetch_reservations_cross_region(reservation_mgr, user_filter, statuses, config=None):
@@ -2320,8 +2331,7 @@ def list(ctx: click.Context, user: Optional[str], status: Optional[str], details
                             east1_env = Config.ENVIRONMENTS.get("prod-east1", {})
                             if not east1_env or config.user_config.get("environment") != "prod":
                                 return []
-                            import boto3 as _b3
-                            east1_ddb = _b3.resource("dynamodb", region_name=east1_env["region"])
+                            east1_ddb = config.session.resource("dynamodb", region_name=east1_env["region"])
                             east1_table = east1_ddb.Table("pytorch-gpu-dev-reservations")
                             results = []
                             # Fetch active + recent failures/expired (last 24h) from east1
@@ -2372,8 +2382,7 @@ def list(ctx: click.Context, user: Optional[str], status: Optional[str], details
                         try:
                             east1_env = Config.ENVIRONMENTS.get("prod-east1", {})
                             if east1_env and config.user_config.get("environment") == "prod":
-                                import boto3 as _b3
-                                east1_ddb = _b3.resource("dynamodb", region_name=east1_env["region"])
+                                east1_ddb = config.session.resource("dynamodb", region_name=east1_env["region"])
                                 east1_table = east1_ddb.Table("pytorch-gpu-dev-reservations")
                                 for s in (statuses_to_include or ["active", "preparing", "queued", "pending"]):
                                     resp = east1_table.query(
@@ -3348,11 +3357,9 @@ def show(ctx: click.Context, reservation_id: Optional[str]) -> None:
 
                 if reservation_id is None:
                     # Show user's active and pending reservations only
-                    reservations = reservation_mgr.list_reservations(
-                        user_filter=user_info["user_id"],
-                        statuses_to_include=[
-                            "active", "preparing", "queued", "pending"]
-                    )
+                    reservations = _fetch_reservations_cross_region(
+                        reservation_mgr, user_info["user_id"],
+                        ["active", "preparing", "queued", "pending"], config)
 
                     live.stop()
 
@@ -3366,9 +3373,8 @@ def show(ctx: click.Context, reservation_id: Optional[str]) -> None:
                             rprint("")  # Add spacing between reservations
 
                         res_id = reservation.get("reservation_id", "unknown")
-                        connection_info = reservation_mgr.get_connection_info(
-                            res_id, user_info["user_id"]
-                        )
+                        _, connection_info = _resolve_reservation(
+                            reservation_mgr, config, res_id, user_info["user_id"])
 
                         if connection_info:
                             # Use the existing display logic from the original show command
@@ -3377,9 +3383,8 @@ def show(ctx: click.Context, reservation_id: Optional[str]) -> None:
                     return
                 else:
                     # Show specific reservation
-                    connection_info = reservation_mgr.get_connection_info(
-                        reservation_id, user_info["user_id"]
-                    )
+                    _, connection_info = _resolve_reservation(
+                        reservation_mgr, config, reservation_id, user_info["user_id"])
 
             except RuntimeError as e:
                 live.stop()
@@ -4918,10 +4923,8 @@ def edit(
 
                 if reservation_id is None:
                     # Get active reservations (only active can be edited)
-                    reservations = reservation_mgr.list_reservations(
-                        user_filter=user_info["user_id"], statuses_to_include=[
-                            "active"]
-                    )
+                    reservations = _fetch_reservations_cross_region(
+                        reservation_mgr, user_info["user_id"], ["active"], config)
 
                     live.stop()
 
@@ -5011,9 +5014,8 @@ def edit(
                 reservation_mgr = ReservationManager(config)
 
             # Check if reservation exists and belongs to user
-            connection_info = reservation_mgr.get_connection_info(
-                reservation_id, user_info["user_id"]
-            )
+            reservation_mgr, connection_info = _resolve_reservation(
+                reservation_mgr, config, reservation_id, user_info["user_id"])
             if not connection_info:
                 live.stop()
                 rprint(
