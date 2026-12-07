@@ -43,6 +43,16 @@ output "node_instance_role_name" {
   value       = aws_iam_role.node.name
 }
 
+output "windows_node_role_arn" {
+  description = "IAM role ARN for Windows worker nodes (empty when the Windows node group is disabled)"
+  value       = var.enable_windows_node_group ? aws_iam_role.windows_node[0].arn : ""
+}
+
+output "windows_node_role_name" {
+  description = "IAM role name for Windows worker nodes (empty when the Windows node group is disabled)"
+  value       = var.enable_windows_node_group ? aws_iam_role.windows_node[0].name : ""
+}
+
 output "cluster_certificate_authority_data" {
   description = "Base64 encoded certificate data required to communicate with the cluster"
   value       = aws_eks_cluster.this.certificate_authority[0].data

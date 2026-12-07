@@ -35,8 +35,9 @@ fi
 AMI_TYPE=$(uv run "$CFG" "$CLUSTER" windows.ami_type "WINDOWS_FULL_2022_x86_64")
 AMI_FAMILY=$(printf '%s' "$AMI_TYPE" | sed -E 's/.*_(20[0-9]{2})_.*/Windows\1/')
 
-# Node IAM role follows the base eks module convention: <cluster-name>-node-role.
-ROLE_NAME="${CNAME}-node-role"
+# Windows nodes use their own IAM role (EC2_WINDOWS access entry so kube-proxy
+# can program Service/DNS rules); the shared node role is EC2_LINUX.
+ROLE_NAME="${CNAME}-windows-node-role"
 
 echo "Deploying Windows NodePools (cpu+gpu) for ${CNAME} (AMI ${AMI_ID}, ${AMI_FAMILY})"
 

@@ -587,6 +587,66 @@ resource "aws_eks_access_policy_association" "cluster_admin" {
 
 # --- Windows GPU node group (optional, requires ip_family = "ipv4") ---
 
+# Windows nodes need their own IAM role. A role can have only one EKS access
+# entry, and the shared node role is EC2_LINUX — which lacks the
+# eks:kube-proxy-windows group that the Windows kube-proxy needs to program
+# Service (and DNS) rules. EC2_WINDOWS grants it. Gated so non-Windows
+# clusters are unaffected.
+resource "aws_iam_role" "windows_node" {
+  count = var.enable_windows_node_group ? 1 : 0
+
+  name = "${var.cluster_name}-windows-node-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action    = "sts:AssumeRole"
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+      }
+    ]
+  })
+
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy_attachment" "windows_node_policy" {
+  count      = var.enable_windows_node_group ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+resource "aws_iam_role_policy_attachment" "windows_cni_policy" {
+  count      = var.enable_windows_node_group ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+resource "aws_iam_role_policy_attachment" "windows_ecr_policy" {
+  count      = var.enable_windows_node_group ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+resource "aws_iam_role_policy_attachment" "windows_ssm_policy" {
+  count      = var.enable_windows_node_group ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+# EC2_WINDOWS access entry — maps the node role to the eks:kube-proxy-windows
+# group, which the Windows kube-proxy requires to program Service/DNS rules.
+resource "aws_eks_access_entry" "windows_node" {
+  count = var.enable_windows_node_group ? 1 : 0
+
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = aws_iam_role.windows_node[0].arn
+  type          = "EC2_WINDOWS"
+
+  tags = var.tags
+}
+
 # Stock-AMI fallback user data: install the driver at first boot. The baked-AMI
 # path (windows_ami_id set) skips this entirely — the driver is already in the AMI.
 locals {
@@ -655,7 +715,7 @@ resource "aws_eks_node_group" "windows" {
 
   cluster_name    = aws_eks_cluster.this.name
   node_group_name = "${var.cluster_name}-windows-gpu"
-  node_role_arn   = aws_iam_role.node.arn
+  node_role_arn   = aws_iam_role.windows_node[0].arn
   subnet_ids      = var.subnet_ids
 
   # A custom AMI (windows_ami_id set) requires ami_type = "CUSTOM" — EKS rejects
