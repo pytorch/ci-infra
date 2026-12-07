@@ -577,12 +577,11 @@ clusters:
       # Grant others later with `aws eks create-access-entry`.
       authentication_mode: API_AND_CONFIG_MAP
     base:
-      # One t3a.xlarge hosts Harbor, Karpenter, the ARC controller and listeners,
-      # plus node-compactor (it requests 2 CPU — more than a t3a.large's ~1.9 CPU
-      # allocatable, so it would stay Pending). Pinned to a single AZ so a
-      # replacement node can reattach Harbor's zonal EBS PVCs.
+      # One t3a.large hosts Harbor, Karpenter, the ARC controller and listeners
+      # (~3 GiB used, ~1.6 vCPU reserved after the overrides below). Pinned to a
+      # single AZ so a replacement node can reattach Harbor's zonal EBS PVCs.
       base_node_count: 1
-      base_node_instance_type: t3a.xlarge
+      base_node_instance_type: t3a.large
       base_node_max_unavailable_percentage: 100
       base_node_subnet_count: 1
       single_nat_gateway: true
@@ -676,6 +675,10 @@ clusters:
       # Skip NLD: it binds the IPv6 ULA fd00::10 and this cluster is IPv4-only
       # (Windows containers/CNI can't do IPv6). It only ever runs on the Linux
       # base node anyway, so there's nothing to cache for the Windows workload.
+      enabled: false
+    node_compactor:
+      # Single t3a.large base node can't fit its 2 CPU / 4Gi request; Karpenter
+      # WhenEmpty consolidation is enough at this size (same as lf-dev-aws-ue1).
       enabled: false
     windows:
       enabled: true

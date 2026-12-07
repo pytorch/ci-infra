@@ -282,8 +282,11 @@ class TestVPCCNINetworkPolicy:
         return str(value).lower()
 
     @pytest.fixture(scope="class")
-    def expected_args(self, expected) -> set[str]:
-        return {f"--enable-network-policy={expected}", "--enable-ipv6=true"}
+    def expected_args(self, expected, resolve_config) -> set[str]:
+        # IPv6 clusters run aws-node with --enable-ipv6=true; IPv4 clusters with
+        # --enable-ipv6=false. Hardcoding "true" fails the IPv4 Windows cluster.
+        enable_ipv6 = "true" if resolve_config("base.ip_family", "ipv6") == "ipv6" else "false"
+        return {f"--enable-network-policy={expected}", f"--enable-ipv6={enable_ipv6}"}
 
     def test_daemonset_node_agent_args(self, all_daemonsets, expected_args):
         ds_list = filter_daemonsets(all_daemonsets, namespace="kube-system", name="aws-node")
