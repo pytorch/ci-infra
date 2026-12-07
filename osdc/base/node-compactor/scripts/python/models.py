@@ -40,6 +40,7 @@ DEFAULTS = {
     "COMPACTOR_PEAK_WINDOW_SECONDS": "1800",
     "COMPACTOR_PENDING_POD_MAX_AGE_SECONDS": "14400",
     "COMPACTOR_PENDING_POD_MIN_AGE_SECONDS": "0",
+    "COMPACTOR_STUCK_INIT_MAX_AGE": "1800",
 }
 
 
@@ -62,6 +63,8 @@ class Config:
     peak_window_seconds: int
     pending_pod_max_age_seconds: int
     pending_pod_min_age_seconds: int
+    # Reclaim nodes still not initialized this long after launch; 0 disables.
+    stuck_init_max_age: int = 1800
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -86,6 +89,7 @@ class Config:
             peak_window_seconds=int(env("COMPACTOR_PEAK_WINDOW_SECONDS")),
             pending_pod_max_age_seconds=int(env("COMPACTOR_PENDING_POD_MAX_AGE_SECONDS")),
             pending_pod_min_age_seconds=int(env("COMPACTOR_PENDING_POD_MIN_AGE_SECONDS")),
+            stuck_init_max_age=int(env("COMPACTOR_STUCK_INIT_MAX_AGE")),
         )
 
         if cfg.peak_window_seconds < 0:

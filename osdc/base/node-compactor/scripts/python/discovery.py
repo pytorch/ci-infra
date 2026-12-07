@@ -21,15 +21,10 @@ from models import (
 log = logging.getLogger("compactor")
 
 
-def discover_managed_nodes(client: Client, cfg: Config) -> dict[str, str]:
-    """Find nodes belonging to NodePools labeled for compaction.
+def discover_managed_pools(client: Client, cfg: Config) -> set[str]:
+    """Names of the NodePools labeled for compaction.
 
-    Karpenter labels nodes with karpenter.sh/nodepool=<name>. We list
-    NodePools with our label, then find nodes belonging to those pools.
-
-    Returns:
-        dict mapping node_name -> pool_name. Empty dict if Karpenter
-        CRDs are not installed or no managed pools exist.
+    Empty set if Karpenter CRDs are not installed or no pool has the label.
     """
     from lightkube.generic_resource import create_global_resource
 
@@ -48,9 +43,22 @@ def discover_managed_nodes(client: Client, cfg: Config) -> dict[str, str]:
                 "Karpenter CRDs not found (NodePool resource not registered). "
                 "Ensure Karpenter is installed. No nodes will be managed."
             )
-            return {}
+            return set()
         raise
+    return managed_pools
 
+
+def discover_managed_nodes(client: Client, cfg: Config) -> dict[str, str]:
+    """Find nodes belonging to NodePools labeled for compaction.
+
+    Karpenter labels nodes with karpenter.sh/nodepool=<name>. We list
+    NodePools with our label, then find nodes belonging to those pools.
+
+    Returns:
+        dict mapping node_name -> pool_name. Empty dict if Karpenter
+        CRDs are not installed or no managed pools exist.
+    """
+    managed_pools = discover_managed_pools(client, cfg)
     if not managed_pools:
         return {}
 

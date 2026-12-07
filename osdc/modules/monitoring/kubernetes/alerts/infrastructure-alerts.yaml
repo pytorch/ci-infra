@@ -48,7 +48,8 @@ spec:
               indefinitely and does no work. Capture diagnostics before reclaiming
               it: kubectl describe node {{ $labels.node }};
               kubectl get pods -A --field-selector spec.nodeName={{ $labels.node }}
-              -o wide. Reclaim by deleting the backing NodeClaim.
+              -o wide. node-compactor deletes the backing NodeClaim once the node
+              is 30 minutes old (COMPACTOR_STUCK_INIT_MAX_AGE).
 
         - alert: ControlPlaneCrashLoop
           # Deliberately unaggregated: the quantity is restarts per hour for a
