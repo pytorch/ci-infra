@@ -80,6 +80,10 @@ spec:
             # github.com, so the proxy being down cannot break it.
             - name: GIT_PROXY
               value: "git-proxy.ai-sandbox.svc.cluster.local:8080"
+            # git-proxy's other port, which serves the dispatcher itself a manifest pinned
+            # in a client repository (pinned.py). NetworkPolicy lets it reach this one only.
+            - name: GIT_PROXY_CONTENTS
+              value: "git-proxy.ai-sandbox.svc.cluster.local:8081"
             - name: SANDBOXD_TOKEN_FILE
               value: /var/run/secrets/sandboxd/token
             - name: MAX_CONCURRENT_TASKS

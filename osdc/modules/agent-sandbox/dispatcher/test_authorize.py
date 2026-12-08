@@ -243,7 +243,8 @@ def test_every_private_repo_a_manifest_grants_is_routed_through_the_proxy():
     (test_dispatcher compares kube with nginx)."""
     import kube
 
-    granted = {repo for m in MANIFESTS.values() for repo in m.sandbox_repos}
+    # A delegation grants no repositories; a pinned manifest's are not known until it is read.
+    granted = {repo for m in MANIFESTS.values() if isinstance(m, manifest.Manifest) for repo in m.sandbox_repos}
     for repo in granted - PUBLIC_REPOS:
         assert repo in kube.PRIVATE_REPOS, f"{repo} is granted but not routed through git-proxy"
     assert granted >= kube.PRIVATE_REPOS, "a repository is routed through git-proxy that no manifest grants"
@@ -276,9 +277,10 @@ def test_a_workflow_path_hiding_a_second_at_sign_is_denied():
 
 
 def test_the_policy_is_data_in_git_not_process_configuration():
-    """Manifests move the policy out of code, not out of review: authorize.py still
-    reads nothing from its environment or the filesystem, and the manifests it is given
-    come from a checked-in directory."""
+    """Manifests move the policy out of code, not out of review: authorize.py itself
+    reads nothing from its environment or the filesystem. The one exception to judging
+    only the checked-in manifests it is given, a delegating manifest, reads the caller's
+    file through pinned.py, which owns that IO; this grep does not see past the import."""
     source = Path(authorize.__file__).read_text()
     for reader in ("os.environ", "os.getenv", "getenv", "import os", "from os import", "open(", "read_text"):
         assert reader not in source, f"authorize.py references {reader!r}"

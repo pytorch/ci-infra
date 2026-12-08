@@ -3,8 +3,9 @@
 
 Runs as a CronJob, NOT inside the dispatcher. That separation is the point: the
 dispatcher is the process holding create-claim RBAC, so it is the one that must not be
-able to reach the internet, and its NetworkPolicy allows DNS and the Kubernetes API and
-nothing else. This job is allowed out to github.com and holds no RBAC beyond patching
+able to reach the internet, and its NetworkPolicy allows DNS, the Kubernetes API, task
+pods' sandboxd and git-proxy's contents port, and nothing else. That git-proxy port
+serves one file path for pinned manifests, not a general way out. This job is allowed out to github.com and holds no RBAC beyond patching
 one named ConfigMap — because write access to that object is the power to choose which
 signing keys the dispatcher will trust.
 

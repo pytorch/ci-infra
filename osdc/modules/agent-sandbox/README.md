@@ -200,7 +200,8 @@ reviewed commit on this repository's default branch plus a deploy, so a pull req
 cannot edit the manifest it is judged against. That is why a PR-triggered client is
 allowed where its manifest lists `pull_request`, and why the caller's own branch need not
 be protected: the Grant bounds what any admitted caller can do — same repositories, same
-model, same limits — whoever wrote the workflow. The loader is strict (unknown keys, empty
+model, same limits — whoever wrote the workflow. One opt-in exception, a delegating
+manifest, reads its grant from the client's repository instead; see below. The loader is strict (unknown keys, empty
 required lists and integer ids are errors) and the dispatcher refuses to start without
 manifests.
 
@@ -218,6 +219,44 @@ Two residuals worth knowing:
   shape what the agent is asked to do. The Grant is what bounds the damage.
 - **Tokens are replayable until they expire.** `jti` is neither required nor consumed;
   the concurrency cap and the namespace quota bound the damage meanwhile.
+
+### Manifests pinned in the caller's repository
+
+An escape hatch for testing, opted into per manifest. A **delegating** manifest has
+`delegate:` in place of `model:`, `sandbox:` and `capabilities:`:
+
+```yaml
+name: ciforge-pinned
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - {repository: pytorch/ciforge, repository_id: "1133856973", repository_owner_id: "21003710"}
+  triggers: [push, workflow_dispatch, schedule]   # a delegation allows only these three
+delegate:
+  path: .github/agent-sandbox
+```
+
+A request naming `ciforge-pinned/<name>` is admitted by the delegation's `clients` region
+as usual. The dispatcher then reads `.github/agent-sandbox/<name>.yaml` from the admitted
+client's repository at the token's `job_workflow_sha`, the commit of the workflow file
+that defines the calling job, and judges the request against that file
+(`dispatcher/pinned.py`). A workflow and its manifest are versioned together, and a branch
+can try a manifest change through `workflow_dispatch` without a change or deploy here.
+
+The pinned file is an ordinary manifest, with the same schema and ceilings, named
+`<name>`. It must also list exactly one client, the delegating repository with its ids,
+and only triggers the delegation lists, and it may not delegate again. Its own `clients`
+region then applies as well. Tasks are owned by `<repo>:ciforge-pinned/<name>@<sha>`,
+so `/status` keeps pinned manifests, and commits of one, apart; the dispatcher log records
+the commit beside each grant. A missing or invalid file is a `403` naming the reason (a
+GitHub 404 can also mean an unknown commit or a git-proxy token that cannot read the
+repository); a file that cannot be fetched, or arrives truncated, is a `502`, after two
+retries when the failure was a dropped connection, a timeout, a truncation or a 5xx. Neither falls back to another manifest. A parsed file is cached by
+commit, since content at a commit does not change.
+
+The dispatcher has no internet egress, so the file comes through git-proxy, from a
+separate port that serves one file directly under `.github/agent-sandbox/`, at a full
+commit sha, of a repository on its contents allowlist (see below).
 
 ### Enforcement
 
@@ -237,11 +276,28 @@ Unrecognised values abort at startup rather than defaulting to off: `REQUIRE_AUT
 under a `== "true"` comparison is a security control disabled by a typo, with no signal
 anywhere.
 
+**A delegation moves the trust anchor, and that is the cost of the escape hatch.** Under
+`ciforge-pinned`, what a run may use is decided by anyone, or any token, with write access
+to `pytorch/ciforge`, not by review here. Protecting ciforge's `main` would not narrow
+that: a `workflow_dispatch` on any branch reads that branch's file. What still bounds such
+a run:
+
+- the pinned file passes the same schema and global ceilings as a manifest here: deadline,
+  input and output limits, harness flags;
+- the model is limited by the sigv4-proxy role to `us.anthropic.*` inference profiles;
+- private repositories are reachable only through `kube.PRIVATE_REPOS` and the git-proxy
+  allowlist, which name only `pytorch/ciforge`;
+- effects are applied with the calling job's own token, which writes only where that job
+  already could;
+- a delegation admits only write-gated triggers, so a pull request cannot write the
+  manifest it is judged by. PR-triggered review keeps using `ciforge-pr-review`.
+
 ### The signing keys
 
 The dispatcher holds create-claim RBAC, so it is the component that must not be able to
-reach the internet — its NetworkPolicy allows DNS and the Kubernetes API and nothing
-else. GitHub's signing keys therefore arrive as a mounted ConfigMap, refreshed every six
+reach the internet — its NetworkPolicy allows DNS, the Kubernetes API, task pods'
+sandboxd and git-proxy's contents port, and nothing else. The git-proxy port serves one
+file path for pinned manifests, not a general way out. GitHub's signing keys therefore arrive as a mounted ConfigMap, refreshed every six
 hours by a CronJob (`kubernetes/base/oidc.yaml`) whose Role can patch that one named
 object and nothing more.
 
@@ -386,6 +442,13 @@ Two properties do the security work, and neither is the token's own scope:
 - **Read only.** Only the two endpoints `git fetch` uses are routed; `git-receive-pack`
   is not a location and `service=git-receive-pack` is refused, so a token that happens
   to carry write access cannot push through it.
+
+A second server, on `:8081`, serves the dispatcher a pinned manifest: `GET
+/contents/<owner>/<repo>/<40-hex sha>/.github/agent-sandbox/<name>.yaml`, for a
+repository on a second, separate allowlist (`$contents_allowed`), forwarded to the REST
+contents API with the same credential and the same TLS verification. The token must
+therefore be accepted by the REST API for Contents read as well as by git. NetworkPolicy
+admits task pods to `:8080` only and the dispatcher to `:8081` only.
 
 The credential is **not** created by `deploy.sh` — it is a GitHub token, and the deploy
 has no business minting one. Create it out of band:

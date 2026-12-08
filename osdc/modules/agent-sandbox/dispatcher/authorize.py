@@ -7,6 +7,11 @@ Grant from the rest of it. Nothing about the caller's own branch is trusted — 
 edited in a pull request has no effect until it is merged and deployed, which is why the
 client can be untrusted (framework RFC, "How a run works").
 
+The exception is opt-in per manifest: a DELEGATING manifest admits its clients as usual,
+then judges the request against a manifest pinned in the client's own repository at the
+calling workflow's commit (pinned.py). That trusts anyone with write access there, which
+is why a delegation admits only write-gated triggers.
+
 One decision is deliberately NOT here, and you have to read http_api.py for it: if
 `REQUIRE_AUTH` is set to false (a rollback; it ships true), a request carrying no
 Authorization header at all is never shown to this file — `http_api._grant_for` hands it
@@ -24,6 +29,7 @@ from dataclasses import dataclass, field
 
 import harness
 import manifest as manifest_schema
+import pinned
 
 # What an unauthenticated caller gets if REQUIRE_AUTH is rolled back to false.
 # Authenticated callers get their manifest's values instead.
@@ -45,7 +51,8 @@ class Grant:
 
     # "pytorch/ciforge", for the log. The access-control key is `owner` below.
     caller: str
-    # The manifest this run was granted under; empty for the unauthenticated path.
+    # The manifest this run was granted under; empty for the unauthenticated path. For a
+    # pinned manifest, `<delegation>/<name>`.
     manifest: str
     workflow_ref: str
     clone_repo: str
@@ -77,6 +84,8 @@ class Grant:
     # shape).
     harness: str = "builtin"
     harness_args: tuple = ()
+    # The client-repository commit a pinned manifest was read at; empty for a deployed one.
+    manifest_sha: str = ""
 
     @property
     def owner(self) -> str:
@@ -84,9 +93,13 @@ class Grant:
 
         Repository alone is not enough: a token one manifest admits (a pull_request run
         under ciforge-pr-review) must not read results produced under another
-        (ciforge-experiments) just because both list the same repository.
+        (ciforge-experiments) just because both list the same repository. A pinned
+        manifest adds its commit: two branches can carry different files of one name.
         """
-        return f"{self.caller}:{self.manifest}" if self.manifest else self.caller
+        if not self.manifest:
+            return self.caller
+        at = f"@{self.manifest_sha}" if self.manifest_sha else ""
+        return f"{self.caller}:{self.manifest}{at}"
 
 
 # `.github/workflows/<file>@<git ref or commit sha>`. The file may not contain `@` or
@@ -94,6 +107,7 @@ class Grant:
 # (read as listed.yml) nor a branch named `feature@v2` (split in the wrong place) confuses
 # which file is being named.
 _WORKFLOW_REF_RE = re.compile(r"(\.github/workflows/[^@/]+\.ya?ml)@(?:refs/.+|[0-9a-f]{40})")
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def _workflow_path(ref: str, prefix: str) -> str | None:
@@ -155,15 +169,54 @@ def admit(manifest, claims: dict):
     return client
 
 
+def _pinned(delegation, name: str, claims: dict):
+    """The manifest `name` pinned under `delegation` for this token, and the client and
+    commit it was read at. Raises Denied, or pinned.Unavailable when it cannot be read."""
+    if not manifest_schema.NAME_RE.fullmatch(name):
+        raise Denied(f"pinned manifest name {name!r} does not match {manifest_schema.NAME_RE.pattern}")
+    client = admit(delegation, claims)
+    # The commit of the file the calling job is defined in. admit() has put that file
+    # inside the client repository, so the manifest is read from the same tree.
+    sha = claims.get("job_workflow_sha")
+    if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha):
+        raise Denied("token carries no job_workflow_sha to read a pinned manifest at")
+    path = f"{delegation.path}/{name}.yaml"
+    try:
+        manifest = pinned.load(client.repository, sha, path, name)
+    except manifest_schema.ManifestError as exc:
+        raise Denied(f"pinned manifest: {exc}") from None
+    # Consistency, not the bound: the two admit() calls already confine this request to
+    # the client and triggers both admit. These keep the file saying what it can grant.
+    if manifest.clients != (client,):
+        raise Denied(f"pinned manifest {path} must list exactly one client, {client.repository}, with its ids")
+    if not manifest.triggers <= delegation.triggers:
+        raise Denied(
+            f"pinned manifest {path} lists triggers {sorted(manifest.triggers - delegation.triggers)} "
+            f"that {delegation.name} does not admit"
+        )
+    admit(manifest, claims)
+    return manifest, client, sha
+
+
 def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
-    """Turn verified OIDC claims plus a request into a Grant, or raise Denied."""
+    """Turn verified OIDC claims plus a request into a Grant, or raise Denied (or
+    pinned.Unavailable, when a pinned manifest cannot be read)."""
     name = request.get("manifest")
     if not isinstance(name, str) or not name:
         raise Denied("the request must name a capability manifest")
-    manifest = manifests.get(name)
+    head, delegated, pinned_name = name.partition("/")
+    manifest = manifests.get(head)
     if manifest is None:
-        raise Denied(f"unknown capability manifest {name!r}")
-    client = admit(manifest, claims)
+        raise Denied(f"unknown capability manifest {head!r}")
+    sha = ""
+    if isinstance(manifest, manifest_schema.Delegation):
+        if not delegated:
+            raise Denied(f"manifest {head} delegates: name a manifest pinned under it, {head}/<name>")
+        manifest, client, sha = _pinned(manifest, pinned_name, claims)
+    elif delegated:
+        raise Denied(f"manifest {head} does not delegate")
+    else:
+        client = admit(manifest, claims)
 
     # The request contributes the prompt, the commit or pull request to read, and a
     # CHOICE among the repositories the manifest allows. It never names a model: http_api
@@ -191,7 +244,7 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
 
     return Grant(
         caller=client.repository,
-        manifest=manifest.name,
+        manifest=name,
         workflow_ref=claims.get("workflow_ref") or "",
         clone_repo=repo,
         model=manifest.model,
@@ -208,4 +261,5 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         # The manifest's first: a caller's last flag cannot take one of them as its value,
         # and Claude Code adds up repeated --disallowedTools, so a caller cannot undo them.
         harness_args=manifest.harness_args + harness_args,
+        manifest_sha=sha,
     )

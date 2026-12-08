@@ -39,6 +39,7 @@ configMapGenerator:
         osdc.io/module: agent-sandbox
     files:
       - capabilities/ciforge-experiments.yaml
+      - capabilities/ciforge-pinned.yaml
       - capabilities/ciforge-pr-review.yaml
       - capabilities/osdc-integration-test.yaml
       - capabilities/osdc-integration-test-claude-code.yaml
