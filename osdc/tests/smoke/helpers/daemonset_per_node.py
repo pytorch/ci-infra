@@ -230,19 +230,21 @@ def assert_daemonset_every_node_ready(
         uncovered: list[str] = []
         for node in targets:
             covered = False
+            node_failing = False
             seen = []
             for pod in pods_by_node.get(node, []):
                 failure = _failing_init_container(pod, init_container_name)
                 current = pod.get("metadata", {}).get("labels", {}).get("controller-revision-hash") == revision_hash
                 if failure is not None and current:
                     failing.append((node, pod, *failure))
+                    node_failing = True
                 elif failure is not None:
                     seen.append(f"{_describe_pod(pod, revision_hash)} init container {failure[0]} {failure[1]}")
                 elif _is_ready_at(pod, revision_hash):
                     covered = True
                 else:
                     seen.append(_describe_pod(pod, revision_hash))
-            if not covered:
+            if not covered and not node_failing:
                 uncovered.append(f"  {node}: {'; '.join(seen) or 'no pod'}")
 
         if failing:
@@ -252,7 +254,10 @@ def assert_daemonset_every_node_ready(
                 raise AssertionError(
                     f"daemonset/{name}: {len(failing)} failing init container(s); confirming on a fresh read"
                 )
-            raise _InitContainerFailedError(_failure_report(name, namespace, failing if final_attempt else confirmed))
+            report = _failure_report(name, namespace, failing)
+            if uncovered:
+                report += f"\nalso without a Ready pod at revision {revision_hash}:\n" + "\n".join(uncovered)
+            raise _InitContainerFailedError(report)
         state["failing"] = frozenset()
 
         assert not uncovered, (

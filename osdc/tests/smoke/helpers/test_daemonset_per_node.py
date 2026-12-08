@@ -340,6 +340,20 @@ class TestFailureConfirmation:
         assert "FAILED: modprobe -r nfsd" in message
         assert "confirming" not in message
 
+    def test_confirmed_failure_reports_every_current_failure_and_uncovered_node(self) -> None:
+        cluster = FakeCluster(
+            [_node("a"), _node("b"), _node("c")],
+            [_pod("a", ready=False, init_state=CRASHLOOP), _pod("b"), _pod("c", ready=False)],
+        )
+        cluster.on_read = [_noop, _set_pod(1, _pod("b", ready=False, init_state=CRASHLOOP))]
+        message, sleep = _fails(cluster)
+        assert sleep.call_count == 1
+        assert "init container failing on 2 node(s)" in message
+        assert "node a" in message
+        assert "node b" in message
+        assert "also without a Ready pod" in message
+        assert "c: pod" in message
+
 
 class TestStaleRevisionFailure:
     def test_failing_old_pod_replaced_by_ready_current_pod(self) -> None:

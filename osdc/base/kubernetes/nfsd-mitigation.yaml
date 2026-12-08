@@ -160,8 +160,12 @@ data:
       pattern="${words[1]:-}"
       # kmod matches install rules as fnmatch(3) patterns and also honours a
       # rule for the alias the kernel requests (fs-nfsd, shown as fs_nfsd).
-      # The pattern stays unquoted so [[ ]] matches it as a glob.
-      if [[ nfsd == $pattern || fs_nfsd == $pattern || fs-nfsd == $pattern ]]; then
+      # The pattern stays unquoted so [[ ]] matches it as a glob; its
+      # parentheses are escaped because [[ ]] always applies extglob syntax,
+      # which fnmatch(3) treats as literal characters.
+      glob="${pattern//(/\\(}"
+      glob="${glob//)/\\)}"
+      if [[ nfsd == $glob || fs_nfsd == $glob || fs-nfsd == $glob ]]; then
         if [ "${#words[@]}" -ne 3 ] || [ "${words[2]}" != "/bin/false" ]; then
           fail "modprobe config holds another nfsd install rule: '${line}'"
         fi
@@ -205,7 +209,7 @@ spec:
       annotations:
         # sha256 of disable-nfsd.sh, enforced by test_nfsd_mitigation.py, so
         # every script change rolls the DaemonSet and re-runs the check on each node.
-        nfsd-mitigation.osdc.io/script-sha256: "13c15c78eb419ab0e4baeab62d046b8e13b28d6b518280d7e9fcfd5b188c55be"
+        nfsd-mitigation.osdc.io/script-sha256: "dc200389616c0d5b217b9372b120ac5abbee9410bb4f0d2a393ed0ab7bfccd17"
 
     spec:
       hostPID: true

@@ -265,7 +265,17 @@ class TestScriptMitigates:
         assert not node.conf.is_symlink()
         assert target.read_text() == "install nfsd /bin/false\n"
 
-    @pytest.mark.parametrize("rule", ["install nfs /bin/true", "install nfsv4 /bin/true", "install nfs[d] /bin/false"])
+    @pytest.mark.parametrize(
+        "rule",
+        [
+            "install nfs /bin/true",
+            "install nfsv4 /bin/true",
+            "install nfs[d] /bin/false",
+            # fnmatch(3) reads extglob syntax literally, so kmod never applies these to nfsd.
+            "install !(foo) /bin/true",
+            "install @(nfsd) /bin/true",
+        ],
+    )
     def test_unrelated_or_blocking_install_rule_allowed(self, node: Node, rule: str) -> None:
         node.modprobe_d.mkdir(parents=True)
         (node.modprobe_d / "00-nfs.conf").write_text(f"{rule}\n")
