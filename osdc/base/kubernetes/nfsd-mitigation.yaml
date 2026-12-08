@@ -1,0 +1,278 @@
+# nfsd Module Mitigation DaemonSet (CVE-2026-99362)
+#
+# Heap overflow in the Linux kernel NFS server (nfsd), reachable over the
+# network on any host running an NFS server. Fixed in kernel6.12
+# 6.12.115-140.213 and kernel 6.1.190-237.446 (ALAS2023-2026-3539,
+# ALAS2023-2026-3540). OSDC uses no NFS server or client.
+#
+# AL2023 ships nfsd as a loadable module (CONFIG_NFSD=m); no module depends on
+# it. The script writes /etc/modprobe.d/disable-nfsd.conf
+# (install nfsd /bin/false), unloads nfsd if it is loaded and unused, and
+# verifies the block on the host. The NFS client modules (sunrpc, lockd,
+# grace, nfs, nfsv4) stay loadable.
+#
+# Differences from algif-mitigation.yaml / dirtyfrag-mitigation.yaml:
+#   - No startup taint, no taint-remover, no ServiceAccount or RBAC. A failing
+#     pod never keeps a new node unschedulable.
+#   - Fail closed: the init container exits non-zero when the block cannot be
+#     verified (for example nfsd in use by a running server), so the pod never
+#     becomes Ready. A Ready pod means the block was verified on that node when
+#     the pod started. The per-node smoke check names nodes without one.
+#
+# A failing node is replaced, never repaired in place, and nfsd is never
+# force-unloaded:
+#   - Karpenter node: kubectl cordon, kubectl drain, kubectl delete node
+#     (Karpenter deletes its NodeClaim and provisions a replacement).
+#   - Base (ASG-managed) node: kubectl cordon, kubectl drain, then
+#     aws autoscaling terminate-instance-in-auto-scaling-group
+#       --instance-id <id> --no-should-decrement-desired-capacity
+#   Then re-run the deploy workflow.
+#
+# REMOVE this DaemonSet once every node of every OSDC cluster runs kernel6.12
+# 6.12.115-140.213+ (or kernel 6.1.190-237.446+): base nodes, the Karpenter
+# and BuildKit fleets, and custom-AMI fleets such as the gVisor agent-sandbox
+# AMI after a rebake from a fixed EKS image. An AMI pin bump alone is not
+# enough. The override file stays on each node until the node is replaced.
+# Track: https://explore.alas.aws.amazon.com/CVE-2026-99362.html
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nfsd-mitigation-script
+  namespace: kube-system
+data:
+  disable-nfsd.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    echo "=== nfsd Mitigation (CVE-2026-99362) ==="
+    echo "Node: $(hostname 2>/dev/null || echo 'unknown')"
+    echo "Date: $(date)"
+    echo ""
+
+    # NFSD_MITIGATION_ROOT is set only by the offline unit tests; the
+    # DaemonSet passes no environment, so on a node every path is the host's.
+    HOST_ROOT="${NFSD_MITIGATION_ROOT:-}"
+    MODPROBE_DIR="${HOST_ROOT}/etc/modprobe.d"
+    MODPROBE_FILE="${MODPROBE_DIR}/disable-nfsd.conf"
+    SYS_MODULE_DIR="${HOST_ROOT}/sys/module/nfsd"
+
+    DESIRED_CONTENT='# CVE-2026-99362: heap overflow in the Linux kernel NFS server (nfsd).
+    # Refuses every load of nfsd. NFS client modules stay loadable.
+    # Managed by the nfsd-mitigation DaemonSet (osdc/base/kubernetes/nfsd-mitigation.yaml).
+    install nfsd /bin/false
+    '
+
+    fail() {
+      echo "" >&2
+      echo "FAILED: $*" >&2
+      echo "This node is NOT mitigated against CVE-2026-99362." >&2
+      echo "Replace the node: cordon, drain and delete it (Karpenter or its ASG" >&2
+      echo "replaces it). Never force-unload nfsd." >&2
+      exit 1
+    }
+
+    tmp_file=""
+    cleanup() {
+      if [ -n "$tmp_file" ]; then
+        rm -f -- "$tmp_file"
+      fi
+    }
+    trap cleanup EXIT
+
+    # =========================================================================
+    # Step 1: write the override whenever its content differs
+    # =========================================================================
+    mkdir -p -- "$MODPROBE_DIR"
+    current_content=""
+    if [ -f "$MODPROBE_FILE" ] && [ ! -L "$MODPROBE_FILE" ]; then
+      current_content="$(cat -- "$MODPROBE_FILE"; printf x)"
+      current_content="${current_content%x}"
+    fi
+    if [ -f "$MODPROBE_FILE" ] && [ ! -L "$MODPROBE_FILE" ] && [ "$current_content" = "$DESIRED_CONTENT" ]; then
+      echo "[1/3] $MODPROBE_FILE is up to date."
+    else
+      if [ -d "$MODPROBE_FILE" ]; then
+        fail "$MODPROBE_FILE is a directory"
+      fi
+      # The temp name does not end in .conf, so modprobe never reads a partial file.
+      tmp_file="$(mktemp -- "${MODPROBE_DIR}/.disable-nfsd.tmp.XXXXXX")"
+      printf '%s' "$DESIRED_CONTENT" >"$tmp_file"
+      chmod 0644 -- "$tmp_file"
+      mv -f -- "$tmp_file" "$MODPROBE_FILE"
+      tmp_file=""
+      echo "[1/3] Wrote $MODPROBE_FILE."
+    fi
+
+    # =========================================================================
+    # Step 2: unload nfsd if it is loaded (never forced)
+    # =========================================================================
+    loaded_modules="$(lsmod)" || fail "lsmod failed; cannot tell whether nfsd is loaded"
+    nfsd_loaded=false
+    while read -r module _; do
+      if [ "$module" = "nfsd" ]; then
+        nfsd_loaded=true
+      fi
+    done <<<"$loaded_modules"
+    if [ "$nfsd_loaded" = true ]; then
+      echo "[2/3] nfsd is loaded; unloading (modprobe -r nfsd)..."
+      if ! modprobe -r nfsd; then
+        fail "nfsd is loaded and could not be unloaded (in use by a running NFS server?)"
+      fi
+      echo "  Unloaded."
+    else
+      echo "[2/3] nfsd is not loaded."
+    fi
+
+    # =========================================================================
+    # Step 3: verify the block on the host
+    # =========================================================================
+    echo "[3/3] Verifying..."
+    kernel_release="$(uname -r)" || fail "uname -r failed"
+    modules_builtin="${HOST_ROOT}/lib/modules/${kernel_release}/modules.builtin"
+    if [ ! -f "$modules_builtin" ]; then
+      fail "$modules_builtin not found; cannot prove nfsd is not built into the kernel"
+    fi
+    nfsd_builtin=false
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        nfsd.ko | nfsd.ko.* | */nfsd.ko | */nfsd.ko.*) nfsd_builtin=true ;;
+      esac
+    done <"$modules_builtin"
+    if [ "$nfsd_builtin" = true ]; then
+      fail "nfsd is built into kernel ${kernel_release}; a modprobe override cannot block it"
+    fi
+    echo "  nfsd is not built into kernel ${kernel_release}."
+
+    if [ -e "$SYS_MODULE_DIR" ]; then
+      fail "/sys/module/nfsd is present; nfsd is still loaded"
+    fi
+    echo "  /sys/module/nfsd is absent."
+
+    showconfig="$(modprobe --showconfig)" || fail "modprobe --showconfig failed"
+    override_found=false
+    while IFS= read -r line; do
+      read -r -a words <<<"$line"
+      if [ "${words[0]:-}" != "install" ]; then
+        continue
+      fi
+      pattern="${words[1]:-}"
+      # kmod matches install rules as fnmatch(3) patterns and also honours a
+      # rule for the alias the kernel requests (fs-nfsd, shown as fs_nfsd).
+      # The pattern stays unquoted so [[ ]] matches it as a glob; its
+      # parentheses are escaped because [[ ]] always applies extglob syntax,
+      # which fnmatch(3) treats as literal characters.
+      glob="${pattern//(/\\(}"
+      glob="${glob//)/\\)}"
+      if [[ nfsd == $glob || fs_nfsd == $glob || fs-nfsd == $glob ]]; then
+        if [ "${#words[@]}" -ne 3 ] || [ "${words[2]}" != "/bin/false" ]; then
+          fail "modprobe config holds another nfsd install rule: '${line}'"
+        fi
+        if [ "$pattern" = "nfsd" ]; then
+          override_found=true
+        fi
+      fi
+    done <<<"$showconfig"
+    if [ "$override_found" != true ]; then
+      fail "modprobe --showconfig does not hold 'install nfsd /bin/false'"
+    fi
+    echo "  modprobe config refuses nfsd."
+
+    echo ""
+    echo "=== nfsd mitigation verified ==="
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nfsd-mitigation
+  namespace: kube-system
+  labels:
+    app: nfsd-mitigation
+    app.kubernetes.io/name: nfsd-mitigation
+    app.kubernetes.io/component: node-configuration
+spec:
+  selector:
+    matchLabels:
+      app: nfsd-mitigation
+
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: "25%"
+
+  template:
+    metadata:
+      labels:
+        app: nfsd-mitigation
+      annotations:
+        # sha256 of disable-nfsd.sh, enforced by test_nfsd_mitigation.py, so
+        # every script change rolls the DaemonSet and re-runs the check on each node.
+        nfsd-mitigation.osdc.io/script-sha256: "dc200389616c0d5b217b9372b120ac5abbee9410bb4f0d2a393ed0ab7bfccd17"
+
+    spec:
+      hostPID: true
+      automountServiceAccountToken: false
+
+      priorityClassName: system-node-critical
+
+      # Run on ALL nodes (base infra + Karpenter-managed: ARC, BuildKit, GPU, H100, B200)
+      tolerations:
+        - operator: Exists
+
+      # NO nodeSelector — must run on every node in the cluster
+
+      initContainers:
+        - name: disable-nfsd
+          # AL2023 userland: the host's nsenter is glibc-linked and does not run from a musl image.
+          image: public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:3e7b0ffe7af430d7af252a12ecb419209afb008e3a3552fab7474ae3e513bbda
+          command: ["/bin/bash", "-c"]
+          args:
+            # hostPID exposes PID 1; nsenter -m runs the script in the host's
+            # mount namespace so modprobe, lsmod and /etc/modprobe.d are the
+            # host's. stdin is read from the ConfigMap mount before the switch.
+            - |
+              set -euo pipefail
+              /proc/1/root/usr/bin/nsenter -t 1 -m -- /bin/bash < /scripts/disable-nfsd.sh
+
+          securityContext:
+            privileged: true
+
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+
+      containers:
+        - name: sleep
+          image: public.ecr.aws/docker/library/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+          command:
+            - /bin/sh
+            - -c
+            - "echo 'nfsd mitigation verified. Sleeping...'; trap 'exit 0' TERM INT; sleep infinity & wait"
+
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 50m
+              memory: 64Mi
+
+      volumes:
+        - name: scripts
+          configMap:
+            name: nfsd-mitigation-script
+            defaultMode: 0755

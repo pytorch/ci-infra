@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from helpers import assert_daemonset_healthy, filter_services, run_kubectl
+from helpers import assert_daemonset_every_node_ready, assert_daemonset_healthy, filter_services, run_kubectl
 
 pytestmark = [pytest.mark.live]
 
@@ -73,6 +73,10 @@ class TestBaseDaemonSets:
     def test_nodelocaldns_daemonset(self, all_daemonsets, all_nodes):
         """NodeLocal DNSCache DaemonSet runs on every node."""
         assert_daemonset_healthy(all_daemonsets, all_nodes, NAMESPACE, "node-local-dns")
+
+    def test_nfsd_mitigation(self):
+        """Fail-closed CVE-2026-99362 block: every node needs its own verified, Ready pod."""
+        assert_daemonset_every_node_ready(NAMESPACE, "nfsd-mitigation", init_container_name="disable-nfsd")
 
 
 # ============================================================================
