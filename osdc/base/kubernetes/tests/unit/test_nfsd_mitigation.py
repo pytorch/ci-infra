@@ -6,6 +6,7 @@ modprobe, lsmod and uname commands first on PATH.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
@@ -80,8 +81,24 @@ class TestManifest:
 
     def test_sleep_container_is_unprivileged(self) -> None:
         (sleep,) = _pod_spec()["containers"]
-        assert sleep["securityContext"] == {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True}
+        assert sleep["securityContext"] == {
+            "runAsNonRoot": True,
+            "runAsUser": 65534,
+            "runAsGroup": 65534,
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+            "seccompProfile": {"type": "RuntimeDefault"},
+        }
         assert sleep["resources"]["requests"] == {"cpu": "10m", "memory": "32Mi"}
+
+    def test_script_hash_annotation_matches_script(self) -> None:
+        annotations = _doc("DaemonSet")["spec"]["template"]["metadata"]["annotations"]
+        expected = hashlib.sha256(_script().encode()).hexdigest()
+        assert annotations["nfsd-mitigation.osdc.io/script-sha256"] == expected, (
+            "disable-nfsd.sh changed: set the DaemonSet pod template annotation "
+            f"nfsd-mitigation.osdc.io/script-sha256 to {expected}"
+        )
 
     def test_images_pinned_by_digest(self) -> None:
         spec = _pod_spec()
@@ -248,6 +265,13 @@ class TestScriptMitigates:
         assert not node.conf.is_symlink()
         assert target.read_text() == "install nfsd /bin/false\n"
 
+    @pytest.mark.parametrize("rule", ["install nfs /bin/true", "install nfsv4 /bin/true", "install nfs[d] /bin/false"])
+    def test_unrelated_or_blocking_install_rule_allowed(self, node: Node, rule: str) -> None:
+        node.modprobe_d.mkdir(parents=True)
+        (node.modprobe_d / "00-nfs.conf").write_text(f"{rule}\n")
+        result = node.run()
+        assert result.returncode == 0, result.stdout + result.stderr
+
     def test_loaded_and_unloadable(self, node: Node) -> None:
         node.load_nfsd()
         result = node.run()
@@ -269,6 +293,12 @@ class TestScriptFailsClosed:
     @pytest.mark.parametrize("entry", ["kernel/fs/nfsd/nfsd.ko", "kernel/fs/nfsd/nfsd.ko.zst"])
     def test_built_in(self, node: Node, entry: str) -> None:
         node.builtin.write_text(f"kernel/fs/ext4/ext4.ko\n{entry}\n")
+        result = node.run()
+        assert result.returncode != 0
+        assert "built into kernel" in result.stderr
+
+    def test_built_in_last_line_without_newline(self, node: Node) -> None:
+        node.builtin.write_text("kernel/fs/ext4/ext4.ko\nkernel/fs/nfsd/nfsd.ko")
         result = node.run()
         assert result.returncode != 0
         assert "built into kernel" in result.stderr
@@ -297,6 +327,22 @@ class TestScriptFailsClosed:
         result = node.run()
         assert result.returncode != 0
         assert "another nfsd install rule" in result.stderr
+
+    @pytest.mark.parametrize(
+        "rule",
+        [
+            "install nfs[d] /sbin/modprobe --ignore-install nfsd",
+            "install nfs* /bin/true",
+            "install fs_nfsd /bin/true",
+            "install fs-nfsd /bin/true",
+        ],
+    )
+    def test_override_shadowed_by_pattern_or_alias(self, node: Node, rule: str) -> None:
+        node.modprobe_d.mkdir(parents=True)
+        (node.modprobe_d / "00-nfs.conf").write_text(f"{rule}\n")
+        result = node.run()
+        assert result.returncode != 0
+        assert f"another nfsd install rule: '{rule}'" in result.stderr
 
     def test_showconfig_fails(self, node: Node) -> None:
         result = node.run(STUB_SHOWCONFIG_FAIL="1")

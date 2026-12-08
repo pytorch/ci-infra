@@ -80,10 +80,12 @@ class FakeCluster:
         self.ds_reads = 0
         self.on_read: list = []
         self.calls: list[list[str]] = []
+        self.log_timeouts: list[int] = []
 
     def __call__(self, args: list[str], namespace: str | None = None, timeout: int = 90, *, json_output: bool = True):
         self.calls.append(args)
         if args[0] == "logs":
+            self.log_timeouts.append(timeout)
             return self.logs.get((args[1], "--previous" in args), "")
         resource = args[1]
         if resource == f"daemonset/{NAME}":
@@ -102,6 +104,21 @@ class FakeCluster:
         if resource == "pods":
             return {"items": self.pods}
         raise AssertionError(f"unexpected kubectl call {args}")
+
+
+CRASHLOOP = {"waiting": {"reason": "CrashLoopBackOff"}}
+INITIALIZING = {"waiting": {"reason": "PodInitializing"}}
+
+
+def _set_pod(index: int, pod: dict):
+    def mutate(c: FakeCluster) -> None:
+        c.pods[index] = pod
+
+    return mutate
+
+
+def _noop(c: FakeCluster) -> None:
+    return None
 
 
 def _run(cluster: FakeCluster, delays: list[float] | None = None) -> MagicMock:
@@ -279,3 +296,83 @@ class TestFails:
         cluster.on_read = [lambda c: None, start_deleting]
         sleep = _run(cluster)
         assert sleep.call_count == 1
+
+
+class TestFailureConfirmation:
+    def test_transient_failure_after_earlier_retry_gets_second_read(self) -> None:
+        cluster = FakeCluster([_node("a"), _node("b")], [_pod("a", ready=False, init_state=INITIALIZING), _pod("b")])
+
+        def start_deleting(c: FakeCluster) -> None:
+            c.nodes[0] = _node("a", deleting=True)
+
+        cluster.on_read = [_noop, _set_pod(0, _pod("a", ready=False, init_state=CRASHLOOP)), start_deleting]
+        sleep = _run(cluster)
+        assert sleep.call_count == 2
+        assert cluster.log_timeouts == []
+
+    def test_failure_on_two_consecutive_reads_after_retry_fails_fast(self) -> None:
+        failing = _pod("a", ready=False, init_state=CRASHLOOP)
+        cluster = FakeCluster([_node("a")], [_pod("a", ready=False, init_state=INITIALIZING)])
+        cluster.on_read = [_noop, _set_pod(0, failing)]
+        cluster.logs[(failing["metadata"]["name"], False)] = "FAILED: nfsd still loaded"
+        message, sleep = _fails(cluster)
+        assert sleep.call_count == 2 < len(DELAYS)
+        assert "FAILED: nfsd still loaded" in message
+        assert "confirming" not in message
+
+    def test_no_retries_fails_at_once_with_log(self) -> None:
+        pod = _pod("a", ready=False, init_state=CRASHLOOP)
+        cluster = FakeCluster([_node("a")], [pod])
+        cluster.logs[(pod["metadata"]["name"], False)] = "FAILED: nfsd is built into kernel"
+        message, sleep = _fails(cluster, delays=[])
+        sleep.assert_not_called()
+        assert "FAILED: nfsd is built into kernel" in message
+        assert cluster.ds_reads == 1
+
+    def test_failure_first_seen_on_final_attempt_reports_log(self) -> None:
+        failing = _pod("a", ready=False, init_state=CRASHLOOP)
+        cluster = FakeCluster([_node("a")], [_pod("a", ready=False, init_state=INITIALIZING)])
+        cluster.on_read = [_noop] * len(DELAYS) + [_set_pod(0, failing)]
+        cluster.logs[(failing["metadata"]["name"], False)] = "FAILED: modprobe -r nfsd"
+        message, sleep = _fails(cluster)
+        assert sleep.call_count == len(DELAYS)
+        assert "init container failing on 1 node(s)" in message
+        assert "FAILED: modprobe -r nfsd" in message
+        assert "confirming" not in message
+
+
+class TestStaleRevisionFailure:
+    def test_failing_old_pod_replaced_by_ready_current_pod(self) -> None:
+        old = _pod("a", revision="hash-old", ready=False, init_state=CRASHLOOP, name="old-a")
+        cluster = FakeCluster([_node("a")], [old])
+        cluster.on_read = [_noop, _set_pod(0, _pod("a"))]
+        sleep = _run(cluster)
+        assert sleep.call_count == 1
+        assert cluster.log_timeouts == []
+
+    def test_failing_old_pod_never_replaced_names_node_and_pod(self) -> None:
+        old = _pod("a", revision="hash-old", ready=False, init_state=CRASHLOOP, name="old-a")
+        cluster = FakeCluster([_node("a")], [old])
+        message, sleep = _fails(cluster)
+        assert sleep.call_count == len(DELAYS)
+        assert "1 of 1 node(s)" in message
+        assert "a: pod old-a" in message
+        assert f"revision hash-old, want {CURRENT}" in message
+        assert "init container disable-nfsd waiting: CrashLoopBackOff" in message
+        assert cluster.log_timeouts == []
+
+
+class TestFleetWideFailure:
+    def test_logs_fetched_for_first_five_only(self) -> None:
+        names = [f"n{i}" for i in range(7)]
+        pods = [_pod(n, ready=False, init_state=CRASHLOOP) for n in names]
+        cluster = FakeCluster([_node(n) for n in names], pods)
+        for pod in pods:
+            cluster.logs[(pod["metadata"]["name"], False)] = f"log of {pod['metadata']['name']}"
+        message, _ = _fails(cluster, delays=[])
+        assert "init container failing on 7 node(s)" in message
+        for pod in pods:
+            assert f"pod {pod['metadata']['name']}, init container disable-nfsd" in message
+        assert cluster.log_timeouts == [30] * 5
+        assert message.count("log of ") == 5
+        assert "logs omitted for 2 more failing pod(s)" in message

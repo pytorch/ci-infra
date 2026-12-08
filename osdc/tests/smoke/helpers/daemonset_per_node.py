@@ -31,6 +31,10 @@ _FAILING_WAIT_REASONS = frozenset(
 )
 
 _LOG_TAIL_LINES = 100
+_LOG_TIMEOUT_SECONDS = 30
+# A fleet-wide failure names every pod but fetches logs for only this many, so
+# the report is not delayed by two kubectl calls per failing pod.
+_MAX_FAILURE_LOGS = 5
 
 
 class _InitContainerFailedError(Exception):
@@ -128,13 +132,33 @@ def _init_container_log(namespace: str, pod_name: str, container: str) -> str:
     for extra in ([], ["--previous"]):
         args = ["logs", pod_name, "-c", container, f"--tail={_LOG_TAIL_LINES}", *extra]
         try:
-            log = run_kubectl(args, namespace=namespace, json_output=False)
+            log = run_kubectl(args, namespace=namespace, timeout=_LOG_TIMEOUT_SECONDS, json_output=False)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             errors.append(f"kubectl {' '.join(args)}: {(getattr(e, 'stderr', '') or str(e)).strip()}")
             continue
         if isinstance(log, str) and log.strip():
             return log
     return "(no init container log: " + ("; ".join(errors) or "empty") + ")"
+
+
+def _failure_key(pod: dict, container: str) -> tuple[str, str]:
+    meta = pod.get("metadata", {})
+    return meta.get("uid") or meta.get("name", ""), container
+
+
+def _failure_report(name: str, namespace: str, failing: list[tuple[str, dict, str, str]]) -> str:
+    details = []
+    for index, (node, pod, container, why) in enumerate(failing):
+        pod_name = pod["metadata"]["name"]
+        header = f"--- node {node}, pod {pod_name}, init container {container} {why}"
+        if index < _MAX_FAILURE_LOGS:
+            details.append(f"{header}:\n{_init_container_log(namespace, pod_name, container)}")
+        else:
+            details.append(header)
+    omitted = len(failing) - _MAX_FAILURE_LOGS
+    if omitted > 0:
+        details.append(f"(logs omitted for {omitted} more failing pod(s))")
+    return f"daemonset/{name}: init container failing on {len(failing)} node(s):\n" + "\n".join(details)
 
 
 def assert_daemonset_every_node_ready(
@@ -154,9 +178,12 @@ def assert_daemonset_every_node_ready(
     unlabeled nodes are checked.
 
     Missing or not-yet-Ready pods (new nodes, rollouts, image pulls) are waited
-    for with ``retry_with_backoff``. A failing init container is never accepted:
-    once a second live read confirms it, the assertion fails at once with the
-    container's log instead of waiting out the backoff.
+    for with ``retry_with_backoff``. A failing init container on a pod of the
+    current revision is never accepted: once two consecutive live reads show it
+    (or on the final attempt), the assertion fails at once with the container's
+    log instead of waiting out the backoff. A failing pod of an older revision
+    is left to the rolling update: its node stays uncovered until a Ready pod of
+    the current revision replaces it.
 
     Args:
         namespace: Namespace of the DaemonSet.
@@ -170,11 +197,11 @@ def assert_daemonset_every_node_ready(
             revision, or every failing init container with its log.
     """
     schedule = BACKOFF_DELAYS if delays is None else delays
-    attempt = {"n": 0}
+    state: dict = {"attempts": 0, "failing": frozenset()}
 
     def check() -> None:
-        first_attempt = attempt["n"] == 0
-        attempt["n"] += 1
+        state["attempts"] += 1
+        final_attempt = state["attempts"] == len(schedule) + 1
 
         ds = _kubectl_json(["get", f"daemonset/{name}"], namespace=namespace)
         generation = ds["metadata"].get("generation", 0)
@@ -206,9 +233,11 @@ def assert_daemonset_every_node_ready(
             seen = []
             for pod in pods_by_node.get(node, []):
                 failure = _failing_init_container(pod, init_container_name)
-                if failure is not None:
+                current = pod.get("metadata", {}).get("labels", {}).get("controller-revision-hash") == revision_hash
+                if failure is not None and current:
                     failing.append((node, pod, *failure))
-                    seen.append(f"pod {pod['metadata'].get('name')} init container {failure[0]} {failure[1]}")
+                elif failure is not None:
+                    seen.append(f"{_describe_pod(pod, revision_hash)} init container {failure[0]} {failure[1]}")
                 elif _is_ready_at(pod, revision_hash):
                     covered = True
                 else:
@@ -217,18 +246,14 @@ def assert_daemonset_every_node_ready(
                 uncovered.append(f"  {node}: {'; '.join(seen) or 'no pod'}")
 
         if failing:
-            if first_attempt and schedule:
+            confirmed = [f for f in failing if _failure_key(f[1], f[2]) in state["failing"]]
+            if not confirmed and not final_attempt:
+                state["failing"] = frozenset(_failure_key(pod, container) for _, pod, container, _ in failing)
                 raise AssertionError(
                     f"daemonset/{name}: {len(failing)} failing init container(s); confirming on a fresh read"
                 )
-            details = []
-            for node, pod, container, why in failing:
-                pod_name = pod["metadata"]["name"]
-                log = _init_container_log(namespace, pod_name, container)
-                details.append(f"--- node {node}, pod {pod_name}, init container {container} {why}:\n{log}")
-            raise _InitContainerFailedError(
-                f"daemonset/{name}: init container failing on {len(failing)} node(s):\n" + "\n".join(details)
-            )
+            raise _InitContainerFailedError(_failure_report(name, namespace, failing if final_attempt else confirmed))
+        state["failing"] = frozenset()
 
         assert not uncovered, (
             f"daemonset/{name}: {len(uncovered)} of {len(targets)} node(s) have no Ready pod "

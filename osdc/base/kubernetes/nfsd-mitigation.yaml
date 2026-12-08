@@ -135,7 +135,7 @@ data:
       fail "$modules_builtin not found; cannot prove nfsd is not built into the kernel"
     fi
     nfsd_builtin=false
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
         nfsd.ko | nfsd.ko.* | */nfsd.ko | */nfsd.ko.*) nfsd_builtin=true ;;
       esac
@@ -154,11 +154,20 @@ data:
     override_found=false
     while IFS= read -r line; do
       read -r -a words <<<"$line"
-      if [ "${words[0]:-}" = "install" ] && [ "${words[1]:-}" = "nfsd" ]; then
+      if [ "${words[0]:-}" != "install" ]; then
+        continue
+      fi
+      pattern="${words[1]:-}"
+      # kmod matches install rules as fnmatch(3) patterns and also honours a
+      # rule for the alias the kernel requests (fs-nfsd, shown as fs_nfsd).
+      # The pattern stays unquoted so [[ ]] matches it as a glob.
+      if [[ nfsd == $pattern || fs_nfsd == $pattern || fs-nfsd == $pattern ]]; then
         if [ "${#words[@]}" -ne 3 ] || [ "${words[2]}" != "/bin/false" ]; then
           fail "modprobe config holds another nfsd install rule: '${line}'"
         fi
-        override_found=true
+        if [ "$pattern" = "nfsd" ]; then
+          override_found=true
+        fi
       fi
     done <<<"$showconfig"
     if [ "$override_found" != true ]; then
@@ -193,6 +202,10 @@ spec:
     metadata:
       labels:
         app: nfsd-mitigation
+      annotations:
+        # sha256 of disable-nfsd.sh, enforced by test_nfsd_mitigation.py, so
+        # every script change rolls the DaemonSet and re-runs the check on each node.
+        nfsd-mitigation.osdc.io/script-sha256: "13c15c78eb419ab0e4baeab62d046b8e13b28d6b518280d7e9fcfd5b188c55be"
 
     spec:
       hostPID: true
@@ -236,8 +249,15 @@ spec:
             - "echo 'nfsd mitigation verified. Sleeping...'; trap 'exit 0' TERM INT; sleep infinity & wait"
 
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
 
           resources:
             requests:
