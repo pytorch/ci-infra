@@ -432,11 +432,14 @@ clusters:
       # us-east-2 H100 capacity reservations (p5.48xlarge, 8× H100 each):
       #   cr-0c3f05dffb85ed832 — 1 node  (us-east-2c, ends 2026-12-15)
       #   cr-074232b88fcfc092d — 3 nodes (us-east-2b, 2026-10-23 → 2026-12-18)
-      # Total: 4 nodes, 32 H100 GPUs. arc-runners-h100/defs/*.yaml
-      # max_runners are sized assuming this count.
+      #   cr-010e3cabc881b1702 — 4 nodes (us-east-2a, 2026-12-14 → 2027-02-01)
+      # 4 nodes (32 H100 GPUs) at a time, apart from the short overlap in
+      # mid-December. arc-runners-h100/defs/*.yaml max_runners are sized for 4.
+      # Karpenter only uses a reservation once it is active.
       capacity_reservation_ids:
         - cr-0c3f05dffb85ed832
         - cr-074232b88fcfc092d
+        - cr-010e3cabc881b1702
     nodepools-b200:
       # us-east-2 B200 capacity reservation (p6-b200.48xlarge, 8× B200 each).
       # One reserved node total = 8 B200 GPUs. arc-runners-b200/defs/*.yaml
