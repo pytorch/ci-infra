@@ -1,0 +1,131 @@
+# Windows Registry Mirror Configuration
+# Points Windows containerd's registry mirrors at Harbor, mirroring the Linux
+# base/kubernetes/registry-mirror-config.yaml. Windows needs its own version:
+#  - containerd v2 on Windows uses the `io.containerd.cri.v1.images` plugin name
+#    and a Windows path for `config_path` (the 2.x default is a Linux
+#    colon-separated list that is invalid on Windows — containerd#12808).
+#  - Newly added certs.d/<registry>/ subdirs are NOT picked up while containerd
+#    is running, so containerd must be restarted once after writing them.
+# Runs only on Windows nodes (os=windows taint tolerated), so other clusters and
+# Linux nodes are unaffected.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: registry-mirror-windows-script
+  namespace: kube-system
+data:
+  configure.ps1: |
+    $ErrorActionPreference = 'Stop'
+    $cfg    = 'C:\Program Files\containerd\config.toml'
+    $certsd = 'C:\ProgramData\containerd\certs.d'
+    $marker = 'C:\ProgramData\containerd\.registry-mirror-configured'
+    $nodeip = $env:NODE_IP
+    $port   = $env:HARBOR_PORT
+    $hosts  = 'C:\Windows\System32\drivers\etc\hosts'
+
+    if (Test-Path $marker) { Write-Output 'registry mirror already configured; skipping'; exit 0 }
+
+    # 1. Enable certs.d/hosts.toml: set config_path on the images registry plugin.
+    $c = Get-Content $cfg -Raw
+    $pat = "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''"
+    if ($c -match $pat) {
+      $c = $c -replace $pat, ('${1}' + "'" + $certsd + "'")
+      Set-Content -Path $cfg -Value $c -NoNewline
+      Write-Output "set config_path = $certsd"
+    } else {
+      Write-Output 'config_path already non-empty; leaving as-is'
+    }
+
+    # 2. Resolve `harbor` to this node's IP (NodePort listener is on the node IP).
+    if (-not (Select-String -Path $hosts -Pattern ' harbor' -Quiet)) { Add-Content $hosts "$nodeip harbor" }
+
+    # 3. Per-registry hosts.toml (mirror first -> Harbor, upstream fallback).
+    $regs = @{
+      'docker.io'         = 'dockerhub-cache'
+      'mcr.microsoft.com' = 'mcr-cache'
+      'ghcr.io'           = 'ghcr-cache'
+      'nvcr.io'           = 'nvcr-cache'
+      'quay.io'           = 'quay-cache'
+      'registry.k8s.io'   = 'k8s-cache'
+      'public.ecr.aws'    = 'ecr-public-cache'
+    }
+    foreach ($reg in $regs.Keys) {
+      $d = Join-Path $certsd $reg
+      New-Item -ItemType Directory -Force -Path $d | Out-Null
+      $toml = @"
+    server = "https://$reg"
+
+    [host."http://harbor:$port/v2/$($regs[$reg])"]
+      capabilities = ["pull", "resolve"]
+      skip_verify = true
+      override_path = true
+
+    [host."https://$reg"]
+      capabilities = ["pull", "resolve"]
+    "@
+      Set-Content -Path (Join-Path $d 'hosts.toml') -Value $toml
+    }
+
+    # 4. Restart containerd so all new certs.d/<registry> subdirs are loaded.
+    Write-Output 'restarting containerd...'
+    Restart-Service containerd
+    New-Item -ItemType File -Force -Path $marker | Out-Null
+    Write-Output 'registry mirror configured'
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: registry-mirror-windows
+  namespace: kube-system
+  labels:
+    app: registry-mirror-windows
+spec:
+  selector:
+    matchLabels:
+      app: registry-mirror-windows
+  template:
+    metadata:
+      labels:
+        app: registry-mirror-windows
+    spec:
+      hostNetwork: true
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: "NT AUTHORITY\\SYSTEM"
+      nodeSelector:
+        kubernetes.io/os: windows
+      tolerations:
+        - key: kubernetes.io/os
+          operator: Equal
+          value: windows
+          effect: NoSchedule
+      initContainers:
+        - name: configure
+          image: mcr.microsoft.com/windows/servercore:ltsc2022
+          command:
+            - powershell
+            - -NoProfile
+            - -ExecutionPolicy
+            - Bypass
+            - -File
+            - C:\scripts\configure.ps1
+          env:
+            - name: HARBOR_PORT
+              value: "30002"
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          volumeMounts:
+            - name: scripts
+              mountPath: C:\scripts
+              readOnly: true
+      containers:
+        - name: sleep
+          image: mcr.microsoft.com/windows/servercore:ltsc2022
+          command: ["powershell", "-NoProfile", "-Command", "Start-Sleep -Seconds 2147483"]
+      volumes:
+        - name: scripts
+          configMap:
+            name: registry-mirror-windows-script
