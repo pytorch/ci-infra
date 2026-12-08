@@ -158,6 +158,27 @@ Sibling DaemonSet to `algif-mitigation`, same shape (privileged `nsenter` into P
 
 **TODO — REMOVE this DaemonSet** once all nodes are running an AL2023 AMI with kernel 6.1.170+ or 6.12.83+ (separate kernel-version gate from algif-mitigation's 6.12.85+). Watch AWS Security Bulletin 2026-027-AWS, ALAS2023-2026-1694, and ALAS2023-2026-1695.
 
+### nfsd Module Mitigation (TEMPORARY — CVE-2026-99362)
+
+**File**: `base/kubernetes/nfsd-mitigation.yaml`
+
+Writes `/etc/modprobe.d/disable-nfsd.conf` (`install nfsd /bin/false`) on every node, unloads `nfsd` if it is loaded and unused (`modprobe -r nfsd`, never forced), then verifies on the host that `modprobe --showconfig` holds the override (and no other `install nfsd` rule shadows it), that `/sys/module/nfsd` is absent and that `nfsd` is not built into the running kernel (`/lib/modules/$(uname -r)/modules.builtin`). Mitigates CVE-2026-99362, a heap overflow in the Linux kernel NFS server reachable over the network on any host running one. OSDC uses no NFS; the NFS client modules (`sunrpc`, `lockd`, `grace`, `nfs`, `nfsv4`) stay loadable. The privileged init container runs the script in PID 1's mount namespace (`nsenter -t 1 -m`).
+
+Unlike algif and DirtyFrag:
+
+- **No startup taint.** No `node-init.osdc.io/*` taint, no taint-remover, no ServiceAccount or RBAC (`automountServiceAccountToken: false`). A failing pod never keeps a new node unschedulable, so `generate_nodepools.py`, `generate_buildkit.py` and the node-compactor's taint list do not know about it.
+- **Fail closed.** The script runs on every pod start, rewrites the file atomically whenever its content differs (no marker file), and exits non-zero when any check fails — for example `nfsd` in use by a running NFS server. The pod then never becomes Ready: a Ready pod means the block was verified on that node when the pod started.
+- **Per-node smoke check.** `test_nfsd_mitigation` (`base/kubernetes/tests/smoke/test_base_kubernetes.py`, helper `tests/smoke/helpers/daemonset_per_node.py`) requires a Ready pod at the DaemonSet's current revision on every Linux node that is not being deleted, waits (bounded) for nodes that just joined, and fails at once on a failing init container, printing its log.
+
+**A failing node** blocks the rollout until someone acts. Replace it; never force-unload `nfsd`:
+
+1. The smoke check names the node and prints the `disable-nfsd` init container log.
+2. Karpenter node: `kubectl cordon <node>`, `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`, `kubectl delete node <node>` (Karpenter deletes its NodeClaim and provisions a replacement).
+3. Base (ASG-managed) node: `kubectl cordon <node>`, `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`, then `aws autoscaling terminate-instance-in-auto-scaling-group --instance-id <id> --no-should-decrement-desired-capacity --region <region>`; wait until the replacement joins with a Ready `nfsd-mitigation` pod.
+4. Re-run the deploy workflow.
+
+**TODO — REMOVE this DaemonSet** once every node of every OSDC cluster runs kernel6.12 6.12.115-140.213+ (or kernel 6.1.190-237.446+): base nodes, the Karpenter and BuildKit fleets, and custom-AMI fleets such as the gVisor agent-sandbox AMI after a rebake from a fixed EKS image. An AMI pin bump alone is not enough. Watch ALAS2023-2026-3539, ALAS2023-2026-3540 and https://explore.alas.aws.amazon.com/CVE-2026-99362.html.
+
 ## Taint Summary
 
 | Taint Key | Type | Effect | Scope | Removed By |
@@ -217,4 +238,5 @@ This ensures DaemonSet pods schedule on nodes immediately at provisioning time, 
 | `base/kubernetes/node-performance-tuning.yaml` | CPU/GPU tuning DaemonSet |
 | `base/kubernetes/algif-mitigation.yaml` | TEMPORARY: blacklists algif_aead module to mitigate CVE-2026-31431 (remove when AL2023 AMI has kernel 6.12.85+) |
 | `base/kubernetes/dirtyfrag-mitigation.yaml` | TEMPORARY: blacklists esp4/esp6/rxrpc + drops page cache to mitigate CVE-2026-43284 + CVE-2026-43500 (remove when AL2023 AMI has kernel 6.1.170+ or 6.12.83+) |
+| `base/kubernetes/nfsd-mitigation.yaml` | TEMPORARY: blocks the nfsd module, fail-closed, no startup taint, to mitigate CVE-2026-99362 (remove when every node runs kernel6.12 6.12.115-140.213+ or kernel 6.1.190-237.446+) |
 | `modules/arc-runners/scripts/python/validate_runner_qos.py` | Deploy-time validation (checks hooks init container exists) |

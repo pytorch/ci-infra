@@ -10,6 +10,7 @@ Submodules:
     nodes         -- node-stability classification and age tracking
     retry         -- generic retry-with-exponential-backoff primitive
     k8s_asserts   -- DaemonSet / Deployment readiness assertions
+    daemonset_per_node -- per-node DaemonSet assertion (every node, current revision)
     remote        -- Grafana Cloud Mimir + Loki query helpers
 """
 
@@ -25,6 +26,7 @@ from helpers.cli import (
     run_helm,
     run_kubectl,
 )
+from helpers.daemonset_per_node import assert_daemonset_every_node_ready
 from helpers.filters import (
     filter_daemonsets,
     filter_deployments,
@@ -109,6 +111,8 @@ __all__ = [
     "BACKOFF_DELAYS_CI",
     "BACKOFF_DELAYS_LOCAL",
     "retry_with_backoff",
+    # daemonset_per_node
+    "assert_daemonset_every_node_ready",
     # k8s_asserts
     "READY_RETRIES",
     "_is_deployment_mid_rollout",
