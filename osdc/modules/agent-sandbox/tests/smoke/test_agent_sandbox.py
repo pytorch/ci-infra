@@ -617,13 +617,26 @@ class TestAgentSandboxNetworkPolicies:
 
     def test_dispatcher_egress_has_no_internet_path(self) -> None:
         """The dispatcher is the component with RBAC, so it is the one that must not be
-        able to reach the internet — only DNS, the API server, and task pods' sandboxd
-        (process API on 9090, file API on 8080)."""
+        able to reach the internet — only DNS, the API server, task pods' sandboxd
+        (process API on 9090, file API on 8080), and git-proxy's contents port (8081),
+        which serves one file path for pinned manifests."""
         np = run_kubectl(["get", "networkpolicy", "sandbox-dispatcher-egress"], namespace=NAMESPACE)
         rules = np["spec"].get("egress", [])
         ports = {(p.get("protocol", "TCP"), p["port"]) for rule in rules for p in rule.get("ports", [])}
-        assert ports == {("UDP", 53), ("TCP", 53), ("TCP", 443), ("TCP", 8080), ("TCP", 9090)}, (
-            f"dispatcher egress must be DNS, the API server and sandboxd; got {sorted(ports)}."
+        assert ports == {("UDP", 53), ("TCP", 53), ("TCP", 443), ("TCP", 8080), ("TCP", 9090), ("TCP", 8081)}, (
+            f"dispatcher egress must be DNS, the API server, sandboxd and git-proxy's contents port; "
+            f"got {sorted(ports)}."
+        )
+        # Equality, so a new peer fails here even behind a port already in the set.
+        peers = {t["podSelector"]["matchLabels"]["app"] for r in rules for t in r.get("to", []) if "podSelector" in t}
+        assert peers == {"sandbox-task", "git-proxy"}, (
+            f"the dispatcher may reach only task pods and git-proxy; got {sorted(peers)}."
+        )
+        git_proxy_rule = next(
+            r for r in rules if r.get("to") == [{"podSelector": {"matchLabels": {"app": "git-proxy"}}}]
+        )
+        assert {p["port"] for p in git_proxy_rule["ports"]} == {8081}, (
+            "the dispatcher may reach git-proxy's contents port only, not its clone port (8080)."
         )
         cidrs = {t["ipBlock"]["cidr"] for rule in rules for t in rule.get("to", []) if "ipBlock" in t}
         assert cidrs, "dispatcher egress must name the API server address."

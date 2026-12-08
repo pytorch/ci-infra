@@ -169,7 +169,7 @@ def admit(manifest, claims: dict):
     return client
 
 
-def _pinned(delegation, name: str, claims: dict, fetch):
+def _pinned(delegation, name: str, claims: dict):
     """The manifest `name` pinned under `delegation` for this token, and the client and
     commit it was read at. Raises Denied, or pinned.Unavailable when it cannot be read."""
     if not manifest_schema.NAME_RE.fullmatch(name):
@@ -182,7 +182,7 @@ def _pinned(delegation, name: str, claims: dict, fetch):
         raise Denied("token carries no job_workflow_sha to read a pinned manifest at")
     path = f"{delegation.path}/{name}.yaml"
     try:
-        manifest = pinned.load(client.repository, sha, path, name, fetch)
+        manifest = pinned.load(client.repository, sha, path, name)
     except manifest_schema.ManifestError as exc:
         raise Denied(f"pinned manifest: {exc}") from None
     # Consistency, not the bound: the two admit() calls already confine this request to
@@ -198,10 +198,9 @@ def _pinned(delegation, name: str, claims: dict, fetch):
     return manifest, client, sha
 
 
-def authorize(claims: dict, request: dict, manifests: dict, fetch=None) -> Grant:
+def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     """Turn verified OIDC claims plus a request into a Grant, or raise Denied (or
-    pinned.Unavailable, when a pinned manifest cannot be read). `fetch` stands in for
-    pinned.fetch_file in tests."""
+    pinned.Unavailable, when a pinned manifest cannot be read)."""
     name = request.get("manifest")
     if not isinstance(name, str) or not name:
         raise Denied("the request must name a capability manifest")
@@ -213,7 +212,7 @@ def authorize(claims: dict, request: dict, manifests: dict, fetch=None) -> Grant
     if isinstance(manifest, manifest_schema.Delegation):
         if not delegated:
             raise Denied(f"manifest {head} delegates: name a manifest pinned under it, {head}/<name>")
-        manifest, client, sha = _pinned(manifest, pinned_name, claims, fetch)
+        manifest, client, sha = _pinned(manifest, pinned_name, claims)
     elif delegated:
         raise Denied(f"manifest {head} does not delegate")
     else:

@@ -87,12 +87,13 @@ class Repo:
 
 
 def run(repo=None, claims=None, name="ciforge-pinned/pr-review-eval", **request):
-    return authorize_fn(
-        claims if claims is not None else PINNED_CLAIMS,
-        {"manifest": name, "task": "review", **request},
-        MANIFESTS,
-        fetch=repo if repo is not None else Repo(),
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pinned, "fetch_file", repo if repo is not None else Repo())
+        return authorize_fn(
+            claims if claims is not None else PINNED_CLAIMS,
+            {"manifest": name, "task": "review", **request},
+            MANIFESTS,
+        )
 
 
 def with_pinned(**changes):
@@ -468,7 +469,10 @@ class _Proxy(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.paths.append(self.path)
-        code, body, headers = self.answers.get(self.path, (404, b"Not Found", {}))
+        answer = self.answers.get(self.path, (404, b"Not Found", {}))
+        if isinstance(answer, list):  # answered in turn, the last one repeated
+            answer = answer.pop(0) if len(answer) > 1 else answer[0]
+        code, body, headers = answer
         self.send_response(code)
         for k, v in headers.items():
             self.send_header(k, v)
@@ -479,6 +483,11 @@ class _Proxy(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+@pytest.fixture(autouse=True)
+def no_retry_wait(monkeypatch):
+    monkeypatch.setattr(pinned, "RETRY_DELAYS_S", (0, 0))
 
 
 @pytest.fixture
@@ -511,6 +520,35 @@ def test_fetch_reads_any_other_error_as_unavailable_with_its_reason(proxy, code)
     proxy.answers[URL_PATH] = (code, b"repository is not on the git-proxy contents allowlist", {})
     with pytest.raises(pinned.Unavailable, match=f"HTTP {code}.*allowlist"):
         pinned.fetch_file("pytorch/ciforge", SHA, PATH)
+
+
+@pytest.mark.parametrize("code", [500, 502, 503, 504])
+def test_fetch_retries_a_5xx(proxy, code):
+    proxy.answers[URL_PATH] = [(code, b"upstream blip", {}), (200, b"name: x\n", {})]
+    assert pinned.fetch_file("pytorch/ciforge", SHA, PATH) == b"name: x\n"
+    assert proxy.paths == [URL_PATH, URL_PATH]
+
+
+def test_fetch_retries_a_truncated_body(proxy):
+    proxy.answers[URL_PATH] = [(200, b"name: x\n", {"Content-Length": "100"}), (200, b"name: x\n", {})]
+    assert pinned.fetch_file("pytorch/ciforge", SHA, PATH) == b"name: x\n"
+    assert len(proxy.paths) == 2
+
+
+def test_fetch_gives_up_after_three_attempts(proxy):
+    proxy.answers[URL_PATH] = (502, b"still down", {})
+    with pytest.raises(pinned.Unavailable, match=r"HTTP 502.*still down"):
+        pinned.fetch_file("pytorch/ciforge", SHA, PATH)
+    assert len(proxy.paths) == 1 + len(pinned.RETRY_DELAYS_S) == 3
+
+
+@pytest.mark.parametrize("code", [401, 403, 429])
+def test_fetch_does_not_retry_a_refusal(proxy, code):
+    """A 4xx is git-proxy's or GitHub's decision; asking again gets the same answer."""
+    proxy.answers[URL_PATH] = (code, b"no", {})
+    with pytest.raises(pinned.Unavailable, match=f"HTTP {code}"):
+        pinned.fetch_file("pytorch/ciforge", SHA, PATH)
+    assert proxy.paths == [URL_PATH]
 
 
 def test_fetch_reads_an_error_with_a_broken_body_as_unavailable(proxy):

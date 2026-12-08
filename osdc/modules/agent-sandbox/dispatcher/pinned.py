@@ -14,7 +14,8 @@ the file comes through git-proxy, which serves exactly this on a port only the d
 reaches — one file under .github/agent-sandbox/ of a repository on its contents
 allowlist, at a full commit sha — with the credential it already holds for private clones. Content at a commit never
 changes, so a parsed manifest is cached by (repository, sha, path, name); failures are not
-cached, so a transient fetch error does not stick.
+cached, so a transient fetch error does not stick, and a blip (a dropped connection, a
+timeout, a 5xx) is retried before it becomes the caller's 502.
 
 Every failure is an error the caller sees. There is no fallback to another manifest.
 """
@@ -24,6 +25,7 @@ from __future__ import annotations
 import http.client
 import os
 import threading
+import time
 import traceback
 import urllib.error
 import urllib.request
@@ -37,11 +39,19 @@ GIT_PROXY_CONTENTS = os.environ.get("GIT_PROXY_CONTENTS", "")
 MAX_BYTES = 64 * 1024
 # The request waits on this, and the caller's /run waits on the request.
 FETCH_TIMEOUT_S = 10
+# Waits before the second and third attempts after a blip. A refusal (any other 4xx) is a
+# decision, not a blip, and is not retried. Worst case: three timeouts plus these, ~34 s.
+RETRY_DELAYS_S = (1, 3)
 CACHE_ENTRIES = 128
 
 
 class Unavailable(RuntimeError):
     """The file could not be fetched: git-proxy or GitHub failed or refused. 502."""
+
+
+class _Blip(Unavailable):
+    """A failure the same request may not meet again: the connection dropped, timed out or
+    was cut short, or git-proxy or GitHub answered 5xx."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -57,7 +67,17 @@ _CACHE: OrderedDict[tuple[str, str, str, str], manifest.Manifest] = OrderedDict(
 
 def fetch_file(repo: str, sha: str, path: str) -> bytes | None:
     """The file's bytes, or None when GitHub answered 404. Raises Unavailable, or
-    ManifestError for a file over MAX_BYTES."""
+    ManifestError for a file over MAX_BYTES. A blip is retried, len(RETRY_DELAYS_S) times."""
+    for delay in RETRY_DELAYS_S:
+        try:
+            return _fetch_once(repo, sha, path)
+        except _Blip as exc:
+            print(f"pinned: {exc}; retrying in {delay}s", flush=True)
+            time.sleep(delay)
+    return _fetch_once(repo, sha, path)
+
+
+def _fetch_once(repo: str, sha: str, path: str) -> bytes | None:
     if not GIT_PROXY_CONTENTS:
         raise Unavailable("pinned manifests need git-proxy, and GIT_PROXY_CONTENTS is not set")
     url = f"http://{GIT_PROXY_CONTENTS}/contents/{repo}/{sha}/{path}"
@@ -77,9 +97,10 @@ def fetch_file(repo: str, sha: str, path: str) -> bytes | None:
                 detail = exc.read(200).decode("utf-8", "replace").strip()
             except (OSError, http.client.HTTPException):
                 detail = ""
-        raise Unavailable(f"git-proxy answered HTTP {exc.code} for {path} at {sha}: {detail}") from None
+        failure = _Blip if exc.code >= 500 else Unavailable
+        raise failure(f"git-proxy answered HTTP {exc.code} for {path} at {sha}: {detail}") from None
     except (OSError, http.client.HTTPException) as exc:  # URLError is an OSError
-        raise Unavailable(f"could not read {path} at {sha} from git-proxy: {exc!r}") from None
+        raise _Blip(f"could not read {path} at {sha} from git-proxy: {exc!r}") from None
     if len(data) > MAX_BYTES:
         raise manifest.ManifestError(f"{path} at {sha} is larger than {MAX_BYTES} bytes")
     # A connection cut short under a Content-Length returns what arrived, without an error,
@@ -90,7 +111,7 @@ def fetch_file(repo: str, sha: str, path: str) -> bytes | None:
         if not chunked:
             raise Unavailable(f"{path} at {sha} arrived with no length to check it against")
     elif declared != str(len(data)):
-        raise Unavailable(f"{path} at {sha} arrived with {len(data)} bytes, Content-Length {declared[:20]!r}")
+        raise _Blip(f"{path} at {sha} arrived with {len(data)} bytes, Content-Length {declared[:20]!r}")
     return data
 
 
@@ -104,19 +125,18 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text[:200]}"
 
 
-def load(repo: str, sha: str, path: str, name: str, fetch=None) -> manifest.Manifest:
+def load(repo: str, sha: str, path: str, name: str) -> manifest.Manifest:
     """The manifest at `path` in `repo` at commit `sha`, parsed under the name `name`.
 
     Raises manifest.ManifestError when the file is missing, malformed, or itself a
-    delegation, and Unavailable when it cannot be fetched. `fetch` stands in for
-    fetch_file, which is looked up per call.
+    delegation, and Unavailable when it cannot be fetched.
     """
     key = (repo, sha, path, name)
     with _LOCK:
         if key in _CACHE:
             _CACHE.move_to_end(key)
             return _CACHE[key]
-    data = (fetch if fetch is not None else fetch_file)(repo, sha, path)
+    data = fetch_file(repo, sha, path)
     if data is None:
         raise manifest.ManifestError(
             f"GitHub answered 404 for {path} at {sha} in {repo}: no such file or commit, "

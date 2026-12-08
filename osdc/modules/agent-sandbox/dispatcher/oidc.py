@@ -16,7 +16,8 @@ open a category that was previously closed.
 
 The keys come from a mounted file, not from the network. The dispatcher is the component
 holding create-claim RBAC, so it is the one that must not be able to reach the internet —
-its NetworkPolicy allows DNS and the API server and nothing else. Something out of band
+its NetworkPolicy allows DNS, the API server, task pods' sandboxd and git-proxy's
+contents port (one file path, for pinned manifests) and nothing else. Something out of band
 refreshes the ConfigMap this reads; see kubernetes/base/oidc.yaml.
 
 Nothing is trusted from the token's own header except the key id. `algorithms=` is

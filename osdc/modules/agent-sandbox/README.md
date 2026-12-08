@@ -200,7 +200,8 @@ reviewed commit on this repository's default branch plus a deploy, so a pull req
 cannot edit the manifest it is judged against. That is why a PR-triggered client is
 allowed where its manifest lists `pull_request`, and why the caller's own branch need not
 be protected: the Grant bounds what any admitted caller can do — same repositories, same
-model, same limits — whoever wrote the workflow. The loader is strict (unknown keys, empty
+model, same limits — whoever wrote the workflow. One opt-in exception, a delegating
+manifest, reads its grant from the client's repository instead; see below. The loader is strict (unknown keys, empty
 required lists and integer ids are errors) and the dispatcher refuses to start without
 manifests.
 
@@ -249,7 +250,8 @@ region then applies as well. Tasks are owned by `<repo>:ciforge-pinned/<name>@<s
 so `/status` keeps pinned manifests, and commits of one, apart; the dispatcher log records
 the commit beside each grant. A missing or invalid file is a `403` naming the reason (a
 GitHub 404 can also mean an unknown commit or a git-proxy token that cannot read the
-repository); a file that cannot be fetched, or arrives truncated, is a `502`. Neither falls back to another manifest. A parsed file is cached by
+repository); a file that cannot be fetched, or arrives truncated, is a `502`, after two
+retries when the failure was a dropped connection, a timeout, a truncation or a 5xx. Neither falls back to another manifest. A parsed file is cached by
 commit, since content at a commit does not change.
 
 The dispatcher has no internet egress, so the file comes through git-proxy, from a
@@ -293,8 +295,9 @@ a run:
 ### The signing keys
 
 The dispatcher holds create-claim RBAC, so it is the component that must not be able to
-reach the internet — its NetworkPolicy allows DNS and the Kubernetes API and nothing
-else. GitHub's signing keys therefore arrive as a mounted ConfigMap, refreshed every six
+reach the internet — its NetworkPolicy allows DNS, the Kubernetes API, task pods'
+sandboxd and git-proxy's contents port, and nothing else. The git-proxy port serves one
+file path for pinned manifests, not a general way out. GitHub's signing keys therefore arrive as a mounted ConfigMap, refreshed every six
 hours by a CronJob (`kubernetes/base/oidc.yaml`) whose Role can patch that one named
 object and nothing more.
 

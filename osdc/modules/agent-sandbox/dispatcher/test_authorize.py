@@ -277,9 +277,10 @@ def test_a_workflow_path_hiding_a_second_at_sign_is_denied():
 
 
 def test_the_policy_is_data_in_git_not_process_configuration():
-    """Manifests move the policy out of code, not out of review: authorize.py still
-    reads nothing from its environment or the filesystem, and the manifests it is given
-    come from a checked-in directory."""
+    """Manifests move the policy out of code, not out of review: authorize.py itself
+    reads nothing from its environment or the filesystem. The one exception to judging
+    only the checked-in manifests it is given, a delegating manifest, reads the caller's
+    file through pinned.py, which owns that IO; this grep does not see past the import."""
     source = Path(authorize.__file__).read_text()
     for reader in ("os.environ", "os.getenv", "getenv", "import os", "from os import", "open(", "read_text"):
         assert reader not in source, f"authorize.py references {reader!r}"
