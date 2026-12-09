@@ -5,18 +5,21 @@ set -euo pipefail
 # Args: $1=cluster-id  $2=cluster-name  $3=region
 #
 # Deploys the sandbox:
-#   1. Builds the task and dispatcher images and pushes them to the in-cluster Harbor
-#      `osdc` project under content-hash tags (skipped if a tag already exists).
-#   2. Reads the sigv4-proxy IRSA role ARN from terraform outputs.
+#   1. Builds the task, dispatcher and post-run images and pushes them to the in-cluster
+#      Harbor `osdc` project under content-hash tags (skipped if a tag already exists).
+#   2. Reads the sigv4-proxy and post-run IRSA role ARNs and the run-record bucket from
+#      terraform outputs.
 #   3. Applies the upstream agent-sandbox controller and its CRDs (kubernetes/controller).
 #   4. Applies the namespace, quota, gvisor RuntimeClass, service accounts, dispatcher
-#      RBAC, sigv4-proxy, git-proxy, the dispatcher + Service, the NetworkPolicies and,
-#      from defs/ through scripts/generate_sizes.py, one task SandboxTemplate + warm pool
-#      per sandbox size and the sandbox-sizes ConfigMap. Both image tags, the region, the
-#      Bedrock model, the proxy's IRSA role ARN, the cluster's API-server ClusterIP, its
-#      kube-dns ClusterIP, the sandboxd token digest and the sizes digest are substituted in.
+#      RBAC, sigv4-proxy, git-proxy, the dispatcher + Service, the post-run service, the
+#      NetworkPolicies and, from defs/ through scripts/generate_sizes.py, one task
+#      SandboxTemplate + warm pool per sandbox size and the sandbox-sizes ConfigMap. The
+#      image tags, the region, the Bedrock model, both IRSA role ARNs, the cluster id, the
+#      run-record bucket, the cluster's API-server ClusterIP, its kube-dns ClusterIP, the
+#      sandboxd token digest and the sizes digest are substituted in.
 #
-# The AWS credential lives on the sigv4-proxy pod; task pods hold none. Public repos are
+# The AWS credentials live on the sigv4-proxy pod (Bedrock) and the sandbox-postrun pod
+# (writing run records); task pods hold none. Public repos are
 # cloned directly, so the only GitHub credential is the one git-proxy holds, for private
 # repos. Task pods are created per request by the dispatcher, so there is no standing
 # sandbox Deployment.
@@ -64,12 +67,14 @@ fi
 # them would rebuild on test-only edits.
 IMAGE="harbor:30002/osdc/ci-agent-sandbox"
 DISPATCHER_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-dispatcher"
+POSTRUN_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-postrun"
 _hash_dir() {
   find "$1" \( -name '*.py' -o -name 'Dockerfile' \) \
     ! -name 'test_*' ! -name 'conftest.py' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
 }
 TAG=$(_hash_dir "$MODULE_DIR/agent")
 DISPATCHER_TAG=$(_hash_dir "$MODULE_DIR/dispatcher")
+POSTRUN_TAG=$(_hash_dir "$MODULE_DIR/postrun")
 
 HARBOR_ADMIN_PW=$(kubectl get secret harbor-admin-password -n harbor-system \
   -o jsonpath='{.data.password}' | base64 -d)
@@ -126,14 +131,16 @@ build_and_push() {
 }
 build_and_push ci-agent-sandbox "$TAG" "$MODULE_DIR/agent"
 build_and_push ci-agent-sandbox-dispatcher "$DISPATCHER_TAG" "$MODULE_DIR/dispatcher"
+build_and_push ci-agent-sandbox-postrun "$POSTRUN_TAG" "$MODULE_DIR/postrun"
 
 # `wait` reaps the job so bash doesn't print "Terminated" into the deploy log.
 { kill "$PF_PID" && wait "$PF_PID"; } 2>/dev/null || true
 PF_PID=""
 AGENT_IMAGE="${IMAGE}:${TAG}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE_REPO}:${DISPATCHER_TAG}"
+POSTRUN_IMAGE="${POSTRUN_IMAGE_REPO}:${POSTRUN_TAG}"
 
-# --- Read terraform outputs (sigv4-proxy IRSA role) ---
+# --- Read terraform outputs (the IRSA roles and the run-record bucket) ---
 echo "[agent-sandbox] Reading terraform outputs..."
 cd "$MODULE_DIR/terraform"
 tofu init -reconfigure \
@@ -143,8 +150,12 @@ tofu init -reconfigure \
   -backend-config="dynamodb_table=ciforge-terraform-locks" \
   >/dev/null 2>&1
 SIGV4_ROLE_ARN=$(tofu output -raw sigv4_proxy_role_arn)
+POSTRUN_ROLE_ARN=$(tofu output -raw postrun_role_arn)
+RUNS_BUCKET=$(tofu output -raw runs_bucket)
+RUNS_BUCKET_REGION=$(tofu output -raw runs_bucket_region)
 cd - >/dev/null
 echo "[agent-sandbox] sigv4-proxy IRSA role: ${SIGV4_ROLE_ARN}"
+echo "[agent-sandbox] post-run IRSA role: ${POSTRUN_ROLE_ARN}, run records: s3://${RUNS_BUCKET}/${CLUSTER}/ (${RUNS_BUCKET_REGION})"
 
 # --- API server address for the dispatcher's egress policy ---
 # Pods reach the API server through the `kubernetes` Service ClusterIP, so the egress
@@ -225,6 +236,19 @@ fi
 SANDBOXD_TOKEN_SHA256=$(printf '%s' "$SANDBOXD_TOKEN" | shasum -a 256 | cut -d' ' -f1)
 SANDBOXD_TOKEN=""
 
+# --- The post-run token ---
+# The bearer token the dispatcher presents to sandbox-postrun, which writes to the
+# run-record bucket under this cluster's prefix. Separate from the sandboxd token because
+# task pods see that one. Minted on the first deploy, only when the Secret is absent; a
+# failed read mints one whose `create` then fails on the existing Secret, so a token is
+# never replaced by accident. Rotate by deleting it and redeploying: both pods read the
+# mounted file per request, and hand-offs may be refused until the kubelet has synced both.
+if [[ -z "$(kubectl get secret postrun-token -n "$NAMESPACE" --ignore-not-found -o name)" ]]; then
+  kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/base/namespace.yaml"
+  head -c 32 /dev/urandom | base64 | tr -d '\n' \
+    | kubectl create secret generic postrun-token -n "$NAMESPACE" --from-file=token=/dev/stdin
+fi
+
 # Hash the rendered nginx template BEFORE applying, so the restart below can tell a real
 # config change from a no-op deploy.
 #
@@ -275,6 +299,11 @@ echo "[agent-sandbox] Applying base manifests (task image: ${AGENT_IMAGE}, dispa
     -e "s|__KUBE_DNS_IP__|${KUBE_DNS_RESOLVER}|g" \
     -e "s|__SANDBOXD_TOKEN_SHA256__|${SANDBOXD_TOKEN_SHA256}|g" \
     -e "s|__SIZES_SHA256__|${SIZES_SHA256}|g" \
+    -e "s|__POSTRUN_IMAGE__|${POSTRUN_IMAGE}|g" \
+    -e "s|__POSTRUN_ROLE_ARN__|${POSTRUN_ROLE_ARN}|g" \
+    -e "s|__CLUSTER_ID__|${CLUSTER}|g" \
+    -e "s|__RUNS_BUCKET__|${RUNS_BUCKET}|g" \
+    -e "s|__RUNS_BUCKET_REGION__|${RUNS_BUCKET_REGION}|g" \
   | kubectl_apply_if_changed -f -
 
 # Roll git-proxy ONLY when its config actually changed — and right here, before any step
@@ -472,6 +501,7 @@ kubectl rollout status deployment/sigv4-proxy -n "$NAMESPACE" --timeout=5m
 # the first symptom would be a private clone failing inside a task.
 kubectl rollout status deployment/git-proxy -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/sandbox-dispatcher -n "$NAMESPACE" --timeout=10m
+kubectl rollout status deployment/sandbox-postrun -n "$NAMESPACE" --timeout=5m
 
 # The single warm pool + template from before sandbox sizes, replaced by one
 # sandbox-<size> pair per def. Only now: every dispatcher replica claims from the new

@@ -20,14 +20,15 @@
 #   sigv4-proxies  3 (2 + 1 surge) x req 100m/128Mi,     lim 500m/256Mi
 #   git-proxies    3 (2 + 1 surge) x req 50m/64Mi/256Mi, lim 500m/256Mi/1Gi
 #   jwks-refresher 1 x req 50m/64Mi/100Mi, lim 200m/128Mi/100Mi
+#   postrun        2 (1 + 1 surge) x req 50m/128Mi/64Mi, lim 500m/384Mi/256Mi
 #
-#   pods                       60 + 4 + 3 + 3 + 1                         -> 71
-#   requests.cpu               360 + 0.8 + 0.3 + 0.15 + 0.05 = 361.3      -> 362
-#   limits.cpu                 360 + 2 + 1.5 + 1.5 + 0.2 = 365.2          -> 366
-#   requests.memory            660Gi + 1024 + 384 + 192 + 64 Mi           -> 662Gi
-#   limits.memory              660Gi + 4096 + 768 + 768 + 128 Mi          -> 666Gi
-#   requests.ephemeral-storage 1200Gi + 4Gi + 768Mi + 100Mi               -> 1205Gi
-#   limits.ephemeral-storage   1200Gi + 4Gi + 3Gi + 100Mi                 -> 1208Gi
+#   pods                       60 + 4 + 3 + 3 + 1 + 2                     -> 73
+#   requests.cpu               360 + 0.8 + 0.3 + 0.15 + 0.05 + 0.1 = 361.4 -> 362
+#   limits.cpu                 360 + 2 + 1.5 + 1.5 + 0.2 + 1 = 366.2      -> 367
+#   requests.memory            660Gi + 1024 + 384 + 192 + 64 + 256 Mi     -> 662Gi
+#   limits.memory              660Gi + 4096 + 768 + 768 + 128 + 768 Mi    -> 667Gi
+#   requests.ephemeral-storage 1200Gi + 4Gi + 768Mi + 100Mi + 128Mi       -> 1205Gi
+#   limits.ephemeral-storage   1200Gi + 4Gi + 3Gi + 100Mi + 512Mi         -> 1208Gi
 #
 # A quota is a cap, not a cost: nodes follow the tasks actually running.
 # scripts/test_generate_sizes.py::test_quota_covers_the_ceiling recomputes this from the
@@ -42,10 +43,10 @@ metadata:
     osdc.io/module: agent-sandbox
 spec:
   hard:
-    pods: "71"
+    pods: "73"
     requests.cpu: "362"
     requests.memory: "662Gi"
     requests.ephemeral-storage: "1205Gi"
-    limits.cpu: "366"
-    limits.memory: "666Gi"
+    limits.cpu: "367"
+    limits.memory: "667Gi"
     limits.ephemeral-storage: "1208Gi"

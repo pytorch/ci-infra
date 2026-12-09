@@ -326,13 +326,13 @@ Task pods declare no volumes at all, and `kubernetes/base/admissionpolicy.yaml` 
 that in the API server. **Adding one is a policy change as well as a manifest change** —
 the `GITHUB_TOKEN` init-container work is the case this is waiting for.
 
-## The two images
+## The images
 
-`deploy.sh` builds both and pushes them to the in-cluster Harbor `osdc` project
+`deploy.sh` builds all three and pushes them to the in-cluster Harbor `osdc` project
 (public, so nodes pull anonymously via the `harbor:30002` mirror) — same pattern as
 `modules/zombie-cleanup`. Each tag is a content hash of its own directory, so an
 unchanged tree skips the build, a code change deploys a new immutable tag, and editing
-one image does not re-roll the other. Requires a local docker daemon.
+one image does not re-roll another. Requires a local docker daemon.
 
 - `ci-agent-sandbox` (`agent/`) — the untrusted task: `task.py` runs one task and exits,
   `sandbox.py` is the clone + Bedrock library, and the pod runs `sandboxd` (copied in
@@ -345,6 +345,9 @@ one image does not re-roll the other. Requires a local docker daemon.
   for `sandboxd`, whose two messages `dispatcher/sandboxd.py` encodes by hand rather than
   depend on generated stubs. None of that reaches
   the sandbox: `agent/` is built from its own Dockerfile and gains nothing from the line.
+- `ci-agent-sandbox-postrun` (`postrun/`) — the post-run service (see *Run records*):
+  one stdlib HTTP server and `python3-boto3`, also from apt, so the dispatcher image keeps
+  no AWS SDK.
 
 ## Deploy
 
@@ -713,6 +716,53 @@ To add a size: add `defs/<name>.yaml`, check how many fit per node with
 `generate_sizes.slots_per_node` and pin that in `scripts/test_generate_sizes.py`
 (`test_packing_is_pinned`), and redo the quota (see [Capacity](#capacity)) if it is the
 largest slot.
+
+## Run records
+
+Every finished task can be written to one private S3 bucket shared by all clusters,
+`pytorch-agent-sandbox-runs` (`terraform/runs.tf`): its record (the `/run` envelope:
+result, errors, effects, the file listings) and its output files, which include the
+agent's transcript. The writer is `sandbox-postrun`, a small service in this namespace:
+
+- **It holds the credential, not the dispatcher.** Its IRSA role can only `PutObject`
+  under its own cluster's prefix: no read, list or delete. The dispatcher keeps no AWS
+  identity and no egress outside the cluster. Only the dispatcher can call the service:
+  `postrun-ingress`, plus a bearer token from the `postrun-token` Secret, which
+  `deploy.sh` mints and only those two pods mount (task pods see the sandboxd token, so it
+  is a separate one).
+- **One bucket, one owner.** Module terraform is per cluster, so the bucket lives in
+  `runs_bucket_home`'s state (`meta-staging-aws-ue1`) and every other cluster deploys after
+  it, in the same AWS account. Public access is blocked, objects are SSE-S3 encrypted and
+  expire after `runs_retention_days` (90).
+- **Layout:** `<cluster>/<manifest>/<owner>/<repo>/<YYYY-MM-DD>/<task_id>/` holding
+  `files/<name>` (or `files-by-hash/<sha256>` for a name too long for an S3 key) and then
+  `record.json`, which lists every file's key and is written last, so a run with a
+  `record.json` has all of its files.
+- **Best-effort.** The caller already gets its result and files from `/run`; a record that
+  cannot be written is retried and then logged, never a failed task.
+
+### Planned: effects applied by this service
+
+Not built yet; today the calling job applies effects (`action/apply_effects.py`, with its
+own `github-token`). The plan is to move that step here, so the dispatcher initiates every
+effect and no caller needs write access to the repository it targets.
+
+- **Flow.** After a clean run, the dispatcher sends the effects that passed screening in the
+  same post-run handoff as the record. The service writes the record first, then applies
+  the effects, so every write to GitHub has a stored run behind it.
+- **Credential.** The service holds the GitHub write credential, as it holds the S3 role
+  now; the dispatcher still holds none. The credential should be easy to rotate, and adding
+  an effect kind should not need broad repository write. One option: a GitHub App with only
+  `Actions: write` that dispatches a trusted workflow in the client repository, which
+  applies the effect with its own `GITHUB_TOKEN`. The choice is open.
+- **Delivery.** Records are best-effort; an effect must not be applied twice when a handoff
+  is retried, so each carries a key (task id and effect index). The service checks what the
+  action checks today: the target is the cloned repository, and the pull request has not
+  moved past the reviewed commit.
+- **Result.** `/run` returns before the service runs, so whether each effect was applied is
+  written to the run record, not the `/run` envelope.
+
+When this lands, the action's `apply-effects` step is removed.
 
 ## Capacity
 
