@@ -20,6 +20,7 @@ import uuid
 from dataclasses import dataclass
 
 import effects
+import handoff
 import kube
 import outputs
 import sandboxd
@@ -284,6 +285,9 @@ def run_and_record(
     its slot until release(): the caller still holds memory for it (its inputs, the
     response it is sending).
 
+    The envelope and the files also go to the post-run service (handoff.py), which
+    writes them to the run-record bucket; that is best-effort and off this thread.
+
     The envelope: `errors` are the dispatcher's own (dispatch, task, outputs, effects);
     `effects` the proposals that passed screening, when the task made any; `inputs` and
     `outputs` describe the files that went in and came out; `result` is what the task
@@ -313,7 +317,11 @@ def run_and_record(
         record["effects"] = accepted
     record.update(inputs=outputs.describe(inputs), outputs=outputs.describe(files), result=result)
     _finish(task_id, record, hold)
-    return _envelope(task_id, record), files
+    envelope = _envelope(task_id, record)
+    # After _finish, so /status answers whatever happens to the hand-off; it never raises
+    # and never waits on the post-run service.
+    handoff.submit(task_id, grant, envelope, files)
+    return envelope, files
 
 
 def run_in_background(task_id: str, grant, handed_over: list) -> None:

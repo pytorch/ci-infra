@@ -16,11 +16,12 @@ so without a cap a caller loop would provision nodes until an AWS quota noticed.
 
 The process is split by boundary, one file each, imports running strictly downward:
 
-    __main__  -> http_api -> tasks -> kube, sandboxd
+    __main__  -> http_api -> tasks -> kube, sandboxd, handoff
 
     kube      the Kubernetes API: the SandboxClaim per task
     sandboxd  the one call into a task pod's sandboxd that runs the task
     tasks     the task table and the claim -> run -> delete loop
+    handoff   a finished task to the post-run service, best-effort
     http_api  parse, bound, dispatch, answer
     __main__  wiring, and nothing else
 

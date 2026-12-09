@@ -745,6 +745,12 @@ agent's transcript. The writer is `sandbox-postrun`, a small service in this nam
   `deploy.sh`'s rollout wait fails.
 - **Best-effort.** The caller already gets its result and files from `/run`; a record that
   cannot be written is retried and then logged, never a failed task.
+- **The hand-off** (`dispatcher/handoff.py`): after a task's result is stored, the
+  dispatcher POSTs the run (manifest, caller, repo, ref, PR, model, harness, task), the
+  envelope and the files to `sandbox-postrun` on a background thread: three attempts, 5 s
+  and 30 s apart, each allowed 120 s. At most 8 hand-offs and 32 MiB of file bytes are
+  pending per replica; past that a run is skipped and logged, and a dispatcher restart
+  drops whatever is pending. `POSTRUN_URL` unset turns the hand-off off.
 
 ### Planned: effects applied by this service
 

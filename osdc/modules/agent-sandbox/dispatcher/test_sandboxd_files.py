@@ -501,11 +501,11 @@ def test_task_pods_take_ingress_on_sandboxds_two_ports_from_the_dispatcher_alone
     ]
 
 
-def test_the_dispatcher_may_reach_dns_the_api_server_sandboxds_two_ports_and_git_proxy_only():
+def test_the_dispatcher_may_reach_dns_the_api_server_sandboxds_two_ports_git_proxy_and_postrun_only():
     """The whole egress side: DNS, the API server, task pods on exactly sandboxd's two
-    ports, and git-proxy's contents server (:8081) for a pinned manifest (pinned.py),
-    which serves only that. Any other rule or peer is a new way out of the component that
-    holds RBAC."""
+    ports, git-proxy's contents server (:8081) for a pinned manifest (pinned.py), which
+    serves only that, and the post-run service (handoff.py). Any other rule or peer is a
+    new way out of the component that holds RBAC."""
     spec = _policy("sandbox-dispatcher-egress")["spec"]
     assert spec["podSelector"] == {"matchLabels": {"app": "sandbox-dispatcher"}}
     dns = [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]
@@ -515,4 +515,30 @@ def test_the_dispatcher_may_reach_dns_the_api_server_sandboxds_two_ports_and_git
         {"to": [{"ipBlock": {"cidr": "__K8S_API_CIDR__"}}], "ports": [{"protocol": "TCP", "port": 443}]},
         {"to": [{"podSelector": {"matchLabels": {"app": "sandbox-task"}}}], "ports": _sandboxd_ports()},
         {"to": [{"podSelector": {"matchLabels": {"app": "git-proxy"}}}], "ports": [{"protocol": "TCP", "port": 8081}]},
+        {
+            "to": [{"podSelector": {"matchLabels": {"app": "sandbox-postrun"}}}],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        },
+    ]
+
+
+def test_only_the_dispatcher_may_reach_the_post_run_service():
+    """It authenticates nothing, so this rule is what keeps anything else from writing
+    under this cluster's prefix of the run-record bucket."""
+    spec = _policy("postrun-ingress")["spec"]
+    assert spec["podSelector"] == {"matchLabels": {"app": "sandbox-postrun"}}
+    assert spec["ingress"] == [
+        {
+            "from": [{"podSelector": {"matchLabels": {"app": "sandbox-dispatcher"}}}],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        },
+    ]
+
+
+def test_the_post_run_service_may_reach_dns_and_https_only():
+    spec = _policy("postrun-egress")["spec"]
+    assert spec["podSelector"] == {"matchLabels": {"app": "sandbox-postrun"}}
+    assert [rule["ports"] for rule in spec["egress"]] == [
+        [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+        [{"protocol": "TCP", "port": 443}],
     ]
