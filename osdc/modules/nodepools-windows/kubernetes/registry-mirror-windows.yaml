@@ -24,24 +24,6 @@ data:
     $nodeip = $env:NODE_IP
     $port   = $env:HARBOR_PORT
     $hosts  = 'C:\Windows\System32\drivers\etc\hosts'
-
-    if (Test-Path $marker) { Write-Output 'registry mirror already configured; skipping'; exit 0 }
-
-    # 1. Enable certs.d/hosts.toml: set config_path on the images registry plugin.
-    $c = Get-Content $cfg -Raw
-    $pat = "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''"
-    if ($c -match $pat) {
-      $c = $c -replace $pat, ('${1}' + "'" + $certsd + "'")
-      Set-Content -Path $cfg -Value $c -NoNewline
-      Write-Output "set config_path = $certsd"
-    } else {
-      Write-Output 'config_path already non-empty; leaving as-is'
-    }
-
-    # 2. Resolve `harbor` to this node's IP (NodePort listener is on the node IP).
-    if (-not (Select-String -Path $hosts -Pattern ' harbor' -Quiet)) { Add-Content $hosts "$nodeip harbor" }
-
-    # 3. Per-registry hosts.toml (mirror first -> Harbor, upstream fallback).
     $regs = @{
       'docker.io'         = 'dockerhub-cache'
       'mcr.microsoft.com' = 'mcr-cache'
@@ -51,6 +33,43 @@ data:
       'registry.k8s.io'   = 'k8s-cache'
       'public.ecr.aws'    = 'ecr-public-cache'
     }
+    $desired = "config_path = '" + $certsd + "'"
+
+    # Fully-mirrored = config_path set to $certsd AND every registry hosts.toml
+    # present AND harbor resolvable. Used both to gate the done-marker and to
+    # detect drift, so a partial/failed config never looks "done".
+    function Test-Configured {
+      if (((Get-Content $cfg -Raw) -notmatch [regex]::Escape($desired))) { return $false }
+      foreach ($reg in $regs.Keys) {
+        if (-not (Test-Path (Join-Path $certsd "$reg\hosts.toml"))) { return $false }
+      }
+      if (-not (Select-String -Path $hosts -Pattern ' harbor' -Quiet)) { return $false }
+      return $true
+    }
+
+    # Skip only when a prior run finished AND the node still matches; otherwise
+    # (first run, or drift) reconfigure from scratch.
+    if ((Test-Path $marker) -and (Test-Configured)) { Write-Output 'registry mirror already configured; skipping'; exit 0 }
+    if (Test-Path $marker) { Write-Output 'config drift detected; reconfiguring'; Remove-Item $marker -Force }
+
+    # 1. Enable certs.d/hosts.toml by setting config_path. Never assume success:
+    #    set it, or confirm it already equals $certsd, else fail loudly so the
+    #    done-marker is never written over a broken/unrecognized config.
+    $c = Get-Content $cfg -Raw
+    if ($c -match [regex]::Escape($desired)) {
+      Write-Output 'config_path already set to certs.d'
+    } elseif ($c -match "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''") {
+      $c = $c -replace "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''", ('${1}' + "'" + $certsd + "'")
+      Set-Content -Path $cfg -Value $c -NoNewline
+      Write-Output "set config_path = $certsd"
+    } else {
+      throw "registry-mirror: no empty config_path stanza under io.containerd.cri.v1.images.registry and current value is not '$certsd' in $cfg; refusing to continue"
+    }
+
+    # 2. Resolve `harbor` to this node's IP (NodePort listener is on the node IP).
+    if (-not (Select-String -Path $hosts -Pattern ' harbor' -Quiet)) { Add-Content $hosts "$nodeip harbor" }
+
+    # 3. Per-registry hosts.toml (mirror first -> Harbor, upstream fallback).
     foreach ($reg in $regs.Keys) {
       $d = Join-Path $certsd $reg
       New-Item -ItemType Directory -Force -Path $d | Out-Null
@@ -71,6 +90,11 @@ data:
     # 4. Restart containerd so all new certs.d/<registry> subdirs are loaded.
     Write-Output 'restarting containerd...'
     Restart-Service containerd
+
+    # 5. Verify before marking done — write the marker only when the node is
+    #    fully configured, so a partial/failed config re-runs on the next pod
+    #    start instead of being masked by a stale done-marker.
+    if (-not (Test-Configured)) { throw 'registry-mirror: post-config verification failed (config_path or a hosts.toml is missing)' }
     New-Item -ItemType File -Force -Path $marker | Out-Null
     Write-Output 'registry mirror configured'
 ---
