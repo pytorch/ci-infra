@@ -1,7 +1,8 @@
-# Read-only IRSA role for the aws-sigv4-proxy service account. This is the ONLY
-# AWS identity in the sandbox, and it lives on the trusted proxy — never on the
-# agent. Scoped to invoking an Anthropic model through one of this account's
-# inference profiles, and nothing else.
+# Read-only IRSA role for the aws-sigv4-proxy service account. This is the only
+# AWS identity on the sandboxed agent's request path, and it lives on the trusted
+# proxy — never on the agent. (The post-run service, which the agent cannot reach,
+# has its own write-only role: runs.tf.) Scoped to invoking an Anthropic model
+# through one of this account's inference profiles, and nothing else.
 #
 # The proxy runs with no --name, so the AWS service it talks to comes from each
 # request's Host header (kubernetes/base/sigv4-proxy.yaml). It contributes no scope
