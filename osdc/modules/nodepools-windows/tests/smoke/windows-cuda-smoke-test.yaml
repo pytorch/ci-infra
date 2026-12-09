@@ -11,7 +11,7 @@ spec:
     spec:
       containers:
         - name: cuda-devicequery
-          image: "index.docker.io/tensorworks/example-cuda-devicequery:0.0.1"
+          image: "index.docker.io/tensorworks/example-cuda-devicequery:0.0.1@sha256:ff1e1fa78870ebdb8f2a3473f9502fe6a17f481532101694853a640015b420b5"
           resources:
             limits:
               directx.microsoft.com/display: 1
