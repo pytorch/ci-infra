@@ -1039,7 +1039,7 @@ class DrainTest:
             self.resume()
             items = self.scale_sets()
         require_limits(runner_limits(items), self.desired)
-        probe_scale_set = self.check_probe(items)
+        probe_scale_set_name = self.check_probe(items)
         # Establish metric availability before mutating anything.
         self.wait_for("listener metrics available", lambda: bool(self.capacities()), self.args.drain_timeout)
         self.create_pr()
@@ -1088,10 +1088,7 @@ class DrainTest:
         try:
             self.wait_for("held jobs succeed after undrain", self.advance_held_probes, self.args.finish_timeout, poll=5)
         except TimeoutError:
-            try:
-                self.log_held_timeout(probe_scale_set)
-            except Exception:
-                log.exception("Could not log held-job timeout diagnostics for %s", probe_scale_set)
+            self.log_held_timeout(probe_scale_set_name)
             raise
         self.verify_refresh_taints()
 
