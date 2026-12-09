@@ -40,8 +40,10 @@ spec:
         deleteOnTermination: true
   metadataOptions:
     httpTokens: required
-    # Windows containers reach IMDSv2 from inside the container (host + container = 2 hops).
-    httpPutResponseHopLimit: 2
+    # Hop limit 1 (matching the rest of OSDC) keeps the node IAM role out of reach
+    # of pods; kubelet/CNI/bootstrap and the hostProcess DaemonSets all run on the
+    # host (one hop) so they still reach IMDS.
+    httpPutResponseHopLimit: 1
 ---
 apiVersion: karpenter.sh/v1
 kind: NodePool
