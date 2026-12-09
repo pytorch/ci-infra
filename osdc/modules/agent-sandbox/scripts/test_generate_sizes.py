@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -105,24 +106,35 @@ def test_accepts_a_size_that_fits():
 
 
 def test_fit_counts_what_was_measured_on_a_sandbox_node(monkeypatch):
-    """The repo's daemonset scan undercounts sandbox nodes (the hf-cache mount), so fit
+    """The repo's daemonset scan undercounts sandbox nodes, so fit
     starts from what was measured on one."""
-    monkeypatch.setattr(generate_sizes, "discovered_daemonset_overhead", lambda: (450, 1510))
-    assert generate_sizes.free_capacity("c7a.2xlarge") == (6990, 12020)
+    monkeypatch.setattr(generate_sizes, "discovered_daemonset_overhead", lambda: (360, 902))
+    assert generate_sizes.free_capacity("c7a.2xlarge") == (7170, 12824)
 
 
 def test_fit_adds_daemonset_growth_since_the_measurement(monkeypatch):
-    """A daemonset gaining 900 MiB of requests leaves no room for a 6/11 task on a
+    """A daemonset gaining 1.6 GiB of requests leaves no room for a 6/11 task on a
     c7a.2xlarge, so the deploy fails in CI instead of that size never scheduling on
     staging."""
-    monkeypatch.setattr(generate_sizes, "discovered_daemonset_overhead", lambda: (450, 2410))
-    assert generate_sizes.free_capacity("c7a.2xlarge") == (6990, 11120)
+    monkeypatch.setattr(generate_sizes, "discovered_daemonset_overhead", lambda: (360, 2502))
+    assert generate_sizes.free_capacity("c7a.2xlarge") == (7170, 11224)
     assert generate_sizes.slots_per_node(a_def(), "c7a.2xlarge") == 0
 
 
 def test_fit_never_counts_less_than_measured(monkeypatch):
     monkeypatch.setattr(generate_sizes, "discovered_daemonset_overhead", lambda: (100, 100))
-    assert generate_sizes.free_capacity("c7a.2xlarge") == (6990, 12020)
+    assert generate_sizes.free_capacity("c7a.2xlarge") == (7170, 12824)
+
+
+def test_the_scan_leaves_out_daemonsets_that_skip_sandbox_nodes(monkeypatch):
+    """The hf-cache mount skips sandbox nodes, so a change to its requests must not move
+    the sandbox fit: both sides of the growth delta leave it out."""
+    real = generate_sizes.discover_daemonsets(generate_sizes.OSDC_DIR)
+    assert "hf-cache-mount" in {d.name for d in real}, "the scan no longer reports the mount; drop this test"
+    before = generate_sizes.discovered_daemonset_overhead()
+    bigger = [dataclasses.replace(d, memory_mib=d.memory_mib + 4096) if d.name == "hf-cache-mount" else d for d in real]
+    monkeypatch.setattr(generate_sizes, "discover_daemonsets", lambda _root: bigger)
+    assert generate_sizes.discovered_daemonset_overhead() == before
 
 
 def test_packing_is_pinned():

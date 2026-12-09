@@ -228,6 +228,36 @@ class TestHfCacheGpuTiers:
         assert req == lim, f"{ds_name}: request must == limit to reserve memory; got {req} vs {lim}."
 
 
+SANDBOX_FLEET_EXPR = {"key": "node-fleet", "operator": "NotIn", "values": ["ai-sandbox"]}
+
+
+class TestHfCacheSandboxFleet:
+    """Agent sandbox nodes get no mount: their task pods never use it, and their nodepool
+    skips the node-init.osdc.io/hf-cache taint (nodepools generate_nodepools.py,
+    STARTUP_TAINTS) that only the mount removes. deploy.sh renders the node-fleet term only
+    on clusters with that fleet, so elsewhere the pod template is unchanged."""
+
+    @pytest.mark.parametrize("ds_name", sorted(MOUNT_TIERS))
+    def test_mount_skips_the_sandbox_fleet_only_where_it_exists(
+        self, all_daemonsets: dict, enabled_modules: list[str], ds_name: str
+    ) -> None:
+        ds = filter_daemonsets(all_daemonsets, namespace=NAMESPACE, name=ds_name)
+        assert ds, f"DaemonSet '{ds_name}' not found in {NAMESPACE}."
+        terms = (
+            ds[0]["spec"]["template"]["spec"]
+            .get("affinity", {})
+            .get("nodeAffinity", {})
+            .get("requiredDuringSchedulingIgnoredDuringExecution", {})
+            .get("nodeSelectorTerms", [])
+        )
+        excluded = all(SANDBOX_FLEET_EXPR in t.get("matchExpressions", []) for t in terms) and bool(terms)
+        has_fleet = "nodepools-agent-sandbox" in enabled_modules
+        assert excluded == has_fleet, (
+            f"{ds_name}: node-fleet NotIn [ai-sandbox] is {'present' if excluded else 'absent'}, but this cluster "
+            f"{'runs' if has_fleet else 'does not run'} nodepools-agent-sandbox."
+        )
+
+
 class TestHfCacheTaintGate:
     """The startup-taint gate: lib ConfigMap + RBAC must exist so the taint is removable."""
 

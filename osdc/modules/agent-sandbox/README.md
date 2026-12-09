@@ -666,7 +666,7 @@ The generator fails the deploy on a def that is malformed, carries a runner capa
 (`max_runners`, `proactive_capacity`, ...: nothing here would enforce them), asks for a GPU
 or another runtime, names a fleet or instance type the gVisor fleets do not have, or does
 not fit once on its instance type. Fit counts the node's kube-reserved, eviction and fleet
-daemonsets: the 0.92 vCPU / 2142 MiB measured on a sandbox node
+daemonsets: 0.74 vCPU / 1338 MiB on a sandbox node
 (`FLEET_DAEMONSET_MEASURED`), plus whatever the repo's daemonset scan has grown by since,
 so a daemonset gaining requests changes the pinned packing and fails CI.
 
@@ -689,16 +689,18 @@ never shares its node with another:
 | | vCPU | MiB |
 |---|---|---|
 | allocatable (8 vCPU / 16 GiB, maxPods 58) | 7.91 | 14624 |
-| less fleet daemonsets (`alloy-logging` 0.51/1074, `hf-cache-mount` 0.11/672, rest ~0.30/396) | 0.92 | 2142 |
-| free for sandboxes | 7.00 | 12482 |
-| less one slot (6 vCPU / 11 GiB) | **1.00** | **1218** |
+| less fleet daemonsets (`alloy-logging` 0.51/1074, rest ~0.23/264) | 0.74 | 1338 |
+| free for sandboxes | 7.17 | 13286 |
+| less one slot (6 vCPU / 11 GiB) | **1.17** | **2022** |
 
 Both numbers are measured on a live node — AWS-advertised specs overstate usable
 memory, and `allocatable` already nets out kube-reserved, which scales with
-`maxPods`. Don't scale this table linearly when changing instance size. CPU is whole
-cores because the static CPU manager pins them, so 6 is the most that fits.
+`maxPods`. The daemonset row was measured on a staging sandbox node on 2026-12-09;
+`hf-cache-mount` does not run there, since task pods never mount the HF cache. Don't
+scale this table linearly when changing instance size. CPU is whole cores because the
+static CPU manager pins them, so 6 is the most that fits.
 
-Memory is the tighter dimension: a cluster-wide daemonset gaining ~1.2 GiB of requests
+Memory is the tighter dimension: a cluster-wide daemonset gaining ~2 GiB of requests
 stops a sandbox fitting at all, which the smoke test's live packing check catches.
 
 Concurrency is bounded by the dispatcher's ceiling, 3 replicas x `MAX_CONCURRENT_TASKS`

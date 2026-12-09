@@ -51,6 +51,8 @@ AL2023_AMI_VERSION = "v20261119"
 #   - ``module`` (str | None) — module-name gate:
 #         str:  emit only when this name is in NODEPOOLS_ENABLED_MODULES (per-cluster module)
 #         None: always emit (base component, always deployed on every cluster)
+#   - ``exclude_fleets`` (list[str], optional) — fleets whose nodepools never get the
+#         taint, because the owning DaemonSet does not run on them
 #
 # A taint is emitted on a NodePool only when its ``module`` gate is satisfied
 # (None, or name appears in NODEPOOLS_ENABLED_MODULES). Its owning DaemonSet
@@ -63,11 +65,14 @@ STARTUP_TAINTS: list[dict] = [
     {
         # Gates runner pods until the rclone FUSE is mounted (a pod that starts
         # first binds the empty dir and never sees the cache). The mount DS runs
-        # on, and clears it from, every workload-type=github-runner node.
+        # on, and clears it from, every workload-type=github-runner node except the
+        # agent sandbox fleet, whose task pods never mount the cache
+        # (modules/hf-cache/kubernetes/mount-daemonset.yaml.tpl excludes it too).
         "module": "hf-cache",
         "key": "node-init.osdc.io/hf-cache",
         "value": "true",
         "effect": "NoSchedule",
+        "exclude_fleets": ["ai-sandbox"],
     },
     {
         "module": None,
@@ -376,6 +381,8 @@ def generate_nodepool_yaml(nodepool_def, module_name, defs_dir=None):
     for t in STARTUP_TAINTS:
         module = t.get("module")
         if module is not None and module not in enabled_modules:
+            continue
+        if fleet_name in t.get("exclude_fleets", ()):
             continue
         startup_taint_lines.append(
             f'        - key: {t["key"]}\n          value: "{t["value"]}"\n          effect: {t["effect"]}\n'

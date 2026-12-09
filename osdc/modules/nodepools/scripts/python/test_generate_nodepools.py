@@ -2056,7 +2056,8 @@ class TestModuleStartupTaints:
         """The real hf-cache entry: emitted on runner nodepools iff hf-cache is enabled.
 
         The hf-cache-mount DaemonSet runs on every workload-type=github-runner
-        node and tolerates all taints, so every runner nodepool can carry the taint.
+        node except the agent sandbox fleet (see the test below) and tolerates all
+        taints, so every other runner nodepool can carry the taint.
         """
         monkeypatch.setenv("NODEPOOLS_ENABLED_MODULES", "hf-cache arc-runners nodepools")
         np = self._np_doc(generate_nodepool_yaml(_make_nodepool_def(), "nodepools"))
@@ -2065,6 +2066,35 @@ class TestModuleStartupTaints:
 
         monkeypatch.setenv("NODEPOOLS_ENABLED_MODULES", "arc-runners nodepools")
         assert "node-init.osdc.io/hf-cache" not in generate_nodepool_yaml(_make_nodepool_def(), "nodepools")
+
+    def test_excluded_fleet_skips_only_that_taint(self, monkeypatch):
+        """An entry's exclude_fleets drops its taint from those fleets' nodepools, where
+        its DaemonSet does not run, and nowhere else."""
+        fake_registry = [
+            {"module": None, "key": "test.osdc.io/base", "value": "true", "effect": "NoSchedule"},
+            {
+                "module": None,
+                "key": "test.osdc.io/skipped",
+                "value": "true",
+                "effect": "NoSchedule",
+                "exclude_fleets": ["quiet"],
+            },
+        ]
+        monkeypatch.setattr(generate_nodepools, "STARTUP_TAINTS", fake_registry)
+        quiet = self._np_doc(generate_nodepool_yaml(_make_nodepool_def(fleet_name="quiet"), "nodepools"))
+        assert [t["key"] for t in quiet["spec"]["template"]["spec"]["startupTaints"]] == ["test.osdc.io/base"]
+        other = self._np_doc(generate_nodepool_yaml(_make_nodepool_def(fleet_name="other"), "nodepools"))
+        keys = [t["key"] for t in other["spec"]["template"]["spec"]["startupTaints"]]
+        assert keys == ["test.osdc.io/base", "test.osdc.io/skipped"]
+
+    def test_hf_cache_taint_skips_the_agent_sandbox_fleet(self, monkeypatch):
+        """The hf-cache-mount DaemonSet does not run on ai-sandbox nodes (task pods never
+        mount the cache), so their nodepool must not carry the taint only it removes:
+        nothing would clear it and no task pod would ever schedule."""
+        monkeypatch.setenv("NODEPOOLS_ENABLED_MODULES", "hf-cache arc-runners nodepools")
+        sandbox = generate_nodepool_yaml(_make_nodepool_def(fleet_name="ai-sandbox"), "nodepools-agent-sandbox")
+        assert "node-init.osdc.io/hf-cache" not in sandbox
+        assert "node-init.osdc.io/registry-mirror" in sandbox
 
     def test_base_taint_emitted_alongside_module_gated(self, monkeypatch):
         """Both module=None and module=<enabled-name> entries are emitted."""

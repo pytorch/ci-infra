@@ -22,13 +22,14 @@
 # Sizing — a 2xlarge holds exactly one sandbox (all figures measured on a live node, not
 # derived from AWS-advertised specs, which overstate usable memory):
 #   allocatable            7.91 vCPU / 14624 MiB  (8 vCPU / 16 GiB, maxPods 58)
-#   less fleet daemonsets  0.92 vCPU /  2142 MiB  (alloy-logging + hf-cache mount
-#                                                  dominate; see the README table)
-#   free for sandboxes     7.00 vCPU / 12482 MiB
+#   less fleet daemonsets  0.74 vCPU /  1338 MiB  (alloy-logging dominates; the
+#                                                  hf-cache mount does not run here;
+#                                                  see the README table)
+#   free for sandboxes     7.17 vCPU / 13286 MiB
 #   sandbox slot           6 vCPU / 11 GiB, requests == limits, whole CPUs
-#                          -> 1, with 1.00 vCPU / 1218 MiB left: too little for a
+#                          -> 1, with 1.17 vCPU / 2022 MiB left: too little for a
 #                             second sandbox, so no sandbox shares its node
-# Memory is the tighter dimension: a daemonset gaining ~1.2 GiB of requests stops the
+# Memory is the tighter dimension: a daemonset gaining ~2 GiB of requests stops the
 # sandbox fitting at all (the smoke test's live packing check fails first) — recheck
 # this after adding anything cluster-wide, and redo the arithmetic rather than scaling
 # it linearly for another instance type: kube-reserved grows with maxPods.

@@ -45,7 +45,12 @@ spec:
         workload-type: github-runner
 
       # Per-tier selector (deploy.sh renders one DaemonSet per gpu-count). instance-gpu-count
-      # is absent on non-GPU nodes, so the NotIn "rest" tier also covers CPU.
+      # is absent on non-GPU nodes, so the NotIn "rest" tier also covers CPU. Not on the
+      # agent sandbox fleet: its task pods never mount the cache, and its nodepool skips
+      # the node-init.osdc.io/hf-cache taint to match (nodepools generate_nodepools.py,
+      # STARTUP_TAINTS), so no node is left with a taint nothing removes. deploy.sh keeps
+      # the node-fleet term only on clusters with that fleet, so elsewhere the pod template,
+      # and the running mounts, are left as they were.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -54,6 +59,11 @@ spec:
                   - key: karpenter.k8s.aws/instance-gpu-count
                     operator: __GPU_OP__
                     values: __MULTI_GPU_COUNTS__
+                  # __SANDBOX_FLEET_BEGIN__
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["ai-sandbox"]
+                  # __SANDBOX_FLEET_END__
 
       # Schedule before the node-init.osdc.io/* taints clear, so the mount precedes
       # runner pods. operator:Exists avoids a deadlock from missing one.
