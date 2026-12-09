@@ -13,6 +13,8 @@ kind: ConfigMap
 metadata:
   name: registry-mirror-windows-script
   namespace: kube-system
+  labels:
+    osdc.io/module: nodepools-windows
 data:
   configure.ps1: |
     $ErrorActionPreference = 'Stop'
@@ -79,6 +81,7 @@ metadata:
   namespace: kube-system
   labels:
     app: registry-mirror-windows
+    osdc.io/module: nodepools-windows
 spec:
   selector:
     matchLabels:

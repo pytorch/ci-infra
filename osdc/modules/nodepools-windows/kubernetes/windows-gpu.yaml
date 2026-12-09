@@ -15,6 +15,8 @@ apiVersion: karpenter.k8s.aws/v1
 kind: EC2NodeClass
 metadata:
   name: windows-gpu
+  labels:
+    osdc.io/module: nodepools-windows
 spec:
   role: __ROLE_NAME__
   # Custom AMI (Windows Server Full + baked driver). amiFamily must be set
@@ -49,6 +51,8 @@ apiVersion: karpenter.sh/v1
 kind: NodePool
 metadata:
   name: windows-gpu
+  labels:
+    osdc.io/module: nodepools-windows
 spec:
   template:
     spec:
@@ -95,6 +99,8 @@ apiVersion: karpenter.sh/v1alpha1
 kind: NodeOverlay
 metadata:
   name: windows-directx
+  labels:
+    osdc.io/module: nodepools-windows
 spec:
   requirements:
     - key: karpenter.sh/nodepool

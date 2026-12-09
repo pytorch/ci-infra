@@ -7,6 +7,8 @@ kind: DaemonSet
 metadata:
   name: device-plugin-wddm
   namespace: kube-system
+  labels:
+    osdc.io/module: nodepools-windows
 spec:
   selector:
     matchLabels:

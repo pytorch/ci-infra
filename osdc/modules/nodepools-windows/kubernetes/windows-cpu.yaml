@@ -17,6 +17,8 @@ apiVersion: karpenter.k8s.aws/v1
 kind: EC2NodeClass
 metadata:
   name: windows-cpu
+  labels:
+    osdc.io/module: nodepools-windows
 spec:
   role: __ROLE_NAME__
   # Custom AMI (Windows Server Full + baked toolchain/driver). amiFamily must be
@@ -51,6 +53,8 @@ apiVersion: karpenter.sh/v1
 kind: NodePool
 metadata:
   name: windows-cpu
+  labels:
+    osdc.io/module: nodepools-windows
 spec:
   template:
     spec:
