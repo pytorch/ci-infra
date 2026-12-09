@@ -1,4 +1,9 @@
-# Karpenter Windows GPU NodePool + EC2NodeClass.
+# Karpenter Windows GPU NodePool.
+#
+# This file also hosts the single shared `windows` EC2NodeClass, referenced by
+# both the GPU NodePool here and the CPU NodePool in windows-cpu.yaml (they use
+# the same AMI, subnet/SG selectors, root volume, and IMDS settings; only the
+# instance types and vCPU limits differ).
 #
 # Provisions a g4dn.xlarge from the pre-baked Windows AMI (NVIDIA WDDM driver
 # baked in) on demand, and scales back to zero when idle via WhenEmpty
@@ -14,7 +19,7 @@
 apiVersion: karpenter.k8s.aws/v1
 kind: EC2NodeClass
 metadata:
-  name: windows-gpu
+  name: windows
   labels:
     osdc.io/module: nodepools-windows
 spec:
@@ -59,7 +64,7 @@ spec:
       nodeClassRef:
         group: karpenter.k8s.aws
         kind: EC2NodeClass
-        name: windows-gpu
+        name: windows
       # Default-deny for Linux workloads: only pods that tolerate this taint
       # (the Windows runner, device plugin, and smoke test) schedule here.
       taints:

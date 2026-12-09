@@ -1,4 +1,4 @@
-# Karpenter Windows CPU NodePool + EC2NodeClass.
+# Karpenter Windows CPU NodePool.
 #
 # Provisions c5d.4xlarge / c5d.12xlarge on demand from the SAME pre-baked
 # Windows AMI the GPU pool uses. PyTorch's Windows CI uses a single AMI for
@@ -10,44 +10,11 @@
 # These back the CPU-only Windows jobs (windows.4xlarge / windows.12xlarge in
 # scale-config), which are the bulk of the Windows CI load.
 #
+# The EC2NodeClass itself is shared with the GPU pool (windows-gpu.yaml); only
+# the NodePool differs (instance types, vCPU limit).
+#
 # Deployed by deploy.sh, which substitutes __CLUSTER_NAME__, __AMI_ID__,
 # __AMI_FAMILY__, and __ROLE_NAME__ from the cluster config.
----
-apiVersion: karpenter.k8s.aws/v1
-kind: EC2NodeClass
-metadata:
-  name: windows-cpu
-  labels:
-    osdc.io/module: nodepools-windows
-spec:
-  role: __ROLE_NAME__
-  # Custom AMI (Windows Server Full + baked toolchain/driver). amiFamily must be
-  # set explicitly when not using an alias; Karpenter then generates the
-  # Start-EKSBootstrap.ps1 user data itself.
-  amiFamily: __AMI_FAMILY__
-  amiSelectorTerms:
-    - id: __AMI_ID__
-  subnetSelectorTerms:
-    - tags:
-        karpenter.sh/discovery: __CLUSTER_NAME__
-  securityGroupSelectorTerms:
-    - tags:
-        karpenter.sh/discovery: __CLUSTER_NAME__
-  # Matches the baked AMI's 200GB root snapshot; without this Karpenter requests
-  # a 50GB root volume and RunInstances fails with InvalidBlockDeviceMapping.
-  blockDeviceMappings:
-    - deviceName: /dev/sda1
-      ebs:
-        volumeSize: 200Gi
-        volumeType: gp3
-        encrypted: true
-        deleteOnTermination: true
-  metadataOptions:
-    httpTokens: required
-    # Hop limit 1 (matching the rest of OSDC) keeps the node IAM role out of reach
-    # of pods; kubelet/CNI/bootstrap and the hostProcess DaemonSets all run on the
-    # host (one hop) so they still reach IMDS.
-    httpPutResponseHopLimit: 1
 ---
 apiVersion: karpenter.sh/v1
 kind: NodePool
@@ -61,7 +28,7 @@ spec:
       nodeClassRef:
         group: karpenter.k8s.aws
         kind: EC2NodeClass
-        name: windows-cpu
+        name: windows
       # Default-deny for Linux workloads: only pods that tolerate this taint
       # (the Windows runner and smoke test) schedule here.
       taints:
