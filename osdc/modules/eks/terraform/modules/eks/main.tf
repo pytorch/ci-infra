@@ -203,6 +203,16 @@ resource "aws_eks_addon" "vpc_cni" {
     }) : jsonencode(merge(
     {
       enableNetworkPolicy = var.vpc_cni_enable_network_policy ? "true" : "false"
+      # Without prefix delegation, IPv4 nodes allocate pod IPs from ENI secondary
+      # IPs, whose ceiling (~35 on t3a.large) is well below the kubelet
+      # maxPods:110 set in user-data-base.sh.tpl — pods then stall in
+      # ContainerCreating once a node exceeds that count. Prefix delegation
+      # (supported in IPv4 mode on nitro instances) keeps 110 valid for the base
+      # Linux nodes; Windows nodes ignore it and use enableWindowsIpam instead.
+      env = {
+        ENABLE_PREFIX_DELEGATION = "true"
+        WARM_PREFIX_TARGET       = "1"
+      }
     },
     var.enable_windows_node_group ? {
       enableWindowsIpam = "true"
