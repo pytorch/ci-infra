@@ -31,36 +31,6 @@ variable "enable_windows_node_group" {
   default     = false
 }
 
-variable "windows_node_count" {
-  description = "Number of Windows GPU nodes"
-  type        = number
-  default     = 0
-}
-
-variable "windows_instance_type" {
-  description = "Instance type for Windows GPU nodes"
-  type        = string
-  default     = "g4dn.xlarge"
-}
-
-variable "windows_ami_type" {
-  description = "EKS Windows AMI type (WINDOWS_FULL_2022_x86_64 or WINDOWS_CORE_2022_x86_64)"
-  type        = string
-  default     = "WINDOWS_FULL_2022_x86_64"
-}
-
-variable "windows_ami_id" {
-  description = "Custom AMI ID for Windows GPU nodes. Empty = use the EKS-optimized AMI matching windows_ami_type (driver installed in user data). Set to a pre-baked AMI (NVIDIA driver already installed) to skip the user-data driver install and speed up scale-up."
-  type        = string
-  default     = ""
-}
-
-variable "windows_volume_size" {
-  description = "Root volume size (GB) for Windows nodes"
-  type        = number
-  default     = 200
-}
-
 variable "vpc_id" {
   description = "VPC ID where EKS cluster will be deployed"
   type        = string

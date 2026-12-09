@@ -105,16 +105,12 @@ def tfvars(cluster_id, cluster_cfg, defaults):
             print(f"Error: {cluster_id}: base.availability_zones is empty; remove the key instead", file=sys.stderr)
             sys.exit(1)
         pairs["availability_zone_ids"] = ",".join(base["availability_zones"])
-    # Windows GPU node group — only emitted when the cluster opts in.
+    # Windows support — only the node-role gate goes to tofu. The AMI id/type are
+    # read directly from clusters.yaml by nodepools-windows/deploy.sh (Karpenter
+    # NodeClass amiSelector + amiFamily), not emitted as -var.
     windows = cluster_cfg.get("windows") or {}
     if windows.get("enabled"):
         pairs["enable_windows_node_group"] = "true"
-        pairs["windows_node_count"] = windows.get("node_count", 1)
-        pairs["windows_instance_type"] = windows.get("instance_type", "g4dn.xlarge")
-        pairs["windows_ami_type"] = windows.get("ami_type", "WINDOWS_FULL_2022_x86_64")
-        pairs["windows_volume_size"] = windows.get("volume_size", 200)
-        if windows.get("ami_id"):
-            pairs["windows_ami_id"] = windows["ami_id"]
     flags = [f'-var="{k}={v}"' for k, v in pairs.items()]
     print(" ".join(flags))
 
