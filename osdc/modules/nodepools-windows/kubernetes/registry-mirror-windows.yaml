@@ -103,13 +103,16 @@ spec:
       initContainers:
         - name: configure
           image: mcr.microsoft.com/windows/servercore:ltsc2022
+          # Reference the ConfigMap via the HostProcess sandbox mount point, not a
+          # host-absolute C:\ path (a HostProcess container's volumes live under
+          # $env:CONTAINER_SANDBOX_MOUNT_POINT, not the host's C:\).
           command:
             - powershell
             - -NoProfile
             - -ExecutionPolicy
             - Bypass
-            - -File
-            - C:\scripts\configure.ps1
+            - -Command
+            - '& "$env:CONTAINER_SANDBOX_MOUNT_POINT\scripts\configure.ps1"'
           env:
             - name: HARBOR_PORT
               value: "30002"
@@ -119,7 +122,7 @@ spec:
                   fieldPath: status.hostIP
           volumeMounts:
             - name: scripts
-              mountPath: C:\scripts
+              mountPath: scripts
               readOnly: true
       containers:
         - name: sleep
