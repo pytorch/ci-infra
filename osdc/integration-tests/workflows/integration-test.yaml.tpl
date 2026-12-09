@@ -1194,8 +1194,8 @@ jobs:
           fi
           echo "PASS: refs/pull/100000/head checked out in the sandbox — fetch-by-PR-ref works against real GitHub"
       # Capacity, not just correctness: 4 requests at once must produce 4 task pods
-      # running at the same time. A fleet node holds 3 slots (2 vCPU / 4 GiB / 20 GiB
-      # each on c7a.2xlarge), so passing this means Karpenter added a second node —
+      # running at the same time. A fleet node holds one sandbox (6 vCPU / 11 GiB / 20 GiB
+      # on c7a.2xlarge), so passing this means Karpenter added nodes —
       # the scale-out path, exercised end to end from a caller with no cluster access.
       #
       # This is the regression guard for the design: if the sandbox ever goes back to a

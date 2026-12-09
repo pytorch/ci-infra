@@ -83,15 +83,18 @@ spec:
             allowPrivilegeEscalation: false
           # requests == limits (Guaranteed QoS): fleet capacity stays a division, and an
           # uncapped clone evicts its own pod instead of pushing the node into DiskPressure.
-          # quota.yaml is sized for this slot.
+          # quota.yaml is sized for this slot. 6 vCPU / 11 GiB is the most that fits once
+          # on a c7a.2xlarge fleet node, and what it leaves is too little for a second
+          # sandbox, so every task has its node to itself (nodepools-agent-sandbox
+          # defs/ai-sandbox.yaml).
           resources:
             requests:
-              cpu: "2"
-              memory: "4Gi"
+              cpu: "6"
+              memory: "11Gi"
               ephemeral-storage: "20Gi"
             limits:
-              cpu: "2"
-              memory: "4Gi"
+              cpu: "6"
+              memory: "11Gi"
               ephemeral-storage: "20Gi"
 
 ---

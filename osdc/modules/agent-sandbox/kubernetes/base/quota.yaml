@@ -6,19 +6,18 @@
 # MAX_CONCURRENT_TASKS gives a caller a clean 429; this is the bound that holds even if
 # a dispatcher is buggy or someone runs a second one.
 #
-# Sized for 12 task slots (2 vCPU / 4 GiB / 20 GiB each = 24 / 48Gi / 240Gi) plus the
+# Sized for 12 task slots (6 vCPU / 11 GiB / 20 GiB each = 72 / 132Gi / 240Gi) plus the
 # standing pods: 2 dispatchers (200m/256Mi req, 500m/512Mi lim), 2 sigv4-proxies
 # (100m/128Mi req, 500m/256Mi lim) and 2 git-proxies (50m/64Mi req, 500m/256Mi lim).
-# 12 slots is 4 fleet nodes at 3
-# per node.
+# 12 slots is 12 fleet nodes: a sandbox has its node to itself.
 #
 # EVERY key carries rollout headroom on top of that, not just cpu. Three Deployments
 # surge by one pod each (maxSurge 1 / maxUnavailable 0) and the jwks-refresher CronJob
 # can fire during a deploy, so the steady figures below need room for ~4 extra pods:
 #
 #   pods                       12 + 2 + 2 + 2 = 18 steady, + 4 surge/refresher -> 24
-#   requests.cpu               24 + 0.4 + 0.2 + 0.1 = 24.7, + 350m of surge     -> 26
-#   limits.cpu                 24 + 1 + 1 + 1 = 27, + 500m for one surge        -> 28
+#   requests.cpu               72 + 0.4 + 0.2 + 0.1 = 72.7, + 350m of surge     -> 74
+#   limits.cpu                 72 + 1 + 1 + 1 = 75, + 500m for one surge        -> 76
 #   limits.ephemeral-storage   240 + 2 + 0 + 2 = 244Gi, + 3Gi of surge          -> 248Gi
 #
 # Getting this wrong is nasty rather than loud: at 12 running tasks a deploy cannot
@@ -39,9 +38,9 @@ metadata:
 spec:
   hard:
     pods: "24"
-    requests.cpu: "26"
-    requests.memory: "50Gi"
+    requests.cpu: "74"
+    requests.memory: "134Gi"
     requests.ephemeral-storage: "248Gi"
-    limits.cpu: "28"
-    limits.memory: "51Gi"
+    limits.cpu: "76"
+    limits.memory: "135Gi"
     limits.ephemeral-storage: "248Gi"
