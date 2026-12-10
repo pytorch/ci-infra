@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 import harness
 import manifest as manifest_schema
 import pinned
+import sizes
 
 # What an unauthenticated caller gets if REQUIRE_AUTH is rolled back to false.
 # Authenticated callers get their manifest's values instead.
@@ -196,6 +197,11 @@ def _pinned(delegation, name: str, claims: dict):
             f"pinned manifest {path} lists triggers {sorted(manifest.triggers - delegation.triggers)} "
             f"that {delegation.name} does not admit"
         )
+    # A deployed manifest's size is checked against the pools at startup (http_api.manifests);
+    # a pinned one arrives with the request, so a size it names is checked here, before a
+    # claim is made for a pool that does not exist. The default size is checked at startup.
+    if manifest.size != manifest_schema.DEFAULT_SIZE and manifest.size not in sizes.load():
+        raise Denied(f"pinned manifest {path} names sandbox size {manifest.size!r}, which has no pool here")
     admit(manifest, claims)
     return manifest, client, sha
 

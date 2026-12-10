@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,7 @@ import authorize
 import manifest
 import pinned
 import pytest
+import sizes
 import yaml
 from authorize import Denied
 from authorize import authorize as authorize_fn
@@ -165,6 +167,34 @@ def test_a_pinned_manifest_grants_what_it_says():
     assert grant.model == "us.anthropic.claude-opus-5-5"
     assert grant.deadline_s == 2100
     assert grant.harness == "claude-code"
+
+
+def test_a_pinned_manifest_without_a_size_runs_on_the_default(monkeypatch, tmp_path):
+    """The default size's pool is checked at startup, so no size means no per-request read."""
+    monkeypatch.setattr(sizes, "SIZES_FILE", tmp_path / "absent.json")
+    assert run().size == manifest.DEFAULT_SIZE
+
+
+def _sizes_file(tmp_path, *names):
+    path = tmp_path / "sizes.json"
+    path.write_text(json.dumps({n: {"pool": f"sandbox-{n}", "vcpu": 2, "memory": "4Gi", "gpu": 0} for n in names}))
+    return path
+
+
+def test_a_pinned_manifest_may_pick_a_size_that_has_a_pool(monkeypatch, tmp_path):
+    other = "l-x86iavx512-46-85"
+    monkeypatch.setattr(sizes, "SIZES_FILE", _sizes_file(tmp_path, manifest.DEFAULT_SIZE, other))
+    sandbox = {**PINNED["sandbox"], "size": other}
+    assert run(with_pinned(sandbox=sandbox)).size == other
+
+
+def test_a_pinned_manifest_naming_a_size_with_no_pool_is_denied(monkeypatch, tmp_path):
+    """A deployed manifest's size is checked at startup; a pinned one only arrives with
+    the request, so a size with no pool is refused here rather than claimed and failed."""
+    monkeypatch.setattr(sizes, "SIZES_FILE", _sizes_file(tmp_path, manifest.DEFAULT_SIZE))
+    sandbox = {**PINNED["sandbox"], "size": "l-x86iavx512-9-99"}
+    with pytest.raises(Denied, match=r"l-x86iavx512-9-99.*no pool"):
+        run(with_pinned(sandbox=sandbox))
 
 
 def test_the_owner_key_separates_pinned_manifests_from_each_other_and_from_deployed_ones():
