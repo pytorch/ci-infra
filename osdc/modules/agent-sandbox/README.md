@@ -41,7 +41,7 @@ actually holds (see *Limitations*).
 ```
 
 Concurrency comes from Karpenter rather than from replicas: N concurrent requests are
-N task pods, 3 fit per fleet node, and a pending pod adds one. The ceiling is
+N task pods, one per fleet node, and a pending pod adds one. The ceiling is
 `MAX_CONCURRENT_TASKS` per dispatcher replica (2 x 6) and the namespace
 `ResourceQuota` (12 slots) behind it — past that a caller gets `429 at capacity`.
 
@@ -623,25 +623,27 @@ never apply an artifact produced by another job.
 
 ## Capacity
 
-A sandbox slot is **2 vCPU / 4 GiB / 20 GiB disk with requests == limits** (Guaranteed QoS), so
-capacity per node is a division rather than a guess — and one untrusted sandbox
-can't burst into another's CPU. **3 slots per `c7a.2xlarge`** fleet node:
+A sandbox slot is **6 vCPU / 11 GiB / 20 GiB disk with requests == limits** (Guaranteed
+QoS), so capacity per node is a division rather than a guess. **One slot per
+`c7a.2xlarge`** fleet node, and what it leaves is too little for a second, so a sandbox
+never shares its node with another:
 
 | | vCPU | MiB |
 |---|---|---|
 | allocatable (8 vCPU / 16 GiB, maxPods 58) | 7.91 | 14624 |
 | less fleet daemonsets (`alloy-logging` 0.51/1074, `hf-cache-mount` 0.11/672, rest ~0.30/396) | 0.92 | 2142 |
 | free for sandboxes | 7.00 | 12482 |
-| ÷ slot (2 vCPU / 4 GiB) | **3** | **3** |
+| less one slot (6 vCPU / 11 GiB) | **1.00** | **1218** |
 
 Both numbers are measured on a live node — AWS-advertised specs overstate usable
 memory, and `allocatable` already nets out kube-reserved, which scales with
-`maxPods`. Don't scale this table linearly when changing instance size.
+`maxPods`. Don't scale this table linearly when changing instance size. CPU is whole
+cores because the static CPU manager pins them, so 6 is the most that fits.
 
-Memory is the tighter dimension: ~194 MiB spare beyond the 3rd slot, so a
-cluster-wide daemonset gaining ~200 MiB of requests silently costs a slot.
+Memory is the tighter dimension: a cluster-wide daemonset gaining ~1.2 GiB of requests
+stops a sandbox fitting at all, which the smoke test's live packing check catches.
 
-Concurrency is bounded by the `ResourceQuota` (12 slots = 4 fleet nodes), not by the
+Concurrency is bounded by the `ResourceQuota` (12 slots = 12 fleet nodes), not by the
 node count: Karpenter adds a node when a task pod is pending and takes it back when the
 node empties. The trade is latency — a request that has to wait for a new node pays
 1–2 minutes before the task starts.

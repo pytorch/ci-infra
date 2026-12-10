@@ -19,20 +19,19 @@
 # c7a.2xlarge is the smallest CPU node OSDC already uses (modules/nodepools
 # c7a-2xl), so this fleet adds no new instance type.
 #
-# Sizing — 2xlarge holds exactly 3 sandboxes (all figures measured on a live node,
-# not derived from AWS-advertised specs, which overstate usable memory):
+# Sizing — a 2xlarge holds exactly one sandbox (all figures measured on a live node, not
+# derived from AWS-advertised specs, which overstate usable memory):
 #   allocatable            7.91 vCPU / 14624 MiB  (8 vCPU / 16 GiB, maxPods 58)
 #   less fleet daemonsets  0.92 vCPU /  2142 MiB  (alloy-logging + hf-cache mount
 #                                                  dominate; see the README table)
 #   free for sandboxes     7.00 vCPU / 12482 MiB
-#   sandbox slot           2 vCPU / 4 GiB, requests == limits
-#                          -> 3 by CPU (7.00/2), 3 by memory (12482/4096)
-# The 2:4 slot matches c7a's 1:2 vCPU:GiB ratio, so neither dimension strands
-# capacity. Memory is the tighter of the two: only ~194 MiB spare beyond the 3rd
-# slot, so a daemonset gaining ~200 MiB of requests costs a slot — recheck this
-# after adding anything cluster-wide. Step up to c7a.4xlarge when the prototype
-# needs more concurrency, but redo the arithmetic rather than scaling it linearly:
-# kube-reserved grows with maxPods (58 -> 234).
+#   sandbox slot           6 vCPU / 11 GiB, requests == limits, whole CPUs
+#                          -> 1, with 1.00 vCPU / 1218 MiB left: too little for a
+#                             second sandbox, so no sandbox shares its node
+# Memory is the tighter dimension: a daemonset gaining ~1.2 GiB of requests stops the
+# sandbox fitting at all (the smoke test's live packing check fails first) — recheck
+# this after adding anything cluster-wide, and redo the arithmetic rather than scaling
+# it linearly for another instance type: kube-reserved grows with maxPods.
 fleet:
   name: ai-sandbox
   arch: amd64
