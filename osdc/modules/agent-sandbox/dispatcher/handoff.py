@@ -5,8 +5,10 @@ bucket. This side only delivers: it holds no AWS identity, and the one rule it a
 the dispatcher's egress is to that service.
 
 Best-effort on purpose. The caller already has its result and files from /run, so a
-hand-off never delays or fails a task: it runs on its own thread, retries a refused
-connection or a 5xx a few times, and then logs and gives up. No queue survives a restart.
+hand-off never delays or fails a task: it waits in a queue that one sender thread drains
+in order, retrying a refused connection or a 5xx a few times before it logs and gives up.
+No queue survives a restart. One sender, because the service writes one run at a time
+anyway: more would only hold more encoded bodies and connections while they wait.
 
 Each pending hand-off holds its task's envelope and output files, so they share two
 bounds, a count and a byte budget for the files: a task that does not fit while others
@@ -22,6 +24,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue
 import threading
 import time
 import urllib.error
@@ -37,16 +40,21 @@ RETRY_DELAYS_S = (5, 30)
 # Per attempt. The service writes one run at a time, so a call can queue behind others.
 TIMEOUT_S = 120
 # Raw output bytes held by pending hand-offs, per replica: one task at the manifest
-# ceiling (manifest.MAX_OUTPUT_BYTES_CEILING, 32 MiB) fits. Sending base64-encodes it, so
-# the peak is a few times this.
+# ceiling (manifest.MAX_OUTPUT_BYTES_CEILING, 32 MiB) fits. Sending base64-encodes one run
+# at a time, so the peak is a few times one run's files.
 MAX_PENDING_BYTES = 32 * 1024 * 1024
-# Hand-offs in flight per replica, whatever their size: a run with no files still holds a
-# thread and its envelope (up to the 1 MiB result) through every retry.
-MAX_PENDING_RUNS = 8
+# Hand-offs pending per replica, whatever their size: a run with no files still holds its
+# envelope (up to the 1 MiB result) until it is sent. One per task slot, so a full set of
+# tasks finishing together with nothing else pending is queued rather than skipped on
+# count; read from the same env as tasks.MAX_CONCURRENT_TASKS, since tasks imports this
+# module.
+MAX_PENDING_RUNS = int(os.environ.get("MAX_CONCURRENT_TASKS", "6"))
 
 _LOCK = threading.Lock()
 _pending_bytes = 0
 _pending_runs = 0
+_queue: queue.SimpleQueue = queue.SimpleQueue()
+_sender: threading.Thread | None = None
 # Replaced in tests.
 _sleep = time.sleep
 
@@ -137,9 +145,42 @@ def _send(task_id: str, payload: bytes) -> None:
     _log(f"{task_id} not recorded after {ATTEMPTS} attempts: {problem}")
 
 
+def _hand_over(task_id: str, grant, envelope: dict, files, finished_at: int, size: int) -> None:
+    try:
+        _send(task_id, body(task_id, grant, envelope, files, finished_at))
+    except Exception as exc:  # a bug here must not kill the sender or keep the budget
+        _log(f"{task_id} not recorded: {type(exc).__name__}: {exc}")
+    finally:
+        _release(size)
+
+
+def _drain(pending: queue.SimpleQueue) -> None:
+    """The sender: hands over each queued run in turn, for the life of the process. Each
+    run is a call, so nothing of the last one stays referenced while it waits."""
+    while True:
+        _hand_over(*pending.get())
+
+
+def _start_sender() -> None:
+    """Start the sender on first use (and again should it ever have died)."""
+    global _sender
+    with _LOCK:
+        if _sender is None or not _sender.is_alive():
+            sender = threading.Thread(target=_drain, args=(_queue,), daemon=True, name="postrun-handoff")
+            sender.start()
+            _sender = sender
+
+
 def submit(task_id: str, grant, envelope: dict, files) -> bool:
-    """Start handing a finished task over. Returns whether a hand-off was started."""
+    """Queue a finished task for the sender. Returns whether it was queued."""
     if not POSTRUN_URL:
+        return False
+    # First, so a sender that died is restarted even when the runs it left queued fill
+    # the budget: they would otherwise never drain.
+    try:
+        _start_sender()
+    except RuntimeError as exc:  # thread exhaustion
+        _log(f"{task_id} not recorded: {exc}")
         return False
     size = sum(len(f.data) for f in files)
     if not _reserve(size):
@@ -148,20 +189,5 @@ def submit(task_id: str, grant, envelope: dict, files) -> bool:
             f"{MAX_PENDING_BYTES} bytes of files; this run has {size})"
         )
         return False
-    finished_at = int(time.time())
-
-    def work() -> None:
-        try:
-            _send(task_id, body(task_id, grant, envelope, files, finished_at))
-        except Exception as exc:  # a bug here must not kill quietly with its bytes reserved
-            _log(f"{task_id} not recorded: {type(exc).__name__}: {exc}")
-        finally:
-            _release(size)
-
-    try:
-        threading.Thread(target=work, daemon=True).start()
-    except RuntimeError as exc:  # thread exhaustion: give the budget back
-        _release(size)
-        _log(f"{task_id} not recorded: {exc}")
-        return False
+    _queue.put((task_id, grant, envelope, files, int(time.time()), size))
     return True

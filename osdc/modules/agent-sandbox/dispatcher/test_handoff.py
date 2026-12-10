@@ -63,16 +63,36 @@ def postrun(monkeypatch, tmp_path):
     monkeypatch.setattr(handoff, "_log", state["logs"].append)
     monkeypatch.setattr(handoff, "_pending_bytes", 0)
     monkeypatch.setattr(handoff, "_pending_runs", 0)
+    # A fresh queue and sender per test; an earlier test's sender waits on its own queue.
+    # A Queue, not the SimpleQueue in use, for its count of runs put and not yet done.
+    pending = handoff.queue.Queue()
+    monkeypatch.setattr(handoff, "_queue", pending)
+    monkeypatch.setattr(handoff, "_sender", None)
     token = tmp_path / "token"
     token.write_text("tok\n")
     monkeypatch.setattr(handoff, "TOKEN_FILE", str(token))
+    hand_over = handoff._hand_over
+
+    def tracked(*run):
+        try:
+            hand_over(*run)
+        finally:
+            pending.task_done()
+
+    monkeypatch.setattr(handoff, "_hand_over", tracked)
     yield state
+    # This test's sender must finish before the counters are restored, or it would release
+    # into the next test's. Counted from the put, so a run already dequeued still counts.
+    deadline = time.monotonic() + 10
+    while pending.unfinished_tasks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert pending.unfinished_tasks == 0, "a hand-off was still running at teardown"
     httpd.shutdown()
     httpd.server_close()
 
 
 def settle():
-    """Wait for every started hand-off to finish (each releases its reservation last)."""
+    """Wait for every queued hand-off to finish (each releases its reservation last)."""
     deadline = time.monotonic() + 10
     while handoff._pending_runs and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -260,3 +280,55 @@ def test_run_and_record_hands_over_the_envelope_it_returns(monkeypatch):
     assert seen["files"] is files
     assert seen["grant"] is grant
     tasks._TASKS.pop("0123456789ab", None)
+
+
+def test_the_count_bound_is_one_per_task_slot():
+    """A full set of tasks finishing with nothing pending is queued, not skipped on count
+    (the byte budget still applies)."""
+    assert handoff.MAX_PENDING_RUNS == tasks.MAX_CONCURRENT_TASKS
+
+
+def test_one_sender_hands_over_queued_runs_in_order(postrun, monkeypatch):
+    """Several runs at once are sent one after another by a single thread, so only one
+    body is encoded and one connection open at a time."""
+    names = []
+    real_start = handoff.threading.Thread.start
+    caller = handoff.threading.current_thread()
+
+    def counting_start(self):
+        if handoff.threading.current_thread() is caller:  # not the stand-in server's threads
+            names.append(self.name)
+        real_start(self)
+
+    monkeypatch.setattr(handoff.threading.Thread, "start", counting_start)
+    ids = [f"{n:012x}" for n in range(5)]
+    for task_id in ids:
+        assert handoff.submit(task_id, GRANT, ENVELOPE, FILES) is True
+    settle()
+    assert names == ["postrun-handoff"]
+    assert [b["run"]["task_id"] for b in postrun["bodies"]] == ids
+
+
+def test_a_dead_sender_is_restarted_even_when_its_queue_fills_the_budget(postrun, monkeypatch):
+    """Runs left queued by a sender that died hold the budget; the next submit restarts the
+    sender first, so they drain instead of blocking every later run."""
+    stopped = handoff.threading.Thread(target=lambda: None)
+    stopped.start()
+    stopped.join()
+    monkeypatch.setattr(handoff, "_sender", stopped)
+    monkeypatch.setattr(handoff, "_pending_runs", 1)
+    monkeypatch.setattr(handoff, "_pending_bytes", handoff.MAX_PENDING_BYTES)
+    # Held until submit has returned, so the restarted sender cannot free the budget first.
+    gate = threading.Event()
+    real_body = handoff.body
+
+    def held_body(*args):
+        gate.wait(10)
+        return real_body(*args)
+
+    monkeypatch.setattr(handoff, "body", held_body)
+    handoff._queue.put(("0123456789ab", GRANT, ENVELOPE, FILES, 0, handoff.MAX_PENDING_BYTES))
+    assert handoff.submit("0123456789ac", GRANT, ENVELOPE, FILES) is False  # no room yet
+    gate.set()
+    settle()
+    assert [b["run"]["task_id"] for b in postrun["bodies"]] == ["0123456789ab"]
