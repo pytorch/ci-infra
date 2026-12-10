@@ -2,9 +2,11 @@
 # containerd on the ai-sandbox fleet by nodepools-agent-sandbox/scripts/install-gvisor.sh.
 #
 # The scheduling block auto-stamps every pod that sets runtimeClassName: gvisor
-# with the nodeSelector + tolerations for the ai-sandbox fleet, so the task
-# template doesn't have to repeat them and cannot accidentally land on a non-gVisor
-# node (a node without the runsc handler would fail to start the pod).
+# with a nodeSelector for osdc.io/runtime=gvisor, the label every gVisor fleet's
+# nodes carry (nodepools-agent-sandbox defs), so a task pod cannot land on a node
+# without the runsc handler (which would fail to start the pod). Which gVisor fleet
+# is the pod's own choice: its template names the fleet with a node-fleet selector
+# and tolerates that fleet's taint, as a runner pod does.
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass
 metadata:
@@ -14,16 +16,12 @@ metadata:
 handler: runsc
 scheduling:
   nodeSelector:
-    node-fleet: ai-sandbox
+    osdc.io/runtime: gvisor
   tolerations:
-    - key: node-fleet
-      operator: Equal
-      value: ai-sandbox
-      effect: NoSchedule
     # Exists, not a pinned value: the nodepool generator taints nodes with their
     # instance type, so pinning one here silently strands every sandbox pod the
     # moment the fleet is resized. Placement is already confined by the
-    # node-fleet nodeSelector above. Same pattern as arc-runners.
+    # osdc.io/runtime nodeSelector above. Same pattern as arc-runners.
     - key: instance-type
       operator: Exists
       effect: NoSchedule

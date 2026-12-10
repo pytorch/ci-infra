@@ -31,9 +31,18 @@ spec:
       # A crashed sandboxd is not restarted: the claim's task fails rather than landing
       # on a fresh daemon mid-run.
       restartPolicy: Never
-      # gvisor pins the pod to the ai-sandbox fleet and runs it under runsc; the SA has no
-      # RBAC and no token mounted.
+      # gvisor keeps the pod on gVisor nodes and runs it under runsc; the SA has no RBAC
+      # and no token mounted.
       runtimeClassName: gvisor
+      # The fleet, as a runner pod names it. The RuntimeClass above only keeps the pod
+      # on gVisor nodes; without this toleration the fleet's taint keeps it pending.
+      nodeSelector:
+        node-fleet: ai-sandbox
+      tolerations:
+        - key: node-fleet
+          operator: Equal
+          value: ai-sandbox
+          effect: NoSchedule
       serviceAccountName: sandbox-agent
       automountServiceAccountToken: false
       containers:
