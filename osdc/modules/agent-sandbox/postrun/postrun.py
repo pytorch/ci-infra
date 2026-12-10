@@ -243,10 +243,12 @@ class Handler(BaseHTTPRequestHandler):
 class HTTPServerV6(HTTPServer):
     # OSDC EKS is IPv6-only, as in dispatcher/http_api.py.
     address_family = socket.AF_INET6
-    # The listen backlog holds every connection waiting behind the one being served: up to
-    # 4 dispatchers (3 + a rollout's surge) x 8 pending hand-offs, plus the kubelet's TCP
-    # readiness probes. The default of 5 would fill during one slow upload, fail the probe
-    # and drop the only pod from the Service.
+    # The listen backlog holds every connection waiting behind the one being served: 4
+    # dispatchers (3 + a rollout's surge) send one hand-off at a time, but a timed-out
+    # attempt stays queued while its retry, and later runs' attempts, join it, as do the
+    # kubelet's TCP readiness probes. The default of 5 would fill during one slow upload,
+    # fail the probe and drop the only pod from the Service; 64 leaves room for a few
+    # minutes of that, not for an S3 stall of many minutes.
     request_queue_size = 64
 
 

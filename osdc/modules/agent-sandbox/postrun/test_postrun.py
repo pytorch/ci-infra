@@ -174,9 +174,11 @@ def test_a_deeply_nested_result_is_not_inflated_in_the_record():
 
 
 def test_the_listen_backlog_holds_every_pending_hand_off():
-    """2 dispatcher replicas x 8 pending hand-offs, plus readiness probes, must queue
-    behind one slow upload without filling the backlog."""
-    assert postrun.HTTPServerV6.request_queue_size >= 2 * 8 + 8
+    """A slow upload must not fill the backlog with what queues behind it: at least every
+    attempt of one hand-off from each of 4 dispatchers (3 + a rollout's surge), plus
+    readiness probes. This is a floor, not a bound: timed-out attempts pile up over a
+    long stall."""
+    assert postrun.HTTPServerV6.request_queue_size >= 4 * 3 + 8
 
 
 @pytest.mark.parametrize(
