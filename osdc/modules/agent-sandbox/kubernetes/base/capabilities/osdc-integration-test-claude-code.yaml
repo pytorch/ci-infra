@@ -1,6 +1,7 @@
 # The claude-code harness in this module's integration test: `test-agent-sandbox` in
-# osdc/integration-tests/workflows/integration-test.yaml.tpl runs one task under it, so
-# Claude Code is proven end to end in the task pod. Same client as osdc-integration-test;
+# osdc/integration-tests/workflows/integration-test.yaml.tpl runs two tasks under it, so
+# Claude Code is proven end to end in the task pod: one reading the checkout, and one
+# fanning out to sub-agents with the Agent tool, as pytorch's PR review does. Same client as osdc-integration-test;
 # the model is the dispatcher's default.
 name: osdc-integration-test-claude-code
 owner: pytorch-dev-infra
