@@ -13,9 +13,8 @@ import sys
 import types
 from threading import Thread
 
-import pytest
-
 import postrun
+import pytest
 
 FINISHED_AT = 1_765_324_800  # 2025-12-10T00:00:00Z
 
