@@ -27,6 +27,11 @@ spec:
       labels:
         app: sandbox-task
         osdc.io/module: agent-sandbox
+      # Karpenter drift (an AMI rebuild, a NodePool edit) or expiry waits for the task to
+      # finish instead of draining its node, as for runner pods. The claim's shutdownTime
+      # still bounds how long a pod can hold a node.
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
     spec:
       # A crashed sandboxd is not restarted: the claim's task fails rather than landing
       # on a fresh daemon mid-run.

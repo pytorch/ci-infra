@@ -214,6 +214,12 @@ class TestTaskTemplate:
     def test_runs_under_gvisor_on_the_sandbox_fleet(self):
         assert _template_pod()["spec"]["runtimeClassName"] == "gvisor"
 
+    def test_pods_are_never_disrupted(self):
+        """Karpenter drift (an AMI rebuild, a NodePool edit) or expiry would otherwise
+        drain a node under a running task; runner pods carry the same annotation."""
+        annotations = _template_pod()["metadata"]["annotations"]
+        assert annotations["karpenter.sh/do-not-disrupt"] == "true"
+
     def test_pods_use_bin_pack_scheduler(self):
         """Fill the fullest node first, as runner pods do: the fleet only removes empty
         nodes, and the default scheduler spreads pods so nodes rarely empty."""
