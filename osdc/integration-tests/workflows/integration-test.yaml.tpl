@@ -992,6 +992,11 @@ jobs:
             echo "FAIL: sandbox did not clone the repo"
             exit 1
           fi
+          # The manifest names no size, so the task ran on the default one.
+          if ! echo "$RESP" | grep -q '"size": *"l-x86iavx512-6-11"'; then
+            echo "FAIL: the task did not run on the default size l-x86iavx512-6-11"
+            exit 1
+          fi
           echo "PASS: sandbox cloned a public repo anonymously — no token on the runner or in the agent"
           # Bedrock is a hard assertion: a model is configured (clusters.yaml
           # agent_sandbox.default_model_id) and the sandbox itself holds no AWS
@@ -1047,6 +1052,11 @@ jobs:
             cat "$RESULT_FILE"
             exit 1
           fi
+          if ! grep -q '"size": *"l-x86iavx512-6-11"' "$RESULT_FILE"; then
+            echo "FAIL: the action's task did not run on the default size l-x86iavx512-6-11"
+            cat "$RESULT_FILE"
+            exit 1
+          fi
           echo "PASS: the agent-sandbox action ran task $TASK_ID and returned its report"
       # The claude-code harness: Claude Code runs in the task pod with the caller's args, on
       # the dispatcher's default model through sigv4-proxy. It starts in the empty
@@ -1073,10 +1083,16 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude-code.outputs.execution_file }}
           STRUCTURED_OUTPUT: ${{ steps.claude-code.outputs.structured_output }}
           REPORT: ${{ steps.claude-code.outputs.report }}
+          RESULT_FILE: ${{ steps.claude-code.outputs.result-file }}
         run: |
           set -euo pipefail
           if [ "$CONCLUSION" != "success" ]; then
             echo "FAIL: the claude-code task concluded '$CONCLUSION'"
+            exit 1
+          fi
+          if ! grep -q '"size": *"l-x86iavx512-6-11"' "$RESULT_FILE"; then
+            echo "FAIL: the claude-code task did not run on the default size l-x86iavx512-6-11"
+            cat "$RESULT_FILE"
             exit 1
           fi
           if [ -z "$REPORT" ]; then
@@ -1141,11 +1157,17 @@ jobs:
         env:
           CONCLUSION: ${{ steps.claude-input.outputs.conclusion }}
           STRUCTURED_OUTPUT: ${{ steps.claude-input.outputs.structured_output }}
+          RESULT_FILE: ${{ steps.claude-input.outputs.result-file }}
           TOKEN: ${{ steps.input-file.outputs.token }}
         run: |
           set -euo pipefail
           if [ "$CONCLUSION" != "success" ]; then
             echo "FAIL: the input-file task concluded '$CONCLUSION'"
+            exit 1
+          fi
+          if ! grep -q '"size": *"l-x86iavx512-6-11"' "$RESULT_FILE"; then
+            echo "FAIL: the input-file task did not run on the default size l-x86iavx512-6-11"
+            cat "$RESULT_FILE"
             exit 1
           fi
           GOT=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["token"].strip())' "$STRUCTURED_OUTPUT") \

@@ -61,6 +61,14 @@ class TestMain:
         assert len(out) == 1, f"the dispatcher parses the last JSON line; got {out}"
         assert json.loads(out[0]) == {"cloned": True, "report": "ran org/repo"}
 
+    def test_result_reports_the_size(self, monkeypatch, capsys):
+        """The pod's template sets SANDBOX_SIZE, so the result says which size really ran it."""
+        monkeypatch.setenv("SANDBOX_REPO", "org/repo")
+        monkeypatch.setenv("SANDBOX_SIZE", "l-x86iavx512-6-11")
+        monkeypatch.setattr(task, "run_task", lambda spec: {"report": "x"})
+        assert task.main() == 0
+        assert json.loads(capsys.readouterr().out)["size"] == "l-x86iavx512-6-11"
+
     def test_captured_stage_errors_still_exit_zero(self, monkeypatch, capsys):
         """A failed clone or a refused Bedrock call is an answer, not a crash — a
         non-zero exit makes the dispatcher report a pod failure and lose the detail."""
