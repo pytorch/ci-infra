@@ -154,6 +154,18 @@ class TestEKSAddons:
 # ============================================================================
 
 
+def _ip_family(cluster_config) -> str:
+    """Resolve ip_family the way cluster-config.py does.
+
+    ip_family lives under base: per cluster, with a flat fallback under
+    defaults: — reading only base.ip_family can never see the flat default and
+    silently falls back to "ipv6".
+    """
+    cluster = cluster_config["cluster"]
+    defaults = cluster_config["defaults"]
+    return (cluster.get("base") or {}).get("ip_family", defaults.get("ip_family", "ipv6"))
+
+
 class TestEKSIPv6Config:
     """Verify the cluster is provisioned in IPv6-only mode.
 
@@ -168,13 +180,7 @@ class TestEKSIPv6Config:
 
     @pytest.fixture(autouse=True)
     def _skip_if_not_ipv6(self, cluster_config):
-        # ip_family lives under base: in clusters.yaml, with a flat fallback in
-        # defaults: — reading it from the top level always yields the "ipv6"
-        # default and never skips. Resolve it the way cluster-config.py does.
-        cluster = cluster_config["cluster"]
-        defaults = cluster_config["defaults"]
-        ip_family = (cluster.get("base") or {}).get("ip_family", defaults.get("ip_family", "ipv6"))
-        if ip_family != "ipv6":
+        if _ip_family(cluster_config) != "ipv6":
             pytest.skip("cluster is not IPv6-only")
 
     def test_ip_family_is_ipv6(self, eks_cluster_info, cluster_config):
@@ -282,10 +288,10 @@ class TestVPCCNINetworkPolicy:
         return str(value).lower()
 
     @pytest.fixture(scope="class")
-    def expected_args(self, expected, resolve_config) -> set[str]:
+    def expected_args(self, expected, cluster_config) -> set[str]:
         # IPv6 clusters run aws-node with --enable-ipv6=true; IPv4 clusters with
         # --enable-ipv6=false. Hardcoding "true" fails the IPv4 Windows cluster.
-        enable_ipv6 = "true" if resolve_config("base.ip_family", "ipv6") == "ipv6" else "false"
+        enable_ipv6 = "true" if _ip_family(cluster_config) == "ipv6" else "false"
         return {f"--enable-network-policy={expected}", f"--enable-ipv6={enable_ipv6}"}
 
     def test_daemonset_node_agent_args(self, all_daemonsets, expected_args):
