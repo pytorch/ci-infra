@@ -48,11 +48,11 @@ RUNNER_ENVIRONMENTS = frozenset({"self-hosted", "github-hosted"})
 MAX_EFFECT_BYTES = 65536
 # What a manifest may raise its input-file limits to. The dispatcher holds a task's inputs
 # in memory from the upload until they are written to the pod, one task per slot, so the
-# ceiling times MAX_CONCURRENT_TASKS (6) must stay well inside its 512Mi limit.
+# ceiling times MAX_CONCURRENT_TASKS (20) must stay inside its 1Gi limit.
 MAX_INPUT_FILES_CEILING = 256
 MAX_INPUT_BYTES_CEILING = 8 * 1024 * 1024
 # The same for a task's output files, which the dispatcher holds from the end of the run
-# until the /run response is sent: 6 x (8 + 32) MiB stays far inside 512Mi.
+# until the /run response is sent: 20 x (8 + 32) MiB = 800 MiB stays inside 1Gi.
 MAX_OUTPUT_BYTES_CEILING = 32 * 1024 * 1024
 # Trusted files: a path in the cloned repository, and where under the task's home it goes.
 # Plain components only, so neither side can climb out of where it belongs.

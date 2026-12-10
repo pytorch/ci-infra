@@ -194,10 +194,10 @@ spec:
     #
     # These rules check that limits are DECLARED, and that requests equal them. They put
     # no ceiling on the VALUES, so one admitted task can still size itself to the whole
-    # namespace quota (26 CPU / 50Gi memory / 248Gi ephemeral in quota.yaml) and starve
+    # namespace quota (362 CPU / 662Gi memory / 1205Gi ephemeral in quota.yaml) and starve
     # every other task — a denial of service against ourselves, not an escape, which is
     # why it is a follow-up rather than a rule here: a ceiling means a second copy of the
-    # slot size in sandbox-template.yaml, and comparing quantities needs CEL's quantity()
+    # slot size in the size defs, and comparing quantities needs CEL's quantity()
     # library, which only a cluster can evaluate.
     #
     # The quota already rejects a pod that declares no limits, since it tracks limits.*
