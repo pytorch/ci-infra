@@ -50,8 +50,10 @@ just build-agent-sandbox-ami <cluster>          # e.g. meta-staging-aws-ue1
 just build-agent-sandbox-ami <cluster> -var gvisor_release=20260901
 ```
 
-AMIs are regional: build once per cluster region. Existing nodes keep their
-current AMI until recycled (`just recycle-nodes <cluster>`).
+Build once per cluster: the fleet selects its image by the `Cluster` tag the build
+records, so clusters sharing a region (all Meta clusters are in one AWS account) never
+pick up each other's AMI. Existing nodes keep their current AMI until recycled
+(`just recycle-nodes <cluster>`).
 
 The build launches an instance with IMDSv2 required — an org SCP denies
 `ec2:RunInstances` otherwise — and the resulting AMI is IMDSv2-only, which is what
@@ -70,7 +72,7 @@ the whole refresh procedure. Worth automating on a schedule if this fleet outliv
 the prototype.
 
 An EKS version bump needs a rebuild too, and nothing enforces it at launch time:
-the def selects on the `osdc.io/ami` tag only, so the `K8sVersion` recorded by the
+the def selects on the `osdc.io/ami` and `Cluster` tags only, so the `K8sVersion` recorded by the
 build is ignored and Karpenter would happily keep launching pre-upgrade nodes. The
 smoke tests fail on that skew (`test_ami_exists_in_region`) rather than the fleet
 catching it — see the TODO in `defs/ai-sandbox.yaml` for the fail-closed fix.

@@ -1,4 +1,4 @@
-# agent-sandbox (PROTOTYPE)
+# agent-sandbox
 
 A sandbox for running an untrusted AI agent in OSDC CI. The agent can *read* from
 GitHub and AWS (incl. **Bedrock**) and return results — without ever holding a
@@ -358,6 +358,41 @@ controller first (`kubernetes/controller/`: a pinned release manifest, labelled 
 `just remove-module` removes it, and patched to stay on base nodes with resource requests
 and a pod cache limited to its own pods) and waits for its CRDs. To upgrade it, bump the
 release in `kubernetes/controller/kustomization.yaml`.
+
+### Which clusters
+
+The sandbox runs on every Meta-fleet cluster: `meta-staging-aws-ue1`, `meta-staging-aws-ue2`,
+`meta-prod-aws-ue1`, `meta-prod-aws-ue2` and `meta-prod-aws-uw2` (the LF clusters do not run
+it). **On prod it must be on all three clusters, not a subset.** The dispatcher is a
+ClusterIP Service, reachable only from runners in its own cluster, and the three prod
+clusters register the same `mt-` runner labels, each in its own runner group. A job that
+asks only for a label can land on any of them, so a cluster without the sandbox fails that
+caller's `/run` outright.
+
+There is no failover between clusters. A caller that wants one cluster pins its runner
+group, `runs-on: {group: meta-prod-aws-ue2, labels: [mt-...]}`, and then depends on that
+cluster alone; one that does not pin gets whichever cluster picks up the job, which works
+only because every prod cluster runs the sandbox.
+
+Each cluster's sandbox is independent: its own dispatcher (and 60-task ceiling, see
+[Capacity](#capacity)), its own Bedrock IRSA role pinned to that region's `us.anthropic.*`
+inference profiles, and its own gVisor AMI. The same model IDs work in all three prod
+regions: us-east-1, us-east-2 and us-west-2 offer the same `us.` Anthropic profiles.
+
+### Before a cluster's first deploy
+
+Two things live outside the deploy and must exist first, or the merge-queue deploy fails:
+
+1. **The cluster's own gVisor AMI**: `just build-agent-sandbox-ami <cluster>`. The fleet
+   selects it by the `Cluster` tag the build records, so clusters sharing a region (all
+   Meta clusters are in one AWS account) never launch each other's image. Without it Karpenter never launches a sandbox
+   node, and the module's smoke test `test_ami_exists_in_region` fails.
+2. **The git-proxy credential**, `secret/git-proxy-credentials` in `ai-sandbox` (see
+   [Private repositories](#private-repositories-the-git-credential-proxy)). Without it
+   git-proxy never starts and `deploy.sh` times out waiting for its rollout.
+
+The Bedrock IRSA role, the images (built and pushed to the cluster's Harbor) and the
+sandboxd token are created by `just deploy-module`.
 
 ## How a task runs
 
@@ -725,7 +760,7 @@ Legacy and you have not been actively using the model in the last 30 days.
 ```
 
 So "just use an old cheap model" is not an option — the current default is
-`us.anthropic.claude-haiku-4-5-20251001-v1:0` (cheapest active model). To list
+`us.anthropic.claude-haiku-5-5` (cheapest current model). To list
 what this account can actually invoke:
 
 ```bash
@@ -796,7 +831,7 @@ output. Another task under the same manifest has Claude Code spawn two sub-agent
 `Agent` tool, as pytorch's PR review does. The check requires both to have run and read the
 checkout, and no `Bash` call to have run, and warns if they were not launched together.
 
-## Limitations (prototype — read before trusting it)
+## Limitations (accepted for now, prod included — read before trusting it)
 
 - **Egress is NOT hard-enforced.** Under IPv6-only AWS VPC-CNI, `NetworkPolicy`
   doesn't cover IPv4 egress (the same gap that made node-level iptables filtering
@@ -804,7 +839,7 @@ checkout, and no `Bash` call to have run, and warns if they were not launched to
   compromised agent still has no token to steal, but can still reach the internet.
   A boundary that would hold — a dedicated sandbox subnet with no NAT/IGW route +
   Security-Groups-for-Pods — does not exist yet.
-- **The gVisor AMI must be built per region** before the fleet can launch a node
+- **The gVisor AMI must be built per cluster** before the fleet can launch a node
   (`just build-agent-sandbox-ami <cluster>`), and it pins the AL2023 base — unlike
   the stock fleets it does not pick up CVE fixes from an `AL2023_AMI_VERSION` bump.
 - **A cold fleet is slow to answer.** Task pods are created per request, so when no
@@ -833,8 +868,6 @@ checkout, and no `Bash` call to have run, and warns if they were not launched to
   error result, or dropping the reservation) and whether the exception still
   propagates. `run_in_background()` needs its own cleanup rather than the same one: a
   `Thread.start()` that fails leaves the slot reserved with no thread to release it.
-- **The proxy image floats** (`aws-sigv4-proxy:latest`) — digest-pin before
-  non-prototype use.
 - **Callers are authenticated, but unbounded.** Every call carries a verified OIDC token
   (see *Enforcement*).
   Quotas are a separate gap that authentication does not close: a caller looping `/run`

@@ -8,9 +8,6 @@
 # Runs on base infra nodes (tolerates CriticalAddonsOnly), off the sandbox fleet.
 # The SA is annotated with the read-only IRSA role ARN at deploy time (deploy.sh
 # reads the terraform output).
-#
-# PROTOTYPE — VERIFY BEFORE DEPLOY:
-#   * Image tag: pin aws-sigv4-proxy by digest.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -81,8 +78,9 @@ spec:
       terminationGracePeriodSeconds: 45
       containers:
         - name: sigv4-proxy
-          # TODO(prototype): pin by digest.
-          image: public.ecr.aws/aws-observability/aws-sigv4-proxy:latest
+          # Pinned by digest: this pod holds the Bedrock role, so a new pod must not pull
+          # whatever `latest` is that day. 1.13.1 is what staging ran as `latest`.
+          image: public.ecr.aws/aws-observability/aws-sigv4-proxy:1.13.1@sha256:d9e62d98e8a1fc8ba8859f491a5792f9134c453a38cc4f529145149eb255bfb9
           args:
             # Pinned to Bedrock in this region. Without --host/--name the target
             # service comes from each request's Host header, so the caller — the
