@@ -683,9 +683,10 @@ clusters:
     windows:
       enabled: true
       # Karpenter (modules below) provisions Windows nodes on demand from the
-      # pre-baked AMI and scales back to 0 when idle. ami_type drives the
-      # Karpenter amiFamily; ami_id is the baked image (NVIDIA WDDM driver + 200GB root).
-      ami_type: WINDOWS_FULL_2022_x86_64
+      # pre-baked AMI and scales back to 0 when idle. ami_family is the Karpenter
+      # EC2NodeClass family (Windows2019/Windows2022/Windows2025, validated by
+      # cluster-config.py); ami_id is the baked image (NVIDIA WDDM driver + 200GB root).
+      ami_family: Windows2022
       ami_id: ami-01485b0d0736fef90
     modules:
       - karpenter

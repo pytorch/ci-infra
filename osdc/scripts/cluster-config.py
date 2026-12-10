@@ -30,10 +30,30 @@ import yaml
 
 CONFIG_PATH = Path(os.environ.get("CLUSTERS_YAML", Path(__file__).resolve().parent.parent / "clusters.yaml"))
 
+# Karpenter EC2NodeClass amiFamily values that name a Windows OS family. A
+# cluster's windows.ami_family must be one of these: it is passed verbatim to
+# the EC2NodeClass, so an unknown value would otherwise only fail deep in the
+# kubectl apply with a cryptic CRD enum error.
+WINDOWS_AMI_FAMILIES = ("Windows2019", "Windows2022", "Windows2025")
+
 
 def load_config():
     with open(CONFIG_PATH) as f:
         return yaml.safe_load(f)
+
+
+def validate_windows(cluster_id, cluster_cfg):
+    """Fail fast if an enabled Windows config has an unknown ami_family."""
+    windows = cluster_cfg.get("windows") or {}
+    if not windows.get("enabled"):
+        return
+    family = windows.get("ami_family")
+    if family not in WINDOWS_AMI_FAMILIES:
+        print(
+            f"Error: {cluster_id}: windows.ami_family must be one of {', '.join(WINDOWS_AMI_FAMILIES)}, got {family!r}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def resolve(cluster_cfg, defaults, dotpath):
@@ -105,11 +125,12 @@ def tfvars(cluster_id, cluster_cfg, defaults):
             print(f"Error: {cluster_id}: base.availability_zones is empty; remove the key instead", file=sys.stderr)
             sys.exit(1)
         pairs["availability_zone_ids"] = ",".join(base["availability_zones"])
-    # Windows support — only the node-role gate goes to tofu. The AMI id/type are
-    # read directly from clusters.yaml by nodepools-windows/deploy.sh (Karpenter
-    # NodeClass amiSelector + amiFamily), not emitted as -var.
+    # Windows support — only the node-role gate goes to tofu. The AMI id/family
+    # are read directly from clusters.yaml by nodepools-windows/deploy.sh
+    # (Karpenter NodeClass amiSelector + amiFamily), not emitted as -var.
     windows = cluster_cfg.get("windows") or {}
     if windows.get("enabled"):
+        validate_windows(cluster_id, cluster_cfg)
         pairs["enable_windows_node_group"] = "true"
     flags = [f'-var="{k}={v}"' for k, v in pairs.items()]
     print(" ".join(flags))
@@ -155,6 +176,10 @@ def main():
     elif cmd == "cluster_name":
         print(cluster_cfg["cluster_name"])
     else:
+        # deploy.sh reads windows.ami_family directly; validate here so an
+        # unknown value fails at config-read time, not at kubectl apply.
+        if cmd == "windows.ami_family":
+            validate_windows(cluster_id, cluster_cfg)
         default_val = sys.argv[3] if len(sys.argv) > 3 else None
         val = resolve(cluster_cfg, defaults, cmd)
         if val is None:

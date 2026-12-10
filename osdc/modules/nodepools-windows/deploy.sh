@@ -30,10 +30,10 @@ if [ -z "$AMI_ID" ]; then
   exit 1
 fi
 
-# Derive the Karpenter amiFamily (Windows2022 / Windows2025 / ...) from the EKS
-# ami_type (e.g. WINDOWS_FULL_2022_x86_64 -> Windows2022).
-AMI_TYPE=$(uv run "$CFG" "$CLUSTER" windows.ami_type "WINDOWS_FULL_2022_x86_64")
-AMI_FAMILY=$(printf '%s' "$AMI_TYPE" | sed -E 's/.*_(20[0-9]{2})_.*/Windows\1/')
+# Karpenter EC2NodeClass amiFamily (Windows2019 / Windows2022 / Windows2025),
+# set explicitly in clusters.yaml. cluster-config.py validates it against the
+# enum, so a bad/missing value fails here rather than deep in the kubectl apply.
+AMI_FAMILY=$(uv run "$CFG" "$CLUSTER" windows.ami_family)
 
 # Windows nodes use their own IAM role (EC2_WINDOWS access entry so kube-proxy
 # can program Service/DNS rules); the shared node role is EC2_LINUX.

@@ -281,17 +281,35 @@ class TestTfvars:
             "region": "r",
             "windows": {
                 "enabled": True,
-                "ami_type": "WINDOWS_FULL_2022_x86_64",
+                "ami_family": "Windows2022",
                 "ami_id": "ami-07147e3800db75bf2",
             },
         }
         cluster_config.tfvars("c", cluster_cfg, {})
         out = capsys.readouterr().out.strip()
         assert '-var="enable_windows_node_group=true"' in out
-        # The AMI id/type are consumed by nodepools-windows/deploy.sh directly
+        # The AMI id/family are consumed by nodepools-windows/deploy.sh directly
         # from clusters.yaml, not emitted as -var.
         assert "windows_ami_id" not in out
-        assert "windows_ami_type" not in out
+        assert "windows_ami_family" not in out
+
+    def test_windows_unknown_ami_family_exits_1(self, capsys):
+        cluster_cfg = {
+            "cluster_name": "c",
+            "region": "r",
+            "windows": {"enabled": True, "ami_family": "WINDOWS_FULL_2022_x86_64"},
+        }
+        with pytest.raises(SystemExit) as exc:
+            cluster_config.tfvars("c", cluster_cfg, {})
+        assert exc.value.code == 1
+        assert "windows.ami_family must be one of" in capsys.readouterr().err
+
+    def test_windows_missing_ami_family_exits_1(self, capsys):
+        cluster_cfg = {"cluster_name": "c", "region": "r", "windows": {"enabled": True}}
+        with pytest.raises(SystemExit) as exc:
+            cluster_config.tfvars("c", cluster_cfg, {})
+        assert exc.value.code == 1
+        assert "windows.ami_family must be one of" in capsys.readouterr().err
 
     def test_windows_node_group_absent_by_default(self, capsys):
         cluster_cfg = {"cluster_name": "c", "region": "r"}
@@ -456,6 +474,36 @@ class TestMain:
         code = run_main("production", "state_bucket")
         assert code == 0
         assert capsys.readouterr().out.strip() == "ciforge-tfstate-production"
+
+    def test_windows_ami_family_field(self, capsys):
+        cfg = {
+            "clusters": {
+                "w": {
+                    "cluster_name": "w",
+                    "region": "r",
+                    "windows": {"enabled": True, "ami_family": "Windows2025", "ami_id": "ami-1"},
+                }
+            }
+        }
+        with patch.object(cluster_config, "load_config", return_value=cfg):
+            code = run_main("w", "windows.ami_family")
+        assert code == 0
+        assert capsys.readouterr().out.strip() == "Windows2025"
+
+    def test_windows_ami_family_field_invalid_exits_1(self, capsys):
+        cfg = {
+            "clusters": {
+                "w": {
+                    "cluster_name": "w",
+                    "region": "r",
+                    "windows": {"enabled": True, "ami_family": "bogus"},
+                }
+            }
+        }
+        with patch.object(cluster_config, "load_config", return_value=cfg):
+            code = run_main("w", "windows.ami_family")
+        assert code == 1
+        assert "windows.ami_family must be one of" in capsys.readouterr().err
 
     def test_modules(self, capsys):
         code = run_main("staging", "modules")
