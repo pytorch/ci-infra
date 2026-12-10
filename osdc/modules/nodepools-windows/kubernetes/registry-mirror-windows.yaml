@@ -129,7 +129,11 @@ spec:
           effect: NoSchedule
       initContainers:
         - name: configure
-          image: mcr.microsoft.com/windows/servercore:ltsc2022
+          # Pinned by digest to Server 2022 build 10.0.20348.6016 (the same
+          # 20348 line as the node's windows-build). Process-isolated Windows
+          # containers require the image build to be >= the host build, so bump
+          # this pin whenever the Windows node AMI's patch level moves ahead.
+          image: mcr.microsoft.com/windows/servercore:ltsc2022@sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
           # Reference the ConfigMap via the HostProcess sandbox mount point, not a
           # host-absolute C:\ path (a HostProcess container's volumes live under
           # $env:CONTAINER_SANDBOX_MOUNT_POINT, not the host's C:\).
@@ -153,7 +157,7 @@ spec:
               readOnly: true
       containers:
         - name: sleep
-          image: mcr.microsoft.com/windows/servercore:ltsc2022
+          image: mcr.microsoft.com/windows/servercore:ltsc2022@sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
           command: ["powershell", "-NoProfile", "-Command", "Start-Sleep -Seconds 2147483"]
       volumes:
         - name: scripts
