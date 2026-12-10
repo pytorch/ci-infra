@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 #
-# Windows GPU NodePool module deploy script.
+# Windows node module deploy script (CPU + GPU runners).
 # Called by: just deploy-module <cluster> nodepools-windows
 # Args: $1=cluster-id  $2=cluster-name  $3=region
 #
-# Deploys the Karpenter EC2NodeClass, NodePool, and NodeOverlay for Windows
-# GPU nodes, substituting the cluster name, pre-baked AMI ID, amiFamily, and
-# node role from the cluster config. Scales to zero when idle via WhenEmpty.
+# Applies every manifest in kubernetes/: the shared Karpenter EC2NodeClass, the
+# GPU and CPU NodePools (plus the directx NodeOverlay), the WDDM device plugin
+# DaemonSet, and the Windows containerd registry-mirror DaemonSet. Substitutes
+# the cluster name, pre-baked AMI ID, amiFamily, and node role from the cluster
+# config. Both NodePools scale to zero when idle via WhenEmpty.
 
 CLUSTER="$1"
 CNAME="$2"
@@ -49,4 +51,4 @@ for f in "$MODULE_DIR"/kubernetes/*.yaml; do
     "$f" | kubectl_apply_if_changed -f -
 done
 
-echo "Windows GPU NodePool deployed."
+echo "Windows node module deployed (CPU/GPU NodePools, device plugin, registry mirror)."
