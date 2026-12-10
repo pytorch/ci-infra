@@ -214,6 +214,11 @@ class TestTaskTemplate:
     def test_runs_under_gvisor_on_the_sandbox_fleet(self):
         assert _template_pod()["spec"]["runtimeClassName"] == "gvisor"
 
+    def test_pods_use_bin_pack_scheduler(self):
+        """Fill the fullest node first, as runner pods do: the fleet only removes empty
+        nodes, and the default scheduler spreads pods so nodes rarely empty."""
+        assert _template_pod()["spec"]["schedulerName"] == "bin-pack-scheduler"
+
     def test_pod_picks_its_fleet(self):
         """The gvisor RuntimeClass only keeps a pod on gVisor nodes; the pod names its own
         fleet, as a runner pod does, and must tolerate that fleet's taint to land there."""

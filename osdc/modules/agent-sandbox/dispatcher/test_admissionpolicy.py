@@ -151,8 +151,8 @@ MIRRORS = {
         lambda p: _nodename_rule(_pod(p), operation="CREATE"),
         lambda: a_pod(nodeName="ip-10-0-0-1"),
     ),
-    "task pods must use the default scheduler — an alternate scheduler need not honour the RuntimeClass node selector": (
-        lambda p: _pod(p).get("schedulerName", "default-scheduler") == "default-scheduler",
+    "task pods must use the default scheduler or bin-pack-scheduler — another scheduler need not honour the RuntimeClass node selector": (
+        lambda p: _pod(p).get("schedulerName", "default-scheduler") in {"default-scheduler", "bin-pack-scheduler"},
         lambda: a_pod(schedulerName="my-scheduler"),
     ),
     "task pods must declare no volumes — see the module README before adding one": (
@@ -453,7 +453,7 @@ EXPRESSION_DIGESTS = {
     "task pods must run as serviceAccountName: sandbox-agent, which holds no RBAC": "2779cb7d8a6b",
     "task pods must set automountServiceAccountToken: false — a mounted token is API access from inside the sandbox": "224303faac17",
     "task pods must not pin nodeName — it bypasses the scheduler, and with it the RuntimeClass node selector": "8e885c64824f",
-    "task pods must use the default scheduler — an alternate scheduler need not honour the RuntimeClass node selector": "d76e4a690cdc",
+    "task pods must use the default scheduler or bin-pack-scheduler — another scheduler need not honour the RuntimeClass node selector": "59f0b6a1a4a5",
     "task pods must not share host namespaces (hostNetwork/hostPID/hostIPC)": "1cafda1b80d7",
     "task pods must declare no volumes — see the module README before adding one": "0ad2da654e90",
     "task pods must claim no devices — a resource claim can attach host hardware and its mounts": "164b13576611",

@@ -99,9 +99,11 @@ spec:
     - expression: "!has(variables.pod.nodeName) || request.operation == 'UPDATE'"
       reason: Forbidden
       message: "task pods must not pin nodeName — it bypasses the scheduler, and with it the RuntimeClass node selector"
-    - expression: "!has(variables.pod.schedulerName) || variables.pod.schedulerName == 'default-scheduler'"
+    # bin-pack-scheduler (modules/bin-pack-scheduler) is a stock kube-scheduler with only
+    # its scoring changed to MostAllocated, so it honours the node selector the same way.
+    - expression: "!has(variables.pod.schedulerName) || variables.pod.schedulerName in ['default-scheduler', 'bin-pack-scheduler']"
       reason: Forbidden
-      message: "task pods must use the default scheduler — an alternate scheduler need not honour the RuntimeClass node selector"
+      message: "task pods must use the default scheduler or bin-pack-scheduler — another scheduler need not honour the RuntimeClass node selector"
 
     # --- No path from the pod to the node or to another pod's data -----------------
     - expression: >-
