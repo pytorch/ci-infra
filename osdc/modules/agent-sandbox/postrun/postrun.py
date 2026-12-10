@@ -257,7 +257,17 @@ def main() -> None:
         missing.append(f"a token in {TOKEN_FILE}")
     if missing:
         raise SystemExit(f"[sandbox-postrun] missing: {', '.join(missing)}")
-    Handler.put = staticmethod(s3_writer())
+    put = s3_writer()
+    # One write before serving: a pod that cannot write to the bucket (a wrong or missing
+    # bucket, a role without access) crashloops, so deploy.sh's rollout wait fails, instead
+    # of serving and failing every record once runs arrive.
+    try:
+        put(f"{CLUSTER}/_health", b"ok\n")
+    except Exception as exc:  # any S3 or credential failure
+        raise SystemExit(
+            f"[sandbox-postrun] cannot write to s3://{RUNS_BUCKET}/{CLUSTER}/: {type(exc).__name__}: {exc}"
+        ) from None
+    Handler.put = staticmethod(put)
     server = HTTPServerV6(("::", PORT), Handler)
     print(
         f"[sandbox-postrun] listening on [::]:{PORT}, bucket={RUNS_BUCKET} ({RUNS_BUCKET_REGION}), cluster={CLUSTER}",

@@ -383,7 +383,8 @@ class TestPostrun:
 
     def test_postrun_ready(self, all_deployments: dict) -> None:
         """A crashlooping post-run pod fails no task, so nothing else would show it: runs
-        would just stop reaching the bucket."""
+        would just stop reaching the bucket. The pod writes to the bucket before it starts
+        serving, so this also catches one that cannot write there."""
         assert_deployment_ready(all_deployments, NAMESPACE, "sandbox-postrun")
 
     def test_postrun_service_exists(self, all_services: dict) -> None:

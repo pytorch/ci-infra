@@ -737,7 +737,9 @@ agent's transcript. The writer is `sandbox-postrun`, a small service in this nam
 - **Layout:** `<cluster>/<manifest>/<owner>/<repo>/<YYYY-MM-DD>/<task_id>/` holding
   `files/<name>` (or `files-by-hash/<sha256>` for a name too long for an S3 key) and then
   `record.json`, which lists every file's key and is written last, so a run with a
-  `record.json` has all of its files.
+  `record.json` has all of its files. At startup the service writes `<cluster>/_health`
+  and exits if it cannot, so a pod that cannot write to the bucket crashloops and
+  `deploy.sh`'s rollout wait fails.
 - **Best-effort.** The caller already gets its result and files from `/run`; a record that
   cannot be written is retried and then logged, never a failed task.
 

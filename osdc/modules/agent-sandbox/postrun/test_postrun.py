@@ -352,7 +352,11 @@ def test_main_serves_with_the_s3_writer(monkeypatch):
     monkeypatch.setattr(postrun, "RUNS_BUCKET", "b")
     monkeypatch.setattr(postrun, "RUNS_BUCKET_REGION", "us-east-1")
     monkeypatch.setattr(postrun.Handler, "put", None)
-    marker = object()
+    written = []
+
+    def marker(key, data):
+        written.append((key, data))
+
     monkeypatch.setattr(postrun, "s3_writer", lambda: marker)
     served = {}
 
@@ -367,3 +371,24 @@ def test_main_serves_with_the_s3_writer(monkeypatch):
     postrun.main()
     assert served == {"address": ("::", postrun.PORT), "handler": postrun.Handler, "served": True}
     assert postrun.Handler.put is marker
+    assert written == [("meta-staging-aws-ue1/_health", b"ok\n")]
+
+
+def test_main_exits_before_serving_when_the_bucket_cannot_be_written(monkeypatch):
+    """A pod that cannot write to the bucket must crashloop, which deploy.sh's rollout
+    wait sees, rather than serve and fail every record."""
+    monkeypatch.setattr(postrun, "RUNS_BUCKET", "b")
+    monkeypatch.setattr(postrun, "RUNS_BUCKET_REGION", "us-east-1")
+
+    def put(key, data):
+        raise RuntimeError("AccessDenied")
+
+    monkeypatch.setattr(postrun, "s3_writer", lambda: put)
+
+    class FakeServer:
+        def __init__(self, address, handler):
+            raise AssertionError("must not serve")
+
+    monkeypatch.setattr(postrun, "HTTPServerV6", FakeServer)
+    with pytest.raises(SystemExit, match=r"cannot write to s3://b/meta-staging-aws-ue1/: RuntimeError: AccessDenied"):
+        postrun.main()
