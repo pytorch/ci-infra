@@ -3,6 +3,7 @@ import importlib.metadata
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional, Tuple
@@ -15,6 +16,9 @@ from . import __version__
 PYPI_URL = "https://pypi.org/pypi/gpu-dev/json"
 CACHE_FILE = Path.home() / ".config" / "gpu-dev" / "update-check.json"
 CACHE_TTL_SECONDS = 86400
+# requests' timeout is per connect attempt and per address (and excludes DNS), so a
+# blackholed network could stall far longer; this caps the total wait.
+FETCH_DEADLINE_SECONDS = 2
 
 
 def parse_version(v: str) -> Optional[Tuple[int, int, int]]:
@@ -48,13 +52,20 @@ def get_latest_version(now: float, cache_file: Path = CACHE_FILE) -> Optional[st
             return cached.get("latest")
     except Exception:
         pass
-    latest = None
-    try:
-        resp = requests.get(PYPI_URL, timeout=2)
-        if resp.status_code == 200:
-            latest = str(resp.json()["info"]["version"])
-    except Exception:
-        pass
+    result = {}
+
+    def fetch():
+        try:
+            resp = requests.get(PYPI_URL, timeout=2)
+            if resp.status_code == 200:
+                result["latest"] = str(resp.json()["info"]["version"])
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    worker.start()
+    worker.join(FETCH_DEADLINE_SECONDS)
+    latest = result.get("latest")
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(json.dumps({"checked_at": now, "latest": latest}))

@@ -1,12 +1,14 @@
 """Tests for the "new gpu-dev version available" notice (spec gpu-dev-cli-update-notice)."""
 import json
+import threading
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 
 from gpu_dev_cli import update_check
+from gpu_dev_cli.cli import main
 
 
 def _resp(version="0.7.19", status=200, bad_json=False):
@@ -96,6 +98,22 @@ def test_corrupt_cache_refetches(env, content):
     env["get"].assert_called_once()
 
 
+def test_hung_fetch_is_cut_off_at_deadline(env, monkeypatch):
+    # requests' timeout is per connect attempt / per address and excludes DNS, so a
+    # blackholed network can stall far longer than 2s; the overall wait must be capped.
+    release = threading.Event()
+    env["get"].side_effect = lambda *a, **kw: release.wait(10)
+    monkeypatch.setattr(update_check, "FETCH_DEADLINE_SECONDS", 0.2)
+    now = time.time()
+    start = time.monotonic()
+    try:
+        assert update_check.get_latest_version(now, env["cache"]) is None
+        assert time.monotonic() - start < 1
+        assert json.loads(env["cache"].read_text()) == {"checked_at": now, "latest": None}
+    finally:
+        release.set()
+
+
 def test_unwritable_cache_still_notifies(env, tmp_path):
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("")
@@ -118,11 +136,6 @@ def test_skip_conditions(env, capsys, monkeypatch, setup, installed):
 
 
 # --- CLI hook -------------------------------------------------------------------
-from unittest.mock import patch  # noqa: E402
-
-from gpu_dev_cli.cli import main  # noqa: E402
-
-
 @pytest.fixture
 def outdated(env, monkeypatch):
     monkeypatch.setattr(update_check, "__version__", "0.7.17")
