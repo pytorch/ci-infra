@@ -39,7 +39,8 @@ TCP_RMEM_MAX=$(uv run "$CFG" "$CLUSTER" hf_cache.tcp_rmem_max "524288")
 # affinity keeps them exclusive. Fields:
 #   <ds-name> <affinity-op> <gpu-count-csv> <memory> <buffer-size>
 # The "hf-cache-mount" NotIn catch-all covers CPU + any unclassified count, so every
-# node gets a mount to clear the startup taint.
+# node that gets the startup taint gets a mount to clear it. Agent sandbox nodes get
+# neither (see SANDBOX_FLEET below).
 # <buffer-size> is rclone's per-open-file read-ahead; rclone RAM ~= buffer-size x
 # concurrent open files. The two tight tiers run 0 (read-ahead off; reads served from
 # the vfs-cache-mode full on-disk cache): the packed CPU catch-all (48xl/metal, many
@@ -94,6 +95,16 @@ kubectl create configmap node-taint-remover-lib \
   -n "$NAMESPACE" --dry-run=client -o yaml \
   | kubectl_apply_if_changed -f -
 
+# Agent sandbox nodes never mount the cache, and their nodepool skips the startup taint,
+# so the mount skips them. The node-fleet term is rendered only on clusters that run the
+# sandbox fleet: anywhere else it would change the pod template, and so restart every
+# mount, for nothing.
+if uv run "$CFG" "$CLUSTER" modules | grep -qx nodepools-agent-sandbox; then
+  SANDBOX_FLEET=(-e '/__SANDBOX_FLEET_BEGIN__/d' -e '/__SANDBOX_FLEET_END__/d')
+else
+  SANDBOX_FLEET=(-e '/__SANDBOX_FLEET_BEGIN__/,/__SANDBOX_FLEET_END__/d')
+fi
+
 # --- Render + apply the mount DaemonSets (one per GPU-count tier) ---
 render_mount_ds() {
   # $1 = DaemonSet name, $2 = affinity operator, $3 = gpu-count CSV,
@@ -124,6 +135,7 @@ render_mount_ds() {
     -e "s|__GOMEMLIMIT__|${gomemlimit}|g" \
     -e "s|__BUFFER_SIZE__|${5}|g" \
     -e "s|__TCP_RMEM_MAX__|${TCP_RMEM_MAX}|g" \
+    "${SANDBOX_FLEET[@]}" \
     "$MODULE_DIR/kubernetes/mount-daemonset.yaml.tpl"
 }
 

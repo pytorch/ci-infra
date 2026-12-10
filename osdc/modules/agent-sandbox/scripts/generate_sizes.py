@@ -53,11 +53,14 @@ INT_FIELDS = ("disk_size", "vcpu", "gpu")
 # is the dispatcher's per-replica cap), so a def copied from a runner def must drop them.
 RUNNER_CAPACITY_FIELDS = ("max_runners", "proactive_capacity", "hud_failure_base_capacity", "max_burst_capacity")
 # Daemonset requests measured on a live ai-sandbox node (millicores, MiB), and what the
-# repo's daemonset scan counted at the time. The scan undercounts sandbox nodes (mostly
-# the hf-cache mount), so fit starts from the measurement and adds whatever the scan has
-# grown by since: a daemonset gaining requests then moves the packing pin in CI.
-FLEET_DAEMONSET_MEASURED = (920, 2142)
-SCAN_AT_MEASUREMENT = (450, 1510)
+# repo's daemonset scan counted at the time, both without the hf-cache mount, which does
+# not run on sandbox nodes. The scan undercounts sandbox nodes, so fit starts from the
+# measurement and adds whatever the scan has grown by since: a daemonset gaining requests
+# then moves the packing pin in CI.
+FLEET_DAEMONSET_MEASURED = (740, 1338)
+SCAN_AT_MEASUREMENT = (360, 902)
+# Daemonsets the scan counts on every CPU node that do not run on sandbox nodes.
+NOT_ON_SANDBOX_NODES = frozenset({"hf-cache-mount"})
 
 
 class SizeError(ValueError):
@@ -134,8 +137,10 @@ def _fleet_instances(fleets_dir: Path) -> dict[str, set[str]]:
 
 
 def discovered_daemonset_overhead() -> tuple[int, int]:
-    """Daemonset requests on a CPU node from the repo's manifests (millicores, MiB)."""
-    return compute_daemonset_overhead(discover_daemonsets(OSDC_DIR), False)
+    """Daemonset requests on a sandbox node from the repo's manifests (millicores, MiB):
+    the scan of a CPU node, less the daemonsets that skip sandbox nodes."""
+    found = [d for d in discover_daemonsets(OSDC_DIR) if d.name not in NOT_ON_SANDBOX_NODES]
+    return compute_daemonset_overhead(found, False)
 
 
 def free_capacity(instance_type: str) -> tuple[int, int]:

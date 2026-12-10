@@ -45,7 +45,7 @@ follows symlinks, so the S3 layout is symlink-free and portable.
 | Component | What it does |
 |-----------|--------------|
 | `terraform/` | Per-cluster private bucket + read-only IRSA role (`hf-cache-mount` SA) |
-| `kubernetes/mount-daemonset.yaml.tpl` | rclone read-only FUSE mount → `/mnt/hf_cache` on every runner/workflow node |
+| `kubernetes/mount-daemonset.yaml.tpl` | rclone read-only FUSE mount → `/mnt/hf_cache` on every runner/workflow node (not the agent sandbox fleet, whose task pods never mount it) |
 | `deploy.sh` | Annotates the SA with the role and rolls out the per-GPU-count mount DaemonSets (`MOUNT_TIERS`) |
 | (pytorch-gha-infra) | `gha_workflow_hf-cache-write` OIDC role — the only writer |
 
