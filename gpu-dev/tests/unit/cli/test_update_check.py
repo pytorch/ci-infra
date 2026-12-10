@@ -115,3 +115,36 @@ def test_skip_conditions(env, capsys, monkeypatch, setup, installed):
     env["get"].assert_not_called()
     assert not env["cache"].exists()
     assert capsys.readouterr().err == ""
+
+
+# --- CLI hook -------------------------------------------------------------------
+from unittest.mock import patch  # noqa: E402
+
+from gpu_dev_cli.cli import main  # noqa: E402
+
+
+@pytest.fixture
+def outdated(env, monkeypatch):
+    monkeypatch.setattr(update_check, "__version__", "0.7.17")
+    return env
+
+
+def test_hook_prints_after_command(cli_runner, outdated):
+    with patch("gpu_dev_cli.cli.load_config", return_value=MagicMock()):
+        r = cli_runner.invoke(main, ["config", "show"])
+    assert r.exit_code == 0
+    assert "gpu-dev 0.7.19 is available (you have 0.7.17)" in r.stderr
+
+
+def test_hook_preserves_exit_code(cli_runner, outdated, monkeypatch):
+    r = cli_runner.invoke(main, ["config", "show", "--bogus"])
+    assert r.exit_code == 2
+    assert "pip install -U gpu-dev" in r.stderr
+    monkeypatch.setenv("GPU_DEV_NO_UPDATE_CHECK", "1")
+    assert cli_runner.invoke(main, ["config", "show", "--bogus"]).exit_code == 2
+
+
+@pytest.mark.parametrize("args", [["--help"], ["--version"]])
+def test_help_makes_no_request(cli_runner, outdated, args):
+    assert cli_runner.invoke(main, args).exit_code == 0
+    outdated["get"].assert_not_called()
