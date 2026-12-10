@@ -54,6 +54,7 @@ import manifest
 import multipart
 import oidc
 import pinned
+import sizes
 import tasks
 
 # Request-surface bounds. The body is read under a size cap and the connection under a
@@ -126,10 +127,21 @@ _MANIFESTS: dict | None = None
 
 def manifests() -> dict:
     """The capability manifests, loaded once. __main__ calls this at startup so a bad
-    or missing manifest crashloops the pod instead of failing the first request."""
+    or missing manifest crashloops the pod instead of failing the first request. The
+    sandbox sizes are checked here too: every manifest's size, and the default the
+    unauthenticated path uses, must have a pool. A delegating manifest has no size of its
+    own; the file it delegates to is checked per request (authorize._pinned)."""
     global _MANIFESTS
     if _MANIFESTS is None:
-        _MANIFESTS = manifest.load_dir(manifest.MANIFEST_DIR)
+        loaded = manifest.load_dir(manifest.MANIFEST_DIR)
+        known = sizes.load()
+        named = {m.size for m in loaded.values() if not isinstance(m, manifest.Delegation)}
+        unknown = sorted(named - set(known))
+        if manifest.DEFAULT_SIZE not in known:
+            unknown = sorted({*unknown, manifest.DEFAULT_SIZE})
+        if unknown:
+            raise manifest.ManifestError(f"sandbox size(s) {unknown} have no pool in {sizes.SIZES_FILE}")
+        _MANIFESTS = loaded
     return _MANIFESTS
 
 

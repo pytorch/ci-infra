@@ -16,7 +16,9 @@ only place the admission policy's CEL is actually evaluated.
 from __future__ import annotations
 
 import datetime
+import json
 import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
@@ -25,6 +27,15 @@ from helpers import DEFAULT_TIMEOUT, assert_deployment_ready, filter_deployments
 pytestmark = [pytest.mark.live]
 
 NAMESPACE = "ai-sandbox"
+# The sandbox sizes, from the defs deploy.sh renders (scripts/generate_sizes.py).
+SIZE_DEFS = {
+    d["sandbox"]["name"]: d["sandbox"]
+    for d in (
+        yaml.safe_load(p.read_text()) for p in sorted((Path(__file__).resolve().parents[2] / "defs").glob("*.yaml"))
+    )
+}
+DEFAULT_SIZE = "l-x86iavx512-6-11"
+DEFAULT_POOL = f"sandbox-{DEFAULT_SIZE}"
 DISPATCHER = f"system:serviceaccount:{NAMESPACE}:sandbox-dispatcher"
 IRSA_KEY = "eks.amazonaws.com/role-arn"
 PROXY_PORT = 8080
@@ -246,8 +257,9 @@ class TestClaimAdmissionPolicy:
     def _dry_run_as_dispatcher(self, name: str, **spec_overrides: object) -> subprocess.CompletedProcess:
         # Expires well inside the policy's 3600s cap on a claim's life, as the dispatcher's do.
         shutdown = datetime.datetime.now(datetime.UTC) + datetime.timedelta(minutes=15)
+        labels = spec_overrides.pop("labels", {"osdc.io/sandbox-size": DEFAULT_SIZE})
         spec: dict = {
-            "warmPoolRef": {"name": "sandbox-task"},
+            "warmPoolRef": {"name": DEFAULT_POOL},
             "lifecycle": {"shutdownTime": shutdown.strftime("%Y-%m-%dT%H:%M:%SZ"), "shutdownPolicy": "Delete"},
         }
         spec.update(spec_overrides)
@@ -256,7 +268,7 @@ class TestClaimAdmissionPolicy:
             {
                 "apiVersion": "extensions.agents.x-k8s.io/v1beta1",
                 "kind": "SandboxClaim",
-                "metadata": {"name": name, "namespace": NAMESPACE},
+                "metadata": {"name": name, "namespace": NAMESPACE, **({"labels": labels} if labels else {})},
                 "spec": spec,
             }
         )
@@ -296,6 +308,8 @@ class TestClaimAdmissionPolicy:
         ("case", "overrides"),
         [
             ("another pool", {"warmPoolRef": {"name": "admission-probe"}}),
+            ("pool of another size", {"warmPoolRef": {"name": "sandbox-another-size"}}),
+            ("no size label", {"labels": None}),
             ("baked-in env", {"env": [{"name": "SANDBOX_REPO", "value": "pytorch/pytorch"}]}),
             ("no expiry", {"lifecycle": None}),
             ("expiry too far out", {"lifecycle": {"shutdownTime": "2099-01-01T00:00:00Z", "shutdownPolicy": "Delete"}}),
@@ -449,29 +463,62 @@ class TestAgentSandboxController:
         run_kubectl(["get", "crd", crd])
 
 
+class TestSizes:
+    """Every size def is deployed as its own template and warm pool, and the dispatcher's
+    list of sizes matches the defs."""
+
+    @pytest.mark.parametrize("name", sorted(SIZE_DEFS))
+    def test_each_size_has_its_template_and_pool(self, name: str) -> None:
+        size = SIZE_DEFS[name]
+        template = run_kubectl(["get", "sandboxtemplate", f"sandbox-{name}"], namespace=NAMESPACE)
+        pod = template["spec"]["podTemplate"]
+        container = pod["spec"]["containers"][0]
+        expected = {"cpu": str(size["vcpu"]), "memory": size["memory"], "ephemeral-storage": f"{size['disk_size']}Gi"}
+        assert container["resources"] == {"requests": expected, "limits": expected}
+        assert pod["metadata"]["labels"]["osdc.io/sandbox-size"] == name
+        assert pod["spec"]["schedulerName"] == "bin-pack-scheduler"
+        assert pod["spec"]["nodeSelector"] == {"node-fleet": size["node_fleet"]}
+        toleration = {"key": "node-fleet", "operator": "Equal", "value": size["node_fleet"], "effect": "NoSchedule"}
+        assert toleration in pod["spec"]["tolerations"]
+        pool = run_kubectl(["get", "sandboxwarmpool", f"sandbox-{name}"], namespace=NAMESPACE)
+        assert pool["spec"]["sandboxTemplateRef"]["name"] == f"sandbox-{name}"
+
+    def test_the_dispatcher_knows_every_size(self) -> None:
+        configmap = run_kubectl(["get", "configmap", "sandbox-sizes"], namespace=NAMESPACE)
+        assert set(json.loads(configmap["data"]["sizes.json"])) == set(SIZE_DEFS)
+
+    def test_old_sandbox_task_pool_is_gone(self) -> None:
+        """The single pool from before sizes. deploy.sh deletes it; a leftover would keep
+        serving a template nothing claims from, and hide a broken cleanup."""
+        pools = run_kubectl(["get", "sandboxwarmpools"], namespace=NAMESPACE)["items"]
+        assert "sandbox-task" not in {p["metadata"]["name"] for p in pools}
+
+
 class TestTaskTemplate:
     """The task pod as the controller will build it: sandboxd in the task image."""
 
     def _container(self) -> dict:
-        template = run_kubectl(["get", "sandboxtemplate", "sandbox-task"], namespace=NAMESPACE)
+        template = run_kubectl(["get", "sandboxtemplate", DEFAULT_POOL], namespace=NAMESPACE)
         return template["spec"]["podTemplate"]["spec"]["containers"][0]
 
     def test_the_warm_pool_serves_the_template(self) -> None:
-        pool = run_kubectl(["get", "sandboxwarmpool", "sandbox-task"], namespace=NAMESPACE)
-        assert pool["spec"]["sandboxTemplateRef"]["name"] == "sandbox-task"
+        pool = run_kubectl(["get", "sandboxwarmpool", DEFAULT_POOL], namespace=NAMESPACE)
+        assert pool["spec"]["sandboxTemplateRef"]["name"] == DEFAULT_POOL
 
     def test_nothing_runs_while_idle(self) -> None:
         """No warm pods: every task pod belongs to a claim, so its claim's shutdownTime
         bounds how long it can hold a node."""
-        pool = run_kubectl(["get", "sandboxwarmpool", "sandbox-task"], namespace=NAMESPACE)
-        assert pool["spec"]["replicas"] == 0
+        for name in SIZE_DEFS:
+            pool = run_kubectl(["get", "sandboxwarmpool", f"sandbox-{name}"], namespace=NAMESPACE)
+            assert pool["spec"]["replicas"] == 0, f"warm pool sandbox-{name} keeps pods running while idle."
 
     def test_running_tasks_are_never_disrupted(self) -> None:
-        template = run_kubectl(["get", "sandboxtemplate", "sandbox-task"], namespace=NAMESPACE)
-        annotations = template["spec"]["podTemplate"].get("metadata", {}).get("annotations", {})
-        assert annotations.get("karpenter.sh/do-not-disrupt") == "true", (
-            f"task pods must carry karpenter.sh/do-not-disrupt=true, got {annotations!r}."
-        )
+        for name in SIZE_DEFS:
+            template = run_kubectl(["get", "sandboxtemplate", f"sandbox-{name}"], namespace=NAMESPACE)
+            annotations = template["spec"]["podTemplate"].get("metadata", {}).get("annotations", {})
+            assert annotations.get("karpenter.sh/do-not-disrupt") == "true", (
+                f"sandbox-{name} task pods must carry karpenter.sh/do-not-disrupt=true, got {annotations!r}."
+            )
 
     def test_template_is_substituted(self) -> None:
         """Unsubstituted, the image rule rejects every task pod, and sandboxd accepts no

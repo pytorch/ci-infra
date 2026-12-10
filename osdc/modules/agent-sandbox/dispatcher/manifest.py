@@ -60,6 +60,8 @@ MAX_OUTPUT_BYTES_CEILING = 32 * 1024 * 1024
 # most a manifest may set (about 35 minutes, the time PR review allows a review). kube.TASK_DEADLINE_S, the sandboxd and claim ceiling, must
 # be at least the maximum.
 DEFAULT_DEADLINE_S = 900
+# The sandbox size (defs/<size>.yaml) a manifest's tasks run on unless it names another.
+DEFAULT_SIZE = "l-x86iavx512-6-11"
 MAX_DEADLINE_S = 2100
 # The agent harness a task runs (sandbox.harness): the built-in loop or Claude Code.
 HARNESSES = frozenset({"builtin", "claude-code"})
@@ -165,6 +167,8 @@ class Manifest:
     # the caller's (sandbox.harness_args).
     harness: str = "builtin"
     harness_args: tuple[str, ...] = ()
+    # The sandbox size its tasks run on; the dispatcher refuses to start if it has no pool.
+    size: str = DEFAULT_SIZE
 
 
 @dataclass(frozen=True)

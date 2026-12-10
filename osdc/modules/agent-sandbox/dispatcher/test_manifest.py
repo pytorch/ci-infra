@@ -11,6 +11,7 @@ from pathlib import Path
 
 import manifest
 import pytest
+import sizes
 import yaml
 from manifest import ManifestError
 
@@ -54,6 +55,18 @@ def test_a_good_manifest_parses():
     assert m.workflows == frozenset()
     assert m.model == "us.anthropic.claude-opus-5-5"
     assert m.sandbox_repos == ("pytorch/pytorch",)
+
+
+def test_the_size_defaults_to_the_default_size():
+    assert manifest.parse(GOOD, "example").size == manifest.DEFAULT_SIZE == "l-x86iavx512-6-11"
+
+
+def test_every_checked_in_manifest_names_a_defined_size():
+    """Manifests and size defs ship together, so a size with no def is caught here, before
+    the dispatcher would refuse to start on it."""
+    defined = {p.stem for p in (MODULE / "defs").glob("*.yaml")}
+    loaded = manifest.load_dir(CAPABILITIES)
+    assert {m.size for m in loaded.values() if not isinstance(m, manifest.Delegation)} <= defined
 
 
 def test_the_harness_defaults_to_builtin():
@@ -287,6 +300,25 @@ def test_the_dispatcher_mounts_the_manifests_where_the_loader_looks():
     volume = next(v for v in pod["volumes"] if v.get("configMap", {}).get("name") == "agent-capabilities")
     mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == volume["name"])
     assert Path(mount["mountPath"]) == manifest.MANIFEST_DIR
+
+
+def test_the_dispatcher_mounts_the_sizes_where_the_loader_looks():
+    documents = yaml.safe_load_all((MODULE / "kubernetes" / "base" / "dispatcher.yaml").read_text())
+    deployment = next(d for d in documents if d and d["kind"] == "Deployment")
+    pod = deployment["spec"]["template"]["spec"]
+    volume = next(v for v in pod["volumes"] if v.get("configMap", {}).get("name") == "sandbox-sizes")
+    mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == volume["name"])
+    assert Path(mount["mountPath"]) / "sizes.json" == sizes.SIZES_FILE
+
+
+def test_the_dispatcher_restarts_when_the_sizes_change():
+    """It reads the sizes once at startup; deploy.sh substitutes the digest of sizes.json
+    into this annotation, so a changed size rolls the Deployment."""
+    documents = yaml.safe_load_all((MODULE / "kubernetes" / "base" / "dispatcher.yaml").read_text())
+    deployment = next(d for d in documents if d and d["kind"] == "Deployment")
+    annotations = deployment["spec"]["template"]["metadata"]["annotations"]
+    assert annotations["osdc.io/sizes-sha256"] == "__SIZES_SHA256__"
+    assert "__SIZES_SHA256__" in (MODULE / "deploy.sh").read_text()
 
 
 def test_input_files_default_to_the_documented_limits():

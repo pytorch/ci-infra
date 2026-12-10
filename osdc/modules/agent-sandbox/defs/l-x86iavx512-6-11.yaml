@@ -1,0 +1,15 @@
+# Agent sandbox size: l-x86iavx512-6-11 (the default, and today the only size)
+# A runner def plus `runtime`: the same field names and meanings as
+# modules/arc-runners/defs. scripts/generate_sizes.py renders it into the task pod
+# template and warm pool sandbox-l-x86iavx512-6-11. The most that fits once on a
+# c7a.2xlarge, with too little left for a second sandbox, so every task has its node to
+# itself (nodepools-agent-sandbox/defs/ai-sandbox.yaml).
+sandbox:
+  name: l-x86iavx512-6-11
+  instance_type: c7a.2xlarge
+  node_fleet: ai-sandbox
+  disk_size: 20
+  vcpu: 6
+  memory: 11Gi
+  gpu: 0
+  runtime: gvisor
