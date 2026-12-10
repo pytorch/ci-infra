@@ -212,9 +212,9 @@ clusters:
       # Bedrock model the agent invokes. Must be a cross-region inference profile
       # ID (`us.` prefix), not a bare foundation-model ID: every Anthropic model
       # in us-east-1 is INFERENCE_PROFILE-only, and the Claude 3 generation that
-      # still advertises ON_DEMAND is refused as provider-legacy. Haiku 4.5 is
-      # the cheapest active model.
-      default_model_id: "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+      # still advertises ON_DEMAND is refused as provider-legacy. Haiku 5.5 is
+      # the cheapest current model.
+      default_model_id: "us.anthropic.claude-haiku-5-5"
     modules:
       - karpenter
       - arc
@@ -319,7 +319,7 @@ clusters:
       # provider-legacy. A `us.` profile routes within the US, so it resolves from
       # us-east-2 as well, and the IRSA policy's region wildcard on foundation models
       # already covers wherever it lands.
-      default_model_id: "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+      default_model_id: "us.anthropic.claude-haiku-5-5"
     modules:
       - karpenter
       - arc
@@ -372,15 +372,23 @@ clusters:
           runner_group: "meta-prod-aws-ue1"
           resource_slug: mp
           canary_repo: "meta-pytorch/test-infra"
+    agent_sandbox:
+      # Bedrock model for a /run that names none (manifests set their own). Same as
+      # staging: a `us.` cross-region inference profile, available in all three prod
+      # regions. The agent sandbox runs on every meta-prod cluster, not one: they share
+      # the `mt-` runner labels, so a caller's job can land on any of them (README, Deploy).
+      default_model_id: "us.anthropic.claude-haiku-5-5"
     modules:
       - karpenter
       - arc
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
+      - nodepools-agent-sandbox
       - bin-pack-scheduler
       - arc-runners
       - keda
       - buildkit
+      - agent-sandbox
       - zombie-cleanup
       - harbor-cache-recovery
       - monitoring
@@ -446,11 +454,18 @@ clusters:
       # max_runners are sized assuming this count.
       capacity_reservation_ids:
         - cr-0b15c0b3163f09d26
+    agent_sandbox:
+      # Bedrock model for a /run that names none (manifests set their own). Same as
+      # staging: a `us.` cross-region inference profile, available in all three prod
+      # regions. The agent sandbox runs on every meta-prod cluster, not one: they share
+      # the `mt-` runner labels, so a caller's job can land on any of them (README, Deploy).
+      default_model_id: "us.anthropic.claude-haiku-5-5"
     modules:
       - karpenter
       - arc
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
+      - nodepools-agent-sandbox
       - nodepools-b200
       - nodepools-h100
       - bin-pack-scheduler
@@ -459,6 +474,7 @@ clusters:
       - arc-runners-h100
       - keda
       - buildkit
+      - agent-sandbox
       - zombie-cleanup
       - harbor-cache-recovery
       - monitoring
@@ -512,15 +528,23 @@ clusters:
       runner_group: "meta-prod-aws-uw2"
       capacity_aware_fresh_multiplier: 0.8
       scheduler_name: bin-pack-scheduler
+    agent_sandbox:
+      # Bedrock model for a /run that names none (manifests set their own). Same as
+      # staging: a `us.` cross-region inference profile, available in all three prod
+      # regions. The agent sandbox runs on every meta-prod cluster, not one: they share
+      # the `mt-` runner labels, so a caller's job can land on any of them (README, Deploy).
+      default_model_id: "us.anthropic.claude-haiku-5-5"
     modules:
       - karpenter
       - arc
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
+      - nodepools-agent-sandbox
       - bin-pack-scheduler
       - arc-runners
       - keda
       - buildkit
+      - agent-sandbox
       - zombie-cleanup
       - harbor-cache-recovery
       - monitoring

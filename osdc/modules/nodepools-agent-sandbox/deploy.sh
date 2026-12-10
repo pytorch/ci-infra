@@ -5,7 +5,7 @@ set -euo pipefail
 # with this module's own defs/ + generated/ + module label. Mirrors the
 # nodepools-h100 / nodepools-b200 pattern so the AI-agent sandbox fleet
 # (gVisor-enabled) is generated and applied only on clusters that list this
-# module — it never lands on prod via the shared modules/nodepools defs.
+# module, never through the shared modules/nodepools defs.
 #
 # Called by: just deploy-module <cluster> nodepools-agent-sandbox
 # Args: $1=cluster-id  $2=cluster-name  $3=region

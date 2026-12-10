@@ -137,6 +137,17 @@ class TestAgentSandboxNodeClass:
             f"EC2NodeClass '{nodepool_name}' must not fall back to the stock AL2023 alias; got {terms}."
         )
 
+    def test_selects_this_clusters_ami(self, nodepool_name: str, resolve_config) -> None:
+        """All Meta clusters share one AWS account, so without the Cluster tag a cluster
+        would launch whichever gVisor AMI was built last in its region, another
+        cluster's included."""
+        ec2nc = run_kubectl(["get", "ec2nodeclasses.karpenter.k8s.aws", nodepool_name])
+        tags = [t.get("tags", {}) for t in ec2nc["spec"].get("amiSelectorTerms", [])]
+        cluster = resolve_config("cluster_name")
+        assert all(t.get("Cluster") == cluster for t in tags if "osdc.io/ami" in t), (
+            f"EC2NodeClass '{nodepool_name}' must select only AMIs tagged Cluster={cluster}; got {tags}."
+        )
+
     def test_no_userdata_script(self, nodepool_name: str) -> None:
         """gVisor is baked into the AMI. A userData install would mean fetching
         binaries on every scale-up and restarting containerd underneath a running
@@ -160,9 +171,11 @@ class TestAgentSandboxNodeClass:
         the TODO in defs/ai-sandbox.yaml).
 
         AMIs are regional, so this must query the cluster's region explicitly —
-        mise pins AWS_REGION to the state-bucket region for the whole project.
+        mise pins AWS_REGION to the state-bucket region for the whole project — and
+        the fleet selects this cluster's own image, by its Cluster tag.
         """
         region = resolve_config("region")
+        cluster = resolve_config("cluster_name")
         proc = subprocess.run(
             [
                 "aws",
@@ -174,6 +187,7 @@ class TestAgentSandboxNodeClass:
                 "self",
                 "--filters",
                 "Name=tag:osdc.io/ami,Values=ai-sandbox-gvisor",
+                f"Name=tag:Cluster,Values={cluster}",
                 "Name=state,Values=available",
                 # Newest first: that is the one Karpenter launches, so it is the one
                 # whose K8sVersion has to match.
@@ -189,8 +203,8 @@ class TestAgentSandboxNodeClass:
         assert proc.returncode == 0, f"aws ec2 describe-images failed: {proc.stderr.strip()}"
         images = json.loads(proc.stdout or "[]")
         assert images, (
-            f"No AMI tagged osdc.io/ami=ai-sandbox-gvisor in {region} — the ai-sandbox fleet "
-            f"cannot launch a node there. Build it with: just build-agent-sandbox-ami <cluster>"
+            f"No AMI tagged osdc.io/ami=ai-sandbox-gvisor and Cluster={cluster} in {region} — the "
+            f"ai-sandbox fleet cannot launch a node. Build it with: just build-agent-sandbox-ami {cluster}"
         )
 
         newest = images[0]
@@ -199,5 +213,5 @@ class TestAgentSandboxNodeClass:
         assert built_for == expected, (
             f"Newest ai-sandbox AMI {newest['id']} in {region} was built for k8s {built_for!r}, "
             f"but the cluster runs {expected!r} — the fleet selects by tag only and would launch "
-            f"nodes on the stale version. Rebuild it with: just build-agent-sandbox-ami <cluster>"
+            f"nodes on the stale version. Rebuild it with: just build-agent-sandbox-ami {cluster}"
         )

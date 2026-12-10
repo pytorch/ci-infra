@@ -46,7 +46,11 @@ fleet:
       extra_labels:
         osdc.io/runtime: gvisor
       # Select the gVisor AMI built by packer/, by tag rather than name glob so
-      # the naming scheme can change without touching this def.
+      # the naming scheme can change without touching this def. The Cluster tag
+      # (the build records it; deploy.sh fills in the cluster name) gives each
+      # cluster its own image: every Meta cluster is in one AWS account, and
+      # Karpenter launches the newest match in the region, so without it a staging
+      # rebuild would reach prod's nodes, and the other way round.
       #
       # TODO: this matches on osdc.io/ami alone, so the K8sVersion the build
       # records is never read back at launch — after an EKS bump the fleet keeps
@@ -57,3 +61,4 @@ fleet:
       # cluster's eks_version through the nodepool generator.
       ami_selector_tags:
         osdc.io/ami: ai-sandbox-gvisor
+        Cluster: CLUSTER_NAME_PLACEHOLDER
