@@ -82,3 +82,104 @@ def test_refuses_text_with_no_utf8_form():
 def test_refuses_a_nul_byte():
     with pytest.raises(ValueError, match="NUL"):
         harness.check_args(["a\x00b"])
+
+
+# --- pi ---
+
+
+@pytest.mark.parametrize("flag", sorted(harness.DENIED_FLAGS["pi"]))
+def test_refuses_each_pi_flag(flag):
+    for args in ((flag, "x"), (f"{flag}=x",)):
+        with pytest.raises(ValueError, match=flag):
+            harness.check_denied("pi", args)
+
+
+def test_the_pi_list_is_the_one_documented():
+    """The flags pi 1.8.0's --help lists that would undo the sandbox (docs/harness-denied-flags.md)."""
+    assert harness.DENIED_FLAGS["pi"] == {
+        "--provider",
+        "--model",
+        "--models",
+        "--api-key",
+        "--mode",
+        "--print",
+        "-p",
+        "--continue",
+        "-c",
+        "--resume",
+        "-r",
+        "--session",
+        "--session-id",
+        "--fork",
+        "--session-dir",
+        "--agent-dir",
+        "--approve",
+        "-a",
+        "--prompt-template",
+        "--theme",
+        "--export",
+        "--list-models",
+        "--system-prompt",
+        "--append-system-prompt",
+    }
+
+
+def test_pi_accepts_its_own_flags():
+    args = (
+        "--thinking",
+        "low",
+        "--tools",
+        "read,grep",
+        "--exclude-tools",
+        "bash",
+        "--result-schema",
+        '{"type":"object"}',
+    )
+    harness.check_denied("pi", args)
+
+
+@pytest.mark.parametrize("flag", ["-e", "--extension", "--skill"])
+def test_pi_trusted_paths(flag):
+    good = "/home/sandbox/.agents/skills/triaging-issues"
+    harness.check_denied("pi", (flag, good))
+    harness.check_denied("pi", (f"{flag}={good}",))
+    for bad in (
+        "/workspace/repo/x",
+        "builtin:anything",
+        "rel/path",
+        "/home/sandbox/../etc",
+        "/home/sandbox",
+        "/home/sandboxer/x",
+    ):
+        for args in ((flag, bad), (f"{flag}={bad}",)):
+            with pytest.raises(ValueError, match=f"{flag} takes only a path under /home/sandbox"):
+                harness.check_denied("pi", args)
+
+
+def test_a_trusted_path_flag_with_no_value():
+    with pytest.raises(ValueError, match="--skill takes only a path under /home/sandbox"):
+        harness.check_denied("pi", ("--skill",))
+
+
+@pytest.mark.parametrize("arg", ["@/etc/passwd", "@repo/AGENTS.md", "@"])
+def test_pi_refuses_attachments(arg):
+    with pytest.raises(ValueError, match="attach"):
+        harness.check_denied("pi", ("--thinking", "low", arg))
+
+
+def test_an_at_sign_past_the_start_is_fine():
+    harness.check_denied("pi", ("--result-schema", '{"description": "@b"}', "a@b"))
+
+
+def test_the_attachment_rule_is_pis():
+    harness.check_denied("claude-code", ("@notes.md",))
+
+
+def test_pi_refuses_a_bare_double_dash():
+    """pi reads everything after `--` as the prompt, the harness's own flags included."""
+    with pytest.raises(ValueError, match="'--'"):
+        harness.check_denied("pi", ("--thinking", "low", "--"))
+
+
+def test_the_double_dash_rule_is_pis():
+    harness.check_denied("claude-code", ("--",))
