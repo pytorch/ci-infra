@@ -88,9 +88,24 @@ def test_a_manifest_can_pick_claude_code():
     assert manifest.parse(mutated("sandbox.harness", "claude-code"), "example").harness == "claude-code"
 
 
+def test_a_manifest_can_pick_pi():
+    m = manifest.parse(mutated("sandbox.harness", "pi"), "example")
+    assert (m.harness, m.harness_args) == ("pi", ())
+    document = mutated("sandbox.harness", "pi")
+    document["sandbox"]["harness_args"] = ["--exclude-tools", "bash"]
+    assert manifest.parse(document, "example").harness_args == ("--exclude-tools", "bash")
+
+
+def test_a_pi_manifest_is_held_to_pis_rules():
+    document = mutated("sandbox.harness", "pi")
+    document["sandbox"]["harness_args"] = ["--skill", "/workspace/repo/x"]
+    with pytest.raises(ManifestError, match=r"sandbox\.harness_args"):
+        manifest.parse(document, "example")
+
+
 def test_an_unknown_harness_is_refused():
     with pytest.raises(ManifestError, match=r"sandbox\.harness"):
-        manifest.parse(mutated("sandbox.harness", "pi"), "example")
+        manifest.parse(mutated("sandbox.harness", "codex"), "example")
 
 
 def _claude_code_with_args(args):
