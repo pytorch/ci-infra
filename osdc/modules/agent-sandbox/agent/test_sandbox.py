@@ -885,6 +885,35 @@ class TestRunTask:
         assert (task, args, model) == ("/pr-review 1", ["--effort", "high"], "m")
         assert 500 < limit <= 600 - sandbox.RESULT_MARGIN_S
 
+    def test_pi_harness_is_dispatched(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        monkeypatch.setattr(sandbox, "invoke_bedrock", lambda *a: pytest.fail("the built-in agent must not run"))
+        monkeypatch.setattr(sandbox.claude_harness, "run", lambda *a, **kw: pytest.fail("claude must not run"))
+        monkeypatch.setattr(
+            sandbox.pi_harness,
+            "run",
+            lambda task, args, model, time_limit_s: (
+                calls.append((task, args, model, time_limit_s))
+                or {"report": "triaged", "harness": {"exit_code": 0}, "errors": {}}
+            ),
+        )
+        result = sandbox.run_task(
+            {
+                "repo": "org/repo",
+                "model": "m",
+                "task": "Triage #1",
+                "harness": "pi",
+                "harness_args": '["--thinking", "low"]',
+                "deadline": str(time.time() + 600),
+            }
+        )
+        assert result["report"] == "triaged"
+        assert result["errors"] == {}
+        ((task, args, model, limit),) = calls
+        assert (task, args, model) == ("Triage #1", ["--thinking", "low"], "m")
+        assert 500 < limit <= 600 - sandbox.RESULT_MARGIN_S
+
     @pytest.mark.parametrize("exc", [OSError("no claude"), ValueError("embedded null byte")])
     def test_a_harness_that_cannot_start_is_a_result_not_a_crash(self, monkeypatch, exc):
         def boom(*a, **kw):
