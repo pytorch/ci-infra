@@ -328,3 +328,63 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+---
+# Post-run ingress: the dispatcher only, which hands it each finished task. One of two
+# locks on writing under this cluster's prefix of the bucket; the other is the
+# postrun-token bearer token every request must carry, which holds where this policy is
+# not enforced (see the header).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postrun-ingress
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: sandbox-postrun
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: sandbox-dispatcher
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# DNS, and HTTPS for S3 and STS (the IRSA exchange). Not narrowed further for the reason
+# the proxy policies give: NetworkPolicy selects on CIDR, and AWS's ranges move.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postrun-egress
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: sandbox-postrun
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: "::/0"
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443

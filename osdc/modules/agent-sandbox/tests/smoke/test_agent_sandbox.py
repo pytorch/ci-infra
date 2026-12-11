@@ -378,6 +378,34 @@ class TestGitProxy:
             )
 
 
+class TestPostrun:
+    """The post-run service, which writes each finished task to the run-record bucket."""
+
+    def test_postrun_ready(self, all_deployments: dict) -> None:
+        """A crashlooping post-run pod fails no task, so nothing else would show it: runs
+        would just stop reaching the bucket. The pod writes to the bucket before it starts
+        serving, so this also catches one that cannot write there."""
+        assert_deployment_ready(all_deployments, NAMESPACE, "sandbox-postrun")
+
+    def test_postrun_service_exists(self, all_services: dict) -> None:
+        svcs = filter_services(all_services, namespace=NAMESPACE, name="sandbox-postrun")
+        assert len(svcs) == 1, f"Expected Service 'sandbox-postrun' in '{NAMESPACE}'."
+
+    def test_postrun_sa_has_irsa(self) -> None:
+        sa = run_kubectl(["get", "serviceaccount", "sandbox-postrun"], namespace=NAMESPACE)
+        ann = sa.get("metadata", {}).get("annotations", {})
+        assert ann.get(IRSA_KEY, "").startswith("arn:aws:iam::"), (
+            "sandbox-postrun SA has no IRSA role — deploy.sh did not substitute __POSTRUN_ROLE_ARN__."
+        )
+
+    def test_postrun_is_not_on_the_sandbox_fleet(self, all_deployments: dict) -> None:
+        """It holds a write credential, so it must never share a node with a sandbox."""
+        terms = _deployment(all_deployments, "sandbox-postrun")["spec"]["template"]["spec"]["affinity"]["nodeAffinity"][
+            "requiredDuringSchedulingIgnoredDuringExecution"
+        ]["nodeSelectorTerms"]
+        assert {"key": "node-fleet", "operator": "NotIn", "values": ["ai-sandbox"]} in terms[0]["matchExpressions"]
+
+
 class TestSandboxDispatcher:
     """The callable entry point — a Deployment + Service reachable from arc-runners,
     like buildkitd. It claims one pod per request, so there is no standing worker: task

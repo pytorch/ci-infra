@@ -1,0 +1,130 @@
+# The post-run service (postrun/postrun.py): the dispatcher hands it each finished task,
+# and it writes the task's record and output files to this cluster's run-record
+# bucket (terraform/runs.tf).
+#
+# A credential holder, like sigv4-proxy: its IRSA role can put objects under this
+# cluster's prefix of that bucket and do nothing else. So it runs on base nodes, never on
+# the sandbox fleet, and only the dispatcher can reach it: postrun-ingress, and the
+# postrun-token Secret (minted by deploy.sh) that both pods mount and every request must
+# present.
+#
+# One replica. Writing a record is best-effort: the caller already has its result and
+# files, the dispatcher retries a failed hand-off a few times, and a run that still
+# misses the bucket is logged, not failed. A pod that stops mid-upload loses that write;
+# the dispatcher's retry covers it only while its own attempts last. A second replica would add a quota slot and
+# an anti-affinity rule to cover a node drain.
+#
+# __POSTRUN_IMAGE__, __CLUSTER_ID__, __RUNS_BUCKET__ and __RUNS_BUCKET_REGION__ are
+# substituted by deploy.sh; the role ARN is on the ServiceAccount (serviceaccounts.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-postrun
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: sandbox-postrun
+spec:
+  replicas: 1
+  # The new pod is Ready before the old one goes, so a rollout never leaves no pod to call.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: sandbox-postrun
+  template:
+    metadata:
+      labels:
+        app: sandbox-postrun
+        osdc.io/module: agent-sandbox
+    spec:
+      serviceAccountName: sandbox-postrun
+      nodeSelector:
+        role: base-infrastructure
+      # The security property stated directly, as for sigv4-proxy: a credential must never
+      # sit on a node running sandboxes.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["ai-sandbox"]
+      tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: postrun
+          # Content-hash tag from deploy.sh, so IfNotPresent is correct.
+          image: __POSTRUN_IMAGE__
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: CLUSTER
+              value: "__CLUSTER_ID__"
+            - name: RUNS_BUCKET
+              value: "__RUNS_BUCKET__"
+            - name: RUNS_BUCKET_REGION
+              value: "__RUNS_BUCKET_REGION__"
+            - name: POSTRUN_TOKEN_FILE
+              value: /var/run/secrets/postrun/token
+          volumeMounts:
+            # A volume, not env, so a rotated token reaches the running pod.
+            - name: postrun-token
+              mountPath: /var/run/secrets/postrun
+              readOnly: true
+          # TCP, not /healthz: the server takes one request at a time, and a probe queued
+          # behind a long upload would time out and drop the pod from the Service. The
+          # listen backlog accepts the connection either way.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          # Memory for one request at a time: a body of up to 48 MiB, its parsed form and
+          # the decoded files, about 150 MiB at the ceiling, on top of Python and boto3.
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "384Mi"
+              ephemeral-storage: "256Mi"
+      volumes:
+        - name: postrun-token
+          secret:
+            secretName: postrun-token
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-postrun
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: sandbox-postrun
+spec:
+  type: ClusterIP
+  selector:
+    app: sandbox-postrun
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: http
