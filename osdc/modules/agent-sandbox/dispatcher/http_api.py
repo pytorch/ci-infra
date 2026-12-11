@@ -77,6 +77,15 @@ MAX_MULTIPART_BYTES = (
 INPUT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
+def _check_task_file(name: str, inputs) -> None:
+    """ValueError (400) unless `name` is a non-empty input file of the request."""
+    task = next((f for f in inputs if f.name == name), None)
+    if task is None:
+        raise ValueError(f"'task_file' names {name}, which is not an input file of this request")
+    if not task.data:
+        raise ValueError(f"'task_file' {name} is empty")
+
+
 def _flag(name: str, default: str) -> bool:
     """A boolean env var that refuses to guess.
 
@@ -264,6 +273,14 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("'pr' must be a non-negative integer")
         if "harness_args" in spec:
             spec["harness_args"] = harness.check_args(spec["harness_args"])
+        # The task can be one of the request's input files instead, for a prompt larger
+        # than the body allows; the agent reads it from /workspace/inputs/<name>. Whether
+        # it was sent is checked once the files are read.
+        if "task_file" in spec:
+            if "task" in spec:
+                raise ValueError("send 'task' or 'task_file', not both")
+            if not isinstance(spec["task_file"], str) or not INPUT_NAME_RE.fullmatch(spec["task_file"]):
+                raise ValueError(f"'task_file' must be an input file name matching {INPUT_NAME_RE.pattern}")
         return spec
 
     def _owner(self, manifest_name: str | None) -> str:
@@ -302,6 +319,7 @@ class Handler(BaseHTTPRequestHandler):
                 clone_repo=authorize.V1_CLONE_REPO,
                 model=authorize.V1_MODEL,
                 task=spec.get("task", ""),
+                task_file=spec.get("task_file", ""),
                 ref=spec.get("ref", ""),
                 # A selector, not a capability, so the unauthenticated path hands it over
                 # like `ref`: it names a pull request of the v1 repository, the only one
@@ -461,6 +479,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self._body is not None:
                 inputs = self._read_inputs(limits)
+            if grant.task_file:
+                _check_task_file(grant.task_file, inputs)
         except ValueError as exc:
             refusal = (413 if isinstance(exc, multipart.TooLarge) else 400, str(exc))
         except OSError:  # the client went away mid-upload

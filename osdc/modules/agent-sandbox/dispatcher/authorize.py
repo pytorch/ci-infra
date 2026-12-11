@@ -89,6 +89,9 @@ class Grant:
     manifest_sha: str = ""
     # The sandbox size: the claim draws from that size's warm pool.
     size: str = manifest_schema.DEFAULT_SIZE
+    # The input file the task reads as its prompt instead of `task` (/run `task_file`),
+    # or empty. http_api checks it was sent with the request.
+    task_file: str = ""
 
     @property
     def owner(self) -> str:
@@ -230,11 +233,12 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     # CHOICE among the repositories the manifest allows. It never names a model: http_api
     # refuses a supplied `model` that disagrees with the Grant.
     task = request.get("task", "")
+    task_file = request.get("task_file", "")
     ref = request.get("ref", "")
     base = request.get("base", "")
     repo = request.get("repo", manifest.sandbox_repos[0])
-    if not all(isinstance(v, str) for v in (task, ref, base, repo)):
-        raise Denied("'task', 'ref', 'base' and 'repo' must be strings")
+    if not all(isinstance(v, str) for v in (task, task_file, ref, base, repo)):
+        raise Denied("'task', 'task_file', 'ref', 'base' and 'repo' must be strings")
     if repo not in manifest.sandbox_repos:
         raise Denied(f"manifest {manifest.name} does not allow cloning {repo}")
     # `isinstance(x, int)` is True for booleans, so `{"pr": true}` would otherwise become
@@ -257,6 +261,7 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         clone_repo=repo,
         model=manifest.model,
         task=task,
+        task_file=task_file,
         ref=ref,
         pr=pr,
         base=base,
