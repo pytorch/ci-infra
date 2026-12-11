@@ -120,8 +120,14 @@ def test_the_pi_list_is_the_one_documented():
         "--export",
         "--list-models",
         "--system-prompt",
-        "--append-system-prompt",
     }
+
+
+def test_pi_takes_append_system_prompt_as_text():
+    """The pi harness writes the value to a file of its own, so pi never reads a path a
+    caller chose: the dispatcher lets it through."""
+    harness.check_denied("pi", ("--append-system-prompt", "/etc/passwd"))
+    harness.check_denied("pi", ("--append-system-prompt=Follow the policy",))
 
 
 def test_pi_accepts_its_own_flags():
