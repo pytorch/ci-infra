@@ -1347,6 +1347,76 @@ jobs:
             exit 1
           fi
           echo "PASS: the dispatcher refused --approve for pi: $(cat "$BODY")"
+      # task-file: the prompt is an input file, for one larger than the 64 KiB /run body
+      # (Auto PR Triage's). The file is padded past that limit with a token on its last line,
+      # so the right answer proves the task came from the file, whole. Each harness gets it
+      # its own way: Claude Code on stdin, pi as an attached @file.
+      - name: Write a task file larger than the request body allows
+        id: task-file
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          {
+            echo "This task is padded past 64 KiB. Its last line holds a token: return that token, exactly as written."
+            for _ in $(seq 1 1400); do echo "This line is padding for the size check; ignore it."; done
+            echo "The token is: $TOKEN"
+          } > agent-sandbox-task.md
+          SIZE=$(wc -c < agent-sandbox-task.md)
+          if [ "$SIZE" -le 65536 ]; then
+            echo "FAIL: the task file is $SIZE bytes, not past the 64 KiB body limit"
+            exit 1
+          fi
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+      - name: Send the task file to Claude Code
+        id: claude-task-file
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-claude-code
+          repo: pytorch/pytorch
+          ref: main
+          task-file: agent-sandbox-task.md
+          harness-args: >-
+            --tools Read --max-turns 5
+            --allowedTools "Read(//workspace/inputs/**)"
+            --json-schema '{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}}'
+      - name: Send the task file to pi
+        id: pi-task-file
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-pi
+          repo: pytorch/pytorch
+          ref: main
+          task-file: agent-sandbox-task.md
+          harness-args: >-
+            --tools ''
+            --result-schema '{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}}'
+      - name: Both harnesses read the whole task file
+        shell: bash
+        env:
+          TOKEN: ${{ steps.task-file.outputs.token }}
+          CLAUDE_CONCLUSION: ${{ steps.claude-task-file.outputs.conclusion }}
+          CLAUDE_OUTPUT: ${{ steps.claude-task-file.outputs.structured_output }}
+          PI_CONCLUSION: ${{ steps.pi-task-file.outputs.conclusion }}
+          PI_OUTPUT: ${{ steps.pi-task-file.outputs.structured_output }}
+        run: |
+          set -euo pipefail
+          check() {
+            local harness=$1 conclusion=$2 output=$3 got
+            if [ "$conclusion" != "success" ]; then
+              echo "FAIL: the $harness task-file task concluded '$conclusion'"
+              exit 1
+            fi
+            got=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["token"].strip())' "$output") \
+              || { echo "FAIL: $harness's structured_output has no token: '$output'"; exit 1; }
+            if [ "$got" != "$TOKEN" ]; then
+              echo "FAIL: $harness returned '$got', not the token on the task file's last line ('$TOKEN')"
+              exit 1
+            fi
+            echo "PASS: $harness took its task from a file past the 64 KiB body limit, whole"
+          }
+          check claude-code "$CLAUDE_CONCLUSION" "$CLAUDE_OUTPUT"
+          check pi "$PI_CONCLUSION" "$PI_OUTPUT"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is

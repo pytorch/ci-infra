@@ -552,7 +552,9 @@ steps:
 ```
 
 Input files go up with `input-files` (runner paths, one per line; each lands at
-`/workspace/inputs/<basename>`). On a waited run the files the task left in
+`/workspace/inputs/<basename>`). `task-file`, a runner path, sends a prompt too large for
+`task` the same way and names it as the task (`task_file` on `/run`); give one of `task`
+and `task-file`. On a waited run the files the task left in
 `/workspace/outputs` come back to `outputs-dir` (a fresh directory under `RUNNER_TEMP` by
 default; one you name must be empty), each checked against the size and sha256 the
 envelope lists. The action also sets claude-code-base-action's outputs from them, so a
@@ -995,6 +997,9 @@ in `structured_output`, and in `execution_file`: the tools pi was offered (the a
 `submit_result`, no `bash`), real token usage and cost, a `find` and a `grep` that found
 something (so fd and ripgrep work in the image), and a successful `read` under `repo/`. A
 second request with `--approve` must get a 403 naming the flag, before any pod starts.
+Last, a task file past the 64 KiB body limit, with a token on its last line, goes through
+the action's `task-file` to Claude Code (on stdin) and to pi (as an attached file); each
+must return that token.
 
 ## Limitations (accepted for now, prod included — read before trusting it)
 

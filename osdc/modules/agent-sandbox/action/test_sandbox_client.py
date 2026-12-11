@@ -472,7 +472,8 @@ def test_an_empty_token_is_refused(fake, tmp_path, capsys):
     ("inputs", "message"),
     [
         ({"manifest": ""}, "`manifest` is required"),
-        ({"task": "  "}, "`task` is required"),
+        ({"task": "  "}, "input `task` or `task-file` is required"),
+        ({"task_file": "/tmp/p.md"}, "set `task` or `task-file`, not both"),
         ({"wait": "yes"}, "`wait`"),
         ({"wait": "false", "apply_effects": "true"}, "`apply-effects` needs `wait: true`"),
     ],
@@ -753,3 +754,31 @@ def test_a_pinned_manifest_name_is_sent_as_given():
     action passes it through and the dispatcher resolves it (dispatcher/pinned.py)."""
     body = sandbox_client.build_body({"INPUT_MANIFEST": " ciforge-pinned/pr-review-eval ", "INPUT_TASK": "review"})
     assert body["manifest"] == "ciforge-pinned/pr-review-eval"
+
+
+def test_task_file_is_uploaded_and_named(fake, tmp_path):
+    prompt = tmp_path / "prompt.md"
+    prompt.write_bytes(b"# Triage\n" + b"x" * (100 * 1024))
+    extra = tmp_path / "pr.diff"
+    extra.write_text("diff")
+    fake["run"] = [(200, multipart_reply(envelope(), []))]
+    env = env_for(fake, tmp_path, task_file=str(prompt), input_files=str(extra))
+    del env["INPUT_TASK"]
+    assert run(env) == 0
+    body = fake["requests"][-1][1]
+    assert body["task_file"] == "prompt.md"
+    assert "task" not in body
+    assert fake["uploads"] == [("pr.diff", b"diff"), ("prompt.md", prompt.read_bytes())]
+
+
+def test_task_file_and_an_input_file_of_the_same_name(fake, tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "p.md").write_text("x")
+    (b / "p.md").write_text("y")
+    env = env_for(fake, tmp_path, task_file=str(a / "p.md"), input_files=str(b / "p.md"))
+    del env["INPUT_TASK"]
+    assert run(env) == 1
+    assert "share a name" in capsys.readouterr().out
+    assert [r for r in fake["requests"] if r[0] == "run"] == []
