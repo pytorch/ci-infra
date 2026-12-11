@@ -19,6 +19,12 @@ sort after the files readers need, and outputs/execution.json has the run in
 claude-code-action's execution-file shape (execution_messages, a Python port of pytorch's
 pi-agent claude-execution.jq), so upload-claude-usage and other readers of Claude runs read
 it unchanged. The task result carries the last reply, usage, and what went wrong.
+
+`--result-schema <JSON, or a path under the home directory>` is the harness's own flag,
+never passed to pi: with it, pi loads the vendored pi/submit-result.ts, whose
+submit_result tool validates the model's answer against the schema and returns errors for
+a retry. The accepted answer is the task's structured output, in
+outputs/structured_output.json and the task result, as claude-code's --json-schema gives.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ PI_BIN = os.environ.get("PI_BIN", "/opt/pi/node_modules/.bin/pi")
 # The pinned install's package.json (agent/pi/), for the version the execution file names.
 PI_PACKAGE = "/opt/pi/package.json"
 PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent"
+SUBMIT_RESULT_TS = os.environ.get("PI_SUBMIT_RESULT_TS", "/opt/pi/submit-result.ts")
 # pi starts here: the checkout (repo/) and the inputs (inputs/) are below it, so the model
 # can name them relatively, but neither is pi's working directory or an ancestor of it.
 WORK_DIR = os.environ.get("SANDBOX_WORK_DIR", "/workspace")
@@ -53,6 +60,8 @@ REGION = os.environ.get("AWS_REGION", "us-east-1")
 # name order up to the manifest's cap, and the raw stream is the largest and least needed.
 EVENTS_FILE = "trace.jsonl"
 EXECUTION_FILE = "execution.json"
+STRUCTURED_OUTPUT_FILE = "structured_output.json"
+SCHEMA_FLAG = "--result-schema"
 DEFAULT_TOOLS = ("read", "grep", "find", "ls")
 TOOL_FLAGS = frozenset({"--tools", "-t"})
 EXCLUDE_FLAGS = frozenset({"--exclude-tools", "-xt"})
@@ -125,18 +134,71 @@ def effective_tools(args: list[str], schema: bool) -> tuple[list[str], list[str]
     return allowed, excluded, rest
 
 
+def _trusted_file(path: str) -> str:
+    """The text of a file under TRUSTED_ROOT, where the manifest's trusted files land.
+    ValueError for any other path, one that climbs out, or a symlink that leads out."""
+    root = os.path.realpath(TRUSTED_ROOT)
+    if not os.path.isabs(path) or os.path.normpath(path) != path or not path.startswith(TRUSTED_ROOT + os.sep):
+        raise ValueError(f"{SCHEMA_FLAG} must be JSON or a path under {TRUSTED_ROOT}, not {path!r}")
+    if not os.path.realpath(path).startswith(root + os.sep):
+        raise ValueError(f"{SCHEMA_FLAG} {path} leads outside {TRUSTED_ROOT}")
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError as exc:
+        raise ValueError(f"{SCHEMA_FLAG} {path} cannot be read: {exc.strerror}") from None
+
+
+def result_schema(args: list[str]) -> tuple[str | None, list[str]]:
+    """(the schema's text, or None without --result-schema; `args` without it). The last
+    one wins. Its value is JSON, or a path under TRUSTED_ROOT; the root must be
+    {"type": "object"}, as submit_result requires. ValueError naming the flag otherwise."""
+    value: str | None = None
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        name, eq, inline = args[i].partition("=")
+        if name != SCHEMA_FLAG:
+            rest.append(args[i])
+        elif eq:
+            value = inline
+        elif i + 1 < len(args):
+            i += 1
+            value = args[i]
+        else:
+            raise ValueError(f"{SCHEMA_FLAG} needs a value")
+        i += 1
+    if value is None:
+        return None, rest
+    text = value if value.lstrip().startswith(("{", "[")) or not value.strip() else _trusted_file(value)
+    try:
+        schema = json.loads(text)
+    except ValueError:
+        raise ValueError(f"{SCHEMA_FLAG} is not JSON") from None
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        raise ValueError(f'{SCHEMA_FLAG} must be a JSON Schema whose root is {{"type": "object"}}')
+    return text, rest
+
+
 def build_command(
-    prompt_path: str, args: list[str], model: str, tools: list[str], excluded: list[str] = ()
+    prompt_path: str,
+    args: list[str],
+    model: str,
+    tools: list[str],
+    extensions: tuple[str, ...] = (),
+    excluded: list[str] = (),
 ) -> list[str]:
-    """pi in JSON mode with every source of configuration off, on the manifest's model, the
-    one --tools and, with exclusions, the one --exclude-tools, then the args (tool flags
-    already taken out). Options end (`--`) before the prompt, which is attached from a
-    file, so the task text is never an argument."""
+    """pi in JSON mode with every source of configuration off but the harness's own
+    `extensions`, on the manifest's model, the one --tools and, with exclusions, the one
+    --exclude-tools, then the args (tool flags already taken out). Options end (`--`)
+    before the prompt, which is attached from a file, so the task text is never an
+    argument."""
     return [
         PI_BIN,
         "--mode",
         "json",
         *ISOLATION,
+        *(arg for path in extensions for arg in ("-e", path)),
         "--provider",
         "amazon-bedrock",
         "--model",
@@ -320,6 +382,16 @@ def execution_messages(
     return out
 
 
+def _result_text(path: str) -> str:
+    """What submit_result wrote (pi validated it against the schema first), or "" when it
+    wrote nothing. Read before the config directory it lives in goes."""
+    try:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
 def _text(message: dict) -> str:
     content = message.get("content")
     if not isinstance(content, list):
@@ -367,7 +439,8 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
     allowlist or the deadline come back in errors.harness. OSError when pi cannot start."""
     result: dict = {"report": "", "harness": {}, "errors": {}}
     try:
-        tools, excluded, rest = effective_tools(args, schema=False)
+        schema, rest = result_schema(args)
+        tools, excluded, rest = effective_tools(rest, schema=schema is not None)
     except ValueError as exc:
         result["errors"]["harness"] = str(exc)
         return result
@@ -386,6 +459,14 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
         prompt_path = os.path.join(config_dir, "task.md")
         with open(prompt_path, "w") as f:
             f.write(task)
+        extensions: tuple[str, ...] = ()
+        result_path = os.path.join(config_dir, "result.json")
+        if schema is not None:
+            schema_path = os.path.join(config_dir, "result-schema.json")
+            with open(schema_path, "w") as f:
+                f.write(schema)
+            env.update({"PI_RESULT_SCHEMA_FILE": schema_path, "PI_RESULT_FILE": result_path})
+            extensions = (SUBMIT_RESULT_TS,)
 
         os.makedirs(OUTPUTS_DIR, exist_ok=True)
         events: list[dict] = []
@@ -411,7 +492,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
             # Its own process group, so stopping it at the deadline stops whatever it started
             # too. stdin closed: pi reads an open stdin as more prompt and waits on it.
             proc = subprocess.Popen(
-                build_command(prompt_path, rest, model, tools, excluded),
+                build_command(prompt_path, rest, model, tools, extensions, excluded),
                 cwd=WORK_DIR,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -429,6 +510,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
             for reader in readers:
                 reader.join(timeout=harness_common.KILL_GRACE_S)
         duration_ms = int((time.monotonic() - started) * 1000)
+        submitted_text = _result_text(result_path) if schema is not None else ""
 
     summary = summarize(events)
     result["harness"] = {
@@ -458,11 +540,23 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
         error = f"model call failed ({last['stopReason']}): {last.get('errorMessage') or 'no message'}"
     elif outside:
         error = f"tools outside the allowlist were declared or used: {' '.join(outside)}"
+    elif schema is not None and not submitted_text:
+        error = "the model finished without calling submit_result"
     else:
         error = ""
+    # A failed run returns no structured output: an answer from a run that did not
+    # finish cleanly is not one to act on.
+    submitted = None if error or schema is None else json.loads(submitted_text)
     # Written with the run's outcome, so its result event says whether it succeeded.
     with open(os.path.join(OUTPUTS_DIR, EXECUTION_FILE), "w") as f:
-        json.dump(execution_messages(events, pi_version(), model, duration_ms, error, None), f)
+        json.dump(execution_messages(events, pi_version(), model, duration_ms, error, submitted), f)
+    if submitted is not None:
+        with open(os.path.join(OUTPUTS_DIR, STRUCTURED_OUTPUT_FILE), "w") as f:
+            json.dump(submitted, f)
+        if len(json.dumps(submitted)) <= harness_common.MAX_STRUCTURED_OUTPUT_BYTES:
+            result["structured_output"] = submitted
+        else:
+            result["structured_output_omitted"] = f"too large for the task result; see {STRUCTURED_OUTPUT_FILE}"
     if error:
         result["errors"]["harness"] = error
     return result
