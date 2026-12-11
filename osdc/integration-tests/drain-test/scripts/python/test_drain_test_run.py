@@ -305,12 +305,15 @@ def test_advance_held_probes_tolerates_released_probe_job_disappearance(placemen
     assert test.released_probes == {1, 2, 3}
 
 
-def test_placement_wait_allows_wakeup_and_single_slot_progress(placement_controller, monkeypatch, clock):
+def test_placement_wait_allows_single_slot_progress(placement_controller, monkeypatch, clock):
     test, jobs, _pods, _nodes = placement_controller
     jobs[:] = [gated_job(number, status="queued") for number in (1, 2, 3)]
-    monkeypatch.setattr(test, "capacities", lambda expected=None: {"cpu": 8})
-    wakeup = Mock(side_effect=lambda *args: jobs.__setitem__(0, gated_job(1)))
-    monkeypatch.setattr(test, "wakeup", wakeup)
+
+    def list_jobs():
+        # Simulate ARC assigning the first queued job after the initial poll.
+        if clock[0] >= 5 and jobs[0]["status"] == "queued":
+            jobs[0] = gated_job(1)
+        return jobs
 
     def release(path, body, method):
         assert path == "pulls/42"
@@ -321,11 +324,12 @@ def test_placement_wait_allows_wakeup_and_single_slot_progress(placement_control
                 if number < 3 and jobs[number]["status"] == "queued":
                     jobs[number] = gated_job(number + 1)
 
+    monkeypatch.setattr(test, "jobs", list_jobs)
     test.api.side_effect = release
-    test.wait_with_wakeup("held placement and completion", "held", test.advance_held_probes, 30)
+    test.wait_for("held placement and completion", test.advance_held_probes, 30, poll=5)
     assert test.released_probes == {1, 2, 3}
     assert all(item["status"] == "completed" for item in jobs)
-    wakeup.assert_called_once_with("held", 1, 30)
+    assert test.api.call_count == 3
 
 
 @pytest.mark.parametrize("failure", ["job-id", "runner-id", "runner-name", "swapped-job-ids"])
@@ -2130,7 +2134,7 @@ def release_controller(controller, monkeypatch):
         "observe_held",
         "taint_runner_nodes",
         "resume",
-        "wait_with_wakeup",
+        "advance_held_probes",
         "verify_refresh_taints",
     ):
         monkeypatch.setattr(controller, name, Mock(return_value=True))
@@ -2138,6 +2142,68 @@ def release_controller(controller, monkeypatch):
     monkeypatch.setattr(controller, "capacities", lambda: {"cpu": 0})
     monkeypatch.setattr(module.subprocess, "Popen", Mock(return_value=Mock(wait=Mock(return_value=0))))
     return controller
+
+
+@pytest.mark.parametrize("unavailable", [None, "limits", "capacity", "deadline", "jobs"])
+def test_held_timeout_reports_available_diagnostics(release_controller, monkeypatch, clock, caplog, unavailable):
+    test = release_controller
+    test.args.finish_timeout = 10
+    main_deadline = {"deadline": 8, "limits": 25}.get(unavailable, 60)
+    jobs = [gated_job(1, status="queued"), gated_job(2, status="queued"), {**gated_job(3), "steps": []}]
+    test.probe_ids["held"] = {job["id"] for job in jobs}
+    job_error = subprocess.TimeoutExpired("gh", 1)
+    monkeypatch.setattr(test, "jobs", Mock(side_effect=[job_error if unavailable == "jobs" else jobs, job_error]))
+    monkeypatch.setattr(test, "advance_held_probes", lambda: module.DrainTest.advance_held_probes(test))
+    api = Mock()
+    monkeypatch.setattr(test, "api", api)
+    diagnostic_deadlines = []
+
+    def read_scale_sets():
+        if not test.resume.called:
+            return ars()
+        diagnostic_deadlines.append(test.deadline)
+        clock[0] += 1
+        if unavailable == "limits":
+            raise OSError("limits unavailable")
+        return ars(6)
+
+    def read_capacities(expected=None):
+        if expected is None:
+            return {"cpu": 0}
+        assert expected == {"cpu"}
+        diagnostic_deadlines.append(test.deadline)
+        clock[0] += 2
+        if unavailable == "capacity":
+            raise ValueError("listener unavailable")
+        return {"cpu": 3.0}
+
+    monkeypatch.setattr(test, "scale_sets", read_scale_sets)
+    monkeypatch.setattr(test, "capacities", read_capacities)
+    with (
+        test.deadline_scope(main_deadline),
+        pytest.raises(TimeoutError, match=r"held jobs succeed after undrain: deadline exceeded .*gh"),
+    ):
+        test.run()
+
+    assert "scale_set=cpu, original_held_job_ids=[101, 102, 103]" in caplog.text
+    assert "expected_runner_limits={'cpu': 8}" in caplog.text
+    if unavailable == "jobs":
+        assert "last_unassigned_job_ids=unavailable (no GitHub job snapshot)" in caplog.text
+    else:
+        assert f"last_unassigned_job_ids=[101, 102] (sampled {clock[0]:.1f}s ago)" in caplog.text
+
+    if unavailable == "deadline":
+        assert not diagnostic_deadlines
+        assert clock[0] == main_deadline
+        assert "actual_runner_limits=unavailable (Controller deadline exceeded)" in caplog.text
+        assert f"{CAPACITY_METRIC}=unavailable (Controller deadline exceeded)" in caplog.text
+    else:
+        assert diagnostic_deadlines == [20, min(main_deadline, 50)]
+        limits = "unavailable (limits unavailable)" if unavailable == "limits" else "{'cpu': 6} (sampled 2.0s ago)"
+        capacity = "unavailable (listener unavailable)" if unavailable == "capacity" else "3.0 (sampled 0.0s ago)"
+        assert f"actual_runner_limits={limits}" in caplog.text
+        assert f"{CAPACITY_METRIC}={capacity}" in caplog.text
+    api.assert_called_once_with("pulls/42", {"body": "OSDC_DRAIN_RELEASE_abc123"}, "PATCH")
 
 
 @pytest.mark.parametrize("error", [subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 30)])
@@ -2251,12 +2317,6 @@ def test_controller_orders_drain_release_observe_and_resume(
     popen = Mock(side_effect=launch)
     monkeypatch.setattr(module.subprocess, "Popen", popen)
 
-    def wait_with_wakeup(description, phase, check, timeout):
-        assert phase == "held"
-        assert "resume" in events
-        return check()
-
-    monkeypatch.setattr(controller, "wait_with_wakeup", wait_with_wakeup)
     with controller.deadline_scope(controller.args.run_timeout):
         clock[0] = elapsed
         controller.run()
@@ -2314,7 +2374,7 @@ def test_drain_recipe_covers_slow_probe_teardown_but_still_bounds_pod_wait(
         "create_pr",
         "find_run",
         "inflight_ready",
-        "wait_with_wakeup",
+        "advance_held_probes",
         "stop_drain",
         "observe_held",
         "taint_runner_nodes",
@@ -3337,279 +3397,6 @@ def test_restore_deadline_includes_prepare_and_retries(controller, monkeypatch, 
     assert attempts == [3, 3]
 
 
-def test_wakeup_changes_only_owned_branch_and_preserves_original_run(controller, monkeypatch, clock):
-    controller.pr, controller.run_id, controller.canary_cleanup_needed = 4, 99, True
-    api = Mock(
-        side_effect=[
-            {"object": {"sha": "head"}},
-            {"tree": {"sha": "base-tree"}},
-            {"sha": "wakeup-tree"},
-            {"sha": "wakeup-commit"},
-            {},
-        ]
-    )
-    monkeypatch.setattr(controller, "api", api)
-    controller.wakeup("held", 2, 10)
-    assert api.call_args_list[0] == call(f"git/ref/heads/{controller.branch}", None, "GET", timeout=10)
-    tree = api.call_args_list[2].args[1]
-    assert tree["base_tree"] == "base-tree"
-    assert tree["tree"] == [
-        {"path": ".osdc-drain-wakeup", "mode": "100644", "type": "blob", "content": "abc123:held:2\n"}
-    ]
-    assert api.call_args_list[3].args[1]["parents"] == ["head"]
-    assert api.call_args_list[4] == call(
-        f"git/refs/heads/{controller.branch}", {"sha": "wakeup-commit", "force": False}, "PATCH", timeout=10
-    )
-    assert controller.run_id == 99
-    assert controller.pr == 4
-
-
-@pytest.mark.parametrize("invalid", ["draining", "branch", "pr", "run"])
-def test_wakeup_refuses_drain_or_missing_canary(controller, monkeypatch, invalid):
-    controller.pr, controller.run_id, controller.canary_cleanup_needed = 4, 99, True
-    if invalid == "draining":
-        controller.draining = True
-    elif invalid == "branch":
-        controller.canary_cleanup_needed = False
-    elif invalid == "pr":
-        controller.pr = None
-    else:
-        controller.run_id = None
-    api = Mock()
-    monkeypatch.setattr(controller, "api", api)
-    with pytest.raises(RuntimeError, match="active canary outside drain"):
-        controller.wakeup("held", 1, 10)
-    api.assert_not_called()
-
-
-def test_wakeup_api_calls_share_phase_deadline(controller, monkeypatch, clock):
-    controller.pr, controller.run_id, controller.canary_cleanup_needed = 4, 99, True
-
-    def api(*args, **kwargs):
-        remaining = 7 - clock[0]
-        assert kwargs["timeout"] == min(30, remaining)
-        clock[0] += 5
-        return {"object": {"sha": "head"}, "tree": {"sha": "base-tree"}}
-
-    request = Mock(side_effect=api)
-    monkeypatch.setattr(controller, "api", request)
-    with pytest.raises(TimeoutError, match="wakeup deadline exceeded"):
-        controller.wakeup("held", 1, 7)
-    assert request.call_count == 2  # Deadline expires before any write.
-
-
-@pytest.fixture
-def waking_controller(controller, monkeypatch, clock):
-    monkeypatch.setattr(controller, "scale_sets", lambda: ars())
-    monkeypatch.setattr(controller, "capacities", Mock(return_value={"cpu": 3}))
-    monkeypatch.setattr(controller, "wakeup", Mock())
-    return controller
-
-
-def test_wakeup_stops_after_assignment_and_waits_for_completion(waking_controller, clock):
-    test = waking_controller
-
-    def check():
-        if clock[0] >= 35:
-            test.assigned_phases.add("held")
-        return clock[0] >= 60
-
-    test.wait_with_wakeup("held succeeds", "held", check, 100)
-    assert test.wakeup.call_args_list == [call("held", n, 100) for n in (1, 2, 3)]
-    assert clock[0] == 60
-
-
-def test_wakeup_attempts_are_bounded_then_waits_until_deadline(waking_controller, clock):
-    with pytest.raises(TimeoutError, match="deadline exceeded"):
-        waking_controller.wait_with_wakeup("held succeeds", "held", lambda: False, 130)
-    assert waking_controller.wakeup.call_args_list == [
-        call("held", n, 130) for n in range(1, module.WAKEUP_ATTEMPTS + 1)
-    ]
-    assert waking_controller.capacities.call_args_list == [call({"cpu"})] * module.WAKEUP_ATTEMPTS
-    assert clock[0] == 130
-
-
-def test_early_wakeup_is_repeated_after_broker_capacity_catches_up(waking_controller, clock):
-    test = waking_controller
-    sent = []
-    assigned = False
-
-    def wakeup(phase, attempt, deadline):
-        nonlocal assigned
-        sent.append((clock[0], attempt))
-        # The local metric is already 3, while the first broker poll still used 0.
-        # Pulses before that poll completes are accepted but do not wake old jobs.
-        assigned = clock[0] >= 50
-
-    def check():
-        if assigned:
-            test.assigned_phases.add("held")
-        return assigned
-
-    test.wakeup.side_effect = wakeup
-    test.wait_with_wakeup("held assigned", "held", check, 100)
-    assert sent == [(0, 1), (15, 2), (30, 3), (45, 4), (60, 5)]
-    assert clock[0] == 65
-
-
-def test_each_wakeup_rechecks_capacity_without_consuming_an_attempt(waking_controller, monkeypatch, clock):
-    test = waking_controller
-    monkeypatch.setattr(test, "capacities", lambda expected: {"cpu": 0 if 15 <= clock[0] < 35 else 3})
-    test.wait_with_wakeup("held assigned", "held", lambda: clock[0] >= 40, 100)
-    assert test.wakeup.call_args_list == [call("held", 1, 100), call("held", 2, 100)]
-
-
-def test_wakeup_retries_stay_inside_shared_main_deadline(waking_controller, clock):
-    with waking_controller.deadline_scope(20), pytest.raises(TimeoutError, match="deadline exceeded"):
-        waking_controller.wait_with_wakeup("held assigned", "held", lambda: False, 100)
-    assert waking_controller.wakeup.call_args_list == [call("held", 1, 20), call("held", 2, 20)]
-    assert clock[0] == 20
-
-
-@pytest.mark.parametrize("applied", [False, True])
-def test_wakeup_ref_timeout_reuses_commit_and_verifies_write(controller, monkeypatch, clock, applied):
-    controller.canary_cleanup_needed = True
-    controller.pr, controller.run_id = 42, 10
-    head = "original"
-    writes = []
-    patch_count = 0
-
-    def api(endpoint, payload=None, method="GET", **kwargs):
-        nonlocal head, patch_count
-        if endpoint == f"git/ref/heads/{controller.branch}":
-            return {"object": {"sha": head}}
-        if endpoint == "git/commits/original":
-            return {"tree": {"sha": "base-tree"}}
-        writes.append((endpoint, payload, method))
-        if endpoint == "git/trees":
-            return {"sha": "wakeup-tree"}
-        if endpoint == "git/commits":
-            return {"sha": "wakeup-commit"}
-        assert endpoint == f"git/refs/heads/{controller.branch}"
-        patch_count += 1
-        if patch_count == 1:
-            if applied:
-                head = payload["sha"]
-            raise subprocess.TimeoutExpired("gh", 1)
-        head = payload["sha"]
-        return {}
-
-    monkeypatch.setattr(controller, "api", api)
-    with pytest.raises(subprocess.TimeoutExpired):
-        controller.wakeup("held", 1, 100)
-    controller.wakeup("held", 1, 100)
-    assert head == "wakeup-commit"
-    assert [e for e, _, _ in writes].count("git/trees") == 1
-    assert [e for e, _, _ in writes].count("git/commits") == 1
-    patches = [p for e, p, _ in writes if e.startswith("git/refs/")]
-    assert patches == [{"sha": "wakeup-commit", "force": False}] * (1 if applied else 2)
-    assert controller.run_id == 10
-
-
-def test_unresolved_wakeup_refuses_foreign_branch_update(controller, monkeypatch, clock):
-    controller.canary_cleanup_needed = True
-    controller.pr, controller.run_id = 42, 10
-    controller.wakeup_intents[("held", 1)] = {"parent": "old", "tree": "tree", "commit": "ours"}
-    api = Mock(return_value={"object": {"sha": "foreign"}})
-    monkeypatch.setattr(controller, "api", api)
-    with pytest.raises(RuntimeError, match="branch changed"):
-        controller.wakeup("held", 1, 100)
-    api.assert_called_once_with(f"git/ref/heads/{controller.branch}", None, "GET", timeout=30)
-
-
-@pytest.mark.parametrize("failed_stage", ["git/trees", "git/commits"])
-def test_wakeup_object_write_timeout_never_publishes_an_unconfirmed_commit(
-    controller, monkeypatch, clock, failed_stage
-):
-    controller.canary_cleanup_needed = True
-    controller.pr, controller.run_id = 42, 10
-    calls = []
-    failed = False
-
-    def api(endpoint, payload=None, method="GET", **kwargs):
-        nonlocal failed
-        calls.append((endpoint, payload, method))
-        if endpoint == f"git/ref/heads/{controller.branch}":
-            return {"object": {"sha": "original"}}
-        if endpoint == "git/commits/original":
-            return {"tree": {"sha": "base-tree"}}
-        if endpoint == failed_stage and not failed:
-            failed = True
-            raise subprocess.TimeoutExpired("gh", 1)
-        if endpoint == "git/trees":
-            return {"sha": "tree"}
-        if endpoint == "git/commits":
-            return {"sha": "confirmed-commit"}
-        return {}
-
-    monkeypatch.setattr(controller, "api", api)
-    with pytest.raises(subprocess.TimeoutExpired):
-        controller.wakeup("held", 1, 100)
-    assert not any(method == "PATCH" for _, _, method in calls)
-    controller.wakeup("held", 1, 100)
-    assert [(e, p) for e, p, method in calls if method == "PATCH"] == [
-        (f"git/refs/heads/{controller.branch}", {"sha": "confirmed-commit", "force": False})
-    ]
-
-
-def test_wakeup_waits_for_target_capacity_and_preserves_regional_zeros(waking_controller, monkeypatch, clock):
-    test = waking_controller
-    test.desired["excluded"] = 0
-    monkeypatch.setattr(
-        test,
-        "scale_sets",
-        lambda: [*ars(), {"metadata": {"name": "excluded"}, "spec": {"maxRunners": 0, "runnerScaleSetName": "gpu"}}],
-    )
-    capacities = Mock(side_effect=lambda expected=None: {"cpu": 0 if clock[0] < 15 else 3, "excluded": 0})
-    monkeypatch.setattr(test, "capacities", capacities)
-    test.wait_with_wakeup("inflight starts", "inflight", lambda: clock[0] >= 20, 100)
-    # Capacity is probed every poll interval until it becomes positive at clock=15.
-    assert capacities.call_args_list == [call({"cpu"})] * 4
-    test.wakeup.assert_called_once_with("inflight", 1, 100)
-
-
-@pytest.mark.parametrize("broken", ["limits", "metrics", "target-capacity"])
-def test_wakeup_requires_restored_limits_and_capacity(waking_controller, monkeypatch, clock, broken):
-    test = waking_controller
-    if broken == "limits":
-        monkeypatch.setattr(test, "scale_sets", lambda: ars(0))
-    elif broken == "metrics":
-        monkeypatch.setattr(test, "capacities", Mock(side_effect=ValueError("missing metric")))
-    else:
-        monkeypatch.setattr(test, "capacities", Mock(return_value={"cpu": 0, "another": 3}))
-    with pytest.raises(TimeoutError, match="deadline exceeded"):
-        test.wait_with_wakeup("inflight starts", "inflight", lambda: False, 20)
-    if broken == "limits":
-        test.capacities.assert_not_called()
-    else:
-        # Capacity is probed every poll interval until the deadline.
-        assert len(test.capacities.call_args_list) >= 2
-        assert all(c == call({"cpu"}) for c in test.capacities.call_args_list)
-    test.wakeup.assert_not_called()
-
-
-def test_failed_wakeup_write_is_retried_until_deadline(waking_controller, clock):
-    waking_controller.wakeup.side_effect = subprocess.TimeoutExpired("gh", 1)
-    with pytest.raises(TimeoutError, match="deadline exceeded"):
-        waking_controller.wait_with_wakeup("inflight starts", "inflight", lambda: False, 20)
-    # Transient failures should be retried on every poll interval until the deadline.
-    assert waking_controller.wakeup.call_args_list == [call("inflight", 1, 20)] * 4
-    assert clock[0] == 20
-
-
-def test_workaround_never_wakes_during_drain(waking_controller):
-    waking_controller.draining = True
-    with pytest.raises(RuntimeError, match="forbidden during drain"):
-        waking_controller.wait_with_wakeup("held succeeds", "held", lambda: False, 20)
-    waking_controller.wakeup.assert_not_called()
-
-
-def test_workaround_propagates_original_failure_without_waking(waking_controller):
-    with pytest.raises(RuntimeError, match="wrong group"):
-        waking_controller.wait_with_wakeup("held succeeds", "held", Mock(side_effect=RuntimeError("wrong group")), 20)
-    waking_controller.wakeup.assert_not_called()
-
-
 @pytest.mark.parametrize("invalid", [None, True, 0, -1])
 def test_original_job_ids_must_be_valid(controller, monkeypatch, invalid):
     monkeypatch.setattr(controller, "jobs", lambda: [job(job_id=invalid)])
@@ -3633,7 +3420,7 @@ def test_duplicate_held_job_ids_fail(controller, monkeypatch):
 
 
 @pytest.mark.parametrize("finished", [True, False])
-def test_cleanup_handles_wakeup_completion_race(controller, monkeypatch, finished):
+def test_cleanup_handles_canary_completion_race(controller, monkeypatch, finished):
     controller.canary_cleanup_needed = True
     monkeypatch.setattr(controller, "runs", lambda: [canary_run(99, "in_progress")])
     api = Mock(
@@ -3651,19 +3438,6 @@ def test_cleanup_handles_wakeup_completion_race(controller, monkeypatch, finishe
         assert api.call_args_list[-1] == call(f"git/refs/heads/{controller.branch}", method="DELETE")
     else:
         assert api.call_count == 3
-
-
-def test_restore_only_and_cleanup_never_wake_probes(controller, monkeypatch, controller_runtime):
-    controller.draining = True
-    monkeypatch.setattr(controller, "prepare", Mock())
-    monkeypatch.setattr(controller, "recipe", Mock())
-    monkeypatch.setattr(controller, "scale_sets", lambda: ars())
-    monkeypatch.setattr(controller, "kube", lambda *a: '{"items":[]}')
-    wake = Mock(side_effect=AssertionError("restore must not create wakeup jobs"))
-    monkeypatch.setattr(controller, "wakeup", wake)
-    module.run_controller(controller, restore_only=True)
-    assert not controller.draining
-    wake.assert_not_called()
 
 
 @pytest.fixture
