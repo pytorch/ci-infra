@@ -91,10 +91,13 @@ def build_body(env: dict) -> dict:
     """The /run request from the action inputs."""
     manifest = env.get("INPUT_MANIFEST", "").strip()
     task = env.get("INPUT_TASK", "")
+    task_file = env.get("INPUT_TASK_FILE", "").strip()
     if not manifest:
         raise ClientError("input `manifest` is required")
-    if not task.strip():
-        raise ClientError("input `task` is required")
+    if task.strip() and task_file:
+        raise ClientError("set `task` or `task-file`, not both")
+    if not task.strip() and not task_file:
+        raise ClientError("input `task` or `task-file` is required")
     wait = env.get("INPUT_WAIT", "true").strip().lower()
     if wait not in ("true", "false"):
         raise ClientError(f"input `wait` must be true or false, got {wait!r}")
@@ -102,7 +105,12 @@ def build_body(env: dict) -> dict:
         # Checked before the task starts: with wait false the result — and its effects —
         # never reaches the apply step, which would then pass having written nothing.
         raise ClientError("input `apply-effects` needs `wait: true`")
-    body = {"manifest": manifest, "task": task, "wait": wait == "true"}
+    body = {"manifest": manifest, "wait": wait == "true"}
+    # A task file goes up with the input files (main), and the request names it.
+    if task_file:
+        body["task_file"] = os.path.basename(task_file)
+    else:
+        body["task"] = task
     for key in ("repo", "ref", "base"):
         value = env.get(f"INPUT_{key.upper()}", "").strip()
         if value:
@@ -243,7 +251,9 @@ def main(env: dict | None = None, opener=None, token_opener=None) -> int:
     endpoint = (env.get("INPUT_ENDPOINT", "").strip() or DEFAULT_ENDPOINT).rstrip("/")
     try:
         body = build_body(env)
-        input_files = sandbox_files.input_paths(env.get("INPUT_INPUT_FILES", ""))
+        input_files = sandbox_files.input_paths(
+            env.get("INPUT_INPUT_FILES", "") + "\n" + env.get("INPUT_TASK_FILE", "")
+        )
         try:
             encoded = sandbox_files.encode_request(body, input_files) if input_files else None
         except OSError as exc:
