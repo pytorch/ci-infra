@@ -342,7 +342,7 @@ one image does not re-roll another. Requires a local docker daemon.
   scripts, plus the Node.js, ripgrep and fd it runs on, by checksum. The tag hashes every
   file in `agent/` but tests, so a lockfile change rebuilds it.
 - `ci-agent-sandbox-dispatcher` (`dispatcher/`) — the trusted side: the HTTP surface,
-  the claims and the `sandboxd` call. The task image is stdlib-only; this one is not, and the separate-image
+  the claims and the `sandboxd` call. The task image needs nothing beyond the standard library but `python3-jsonschema` (from apt, for pi's result check); this one needs more, and the separate-image
   split is what keeps that from mattering. It installs `python3-jwt` and
   `python3-cryptography` **from apt, not pip**, because GitHub signs its OIDC tokens
   RS256 and the standard library has no public-key crypto at all — and `python3-grpcio`

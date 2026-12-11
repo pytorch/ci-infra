@@ -6,10 +6,16 @@ Copied unchanged from pytorch/pytorch `.github/actions/pi-agent/` at
 
 - `package.json`, `package-lock.json`: the pi install. `agent/Dockerfile` runs
   `npm ci --ignore-scripts` against them into `/opt/pi`.
+- `submit-result.ts` (pytorch's `extensions/submit-result.ts`): the pi extension that adds
+  the `submit_result` tool for `--result-schema`, validating the model's answer against the
+  schema.
 
-To move pi, take both files from a newer pytorch commit (or run
-`npm install --package-lock-only --ignore-scripts` with the new version) and update the
-commit above.
+To move pi, take `package.json`, `package-lock.json` and `submit-result.ts` from the same
+newer pytorch commit and update the commit above. Move them together: `submit-result.ts`
+uses pi's extension API (`registerTool`, the `agent_before_settle` event), which can change
+with pi. Without a pytorch commit to take them from, run
+`npm install --package-lock-only --ignore-scripts` with the new version and check on the
+built image that `--result-schema` still returns a structured output.
 
 ## The execution file
 

@@ -20,6 +20,7 @@ RUN apt-get update \
         ca-certificates \
         git \
         python3 \
+        python3-jsonschema \
     && rm -rf /var/lib/apt/lists/*
 
 # Claude Code, for manifests whose sandbox.harness is claude-code: the native binary from
