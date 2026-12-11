@@ -40,9 +40,9 @@ The names were checked against `claude --help` for the version the task image pi
 | `--agent-dir` | pi's config directory is the harness's own; another one could add settings, models or a provider elsewhere. |
 | `--approve`, `-a` | Trusts the project's own `.pi/` files, which `--no-approve` keeps out. |
 | `--prompt-template`, `--theme` | Load files the harness did not name. |
-| `--system-prompt`, `--append-system-prompt` | pi reads a file when the value names one, so either could put a checkout or input file into pi's instructions. |
+| `--system-prompt` | pi reads a file when the value names one, so it could put a checkout or input file into pi's instructions. |
 
-Two more rules for pi:
+Three more rules for pi:
 
 - `-e`/`--extension` and `--skill` load code and instructions, so they take only a path
   under `/home/sandbox`, where the manifest's trusted files from the default branch land:
@@ -55,6 +55,12 @@ Allowed on purpose: `--thinking`, `--tools`/`-t`, `--exclude-tools`/`-xt` (the h
 turns them into one allowlist; README, *Agent harnesses*), the harness's own
 `--result-schema`, and the flags that only narrow, such as `--no-tools`.
 
+Rewritten, not refused: `--append-system-prompt`. pi would read a file when the value
+names one, so the harness takes the flag out, writes every value to a file of its own (in
+order, joined by a blank line, as pi joins repeated ones) and passes pi that path: the value
+is always text, whatever it says. The values all come from one side: a caller may not add
+one to a manifest's (below).
+
 The names were checked against `pi --help` for the version the task image pins (1.8.0).
 Check them again when that version changes.
 
@@ -65,6 +71,29 @@ the caller's and follow the same rules. The caller cannot undo a deny: Claude Co
 every `--disallowedTools`, and a denied tool stays denied whatever `--allowedTools` or
 `--tools` say; the pi harness keeps every `--exclude-tools` and passes them all to pi,
 which applies them after `--tools`.
+
+Nor can the caller replace a manifest's choice. For most flags that take one value, the
+last one wins, so a caller's value after the manifest's would silently replace it: a
+manifest's `--tools ""` would become the caller's `--tools bash`. Claude Code's `--tools`
+adds up instead, so a caller's would widen the manifest's list. The dispatcher refuses such a request
+with 403 instead (`SINGLE_VALUE_FLAGS` in `dispatcher/harness.py`): pi's `--tools`/`-t`,
+`--append-system-prompt`, `--result-schema` and `--thinking`; Claude Code's `--tools`,
+`--append-system-prompt`, `--system-prompt`, `--json-schema`, `--max-turns`, `--effort` and
+`--permission-mode`. A caller sets these only when the manifest leaves them open. The list
+covers the flags it names, no others: check it with the deny-lists above whenever the pinned
+`claude` or `pi` version changes, since a one-value flag missing from it can still be
+overridden by a caller.
+
+Every other flag reaches the harness unchanged, after the manifest's, and the harness's own
+parser decides what a repeat means: for a flag that takes one value the last one wins, a
+list flag keeps every value. Most only narrow, are cosmetic, or fail the caller's own run.
+Two widen and are allowed on purpose: Claude Code's `--allowedTools` and `--add-dir` add
+up, so a manifest limits with denies (`--disallowedTools`, `--exclude-tools`), never with
+`--allowedTools`. Two gaps, with no effect today: Claude Code's
+`--max-budget-usd` takes one value but is not in `SINGLE_VALUE_FLAGS`, so a caller's would
+replace a manifest's (no manifest sets it); and its session flags (`--continue`,
+`--resume`, `--session-id`, `--fork-session`) are not refused as pi's are, which does
+nothing in a fresh pod.
 
 Shell is not on the list above, so a caller could allow it. A shell can reach every
 repository git-proxy serves, private ones included (README, Limitations). Until git-proxy

@@ -97,7 +97,8 @@ into the image in `agent/Dockerfile`. It must:
   own flags add exclusions up (Claude Code's `--disallowedTools`), or take every tool flag
   out of the args and pass the harness one computed allowlist and one exclusion list (pi),
   before the manifest's and caller's args, where a trailing value flag or `--` cannot
-  hide them.
+  hide them. List the harness's flags that take one value in `SINGLE_VALUE_FLAGS`
+  (`dispatcher/harness.py`), so a caller cannot replace a value the manifest sets.
 
 Tests in `agent/test_<name>_harness.py` against a fake binary that records its argv, cwd,
 env and stdin and prints events, as `test_claude_harness.py` and `test_pi_harness.py` do.

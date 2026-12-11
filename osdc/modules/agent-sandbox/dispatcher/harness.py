@@ -5,7 +5,8 @@ The manifest's go first and the caller's after them, both as given. `check_args`
 their shape, the caller's before the manifest is known; `check_denied` refuses the flags
 the manifest's harness lists in DENIED_FLAGS, ones that are plainly wrong in the sandbox,
 holds the flags in TRUSTED_PATH_FLAGS to paths under TRUSTED_ROOT, and for pi refuses an
-argument that would attach a file.
+argument that would attach a file; `check_overrides` refuses a caller's value for a flag the
+manifest already sets, so the manifest's choice is never silently replaced.
 The list guards against mistakes. What a task may not do, such as run shell commands, a
 manifest denies itself in its own arguments. Why each flag is listed:
 docs/harness-denied-flags.md. A new harness that takes arguments gets its own entry.
@@ -63,10 +64,28 @@ DENIED_FLAGS = {
             "--export",
             "--list-models",
             "--system-prompt",
-            # pi reads a file when the value names one. Refused until the harness writes the
-            # value to a file of its own, so pi never reads a path a caller chose.
-            "--append-system-prompt",
         }
+    ),
+}
+# Per harness: flags that take one value, each set of spellings one flag. A caller may not
+# pass one the manifest's args already set: the last value would win, so the caller's would
+# silently replace the manifest's (Claude Code's --tools adds up instead, which would widen it). Flags that only add a restriction (pi's --exclude-tools,
+# Claude Code's --disallowedTools) are not here: they add up, and a caller's only narrows.
+SINGLE_VALUE_FLAGS = {
+    "claude-code": (
+        frozenset({"--tools"}),
+        frozenset({"--append-system-prompt"}),
+        frozenset({"--system-prompt"}),
+        frozenset({"--json-schema"}),
+        frozenset({"--max-turns"}),
+        frozenset({"--effort"}),
+        frozenset({"--permission-mode"}),
+    ),
+    "pi": (
+        frozenset({"--tools", "-t"}),
+        frozenset({"--append-system-prompt"}),
+        frozenset({"--result-schema"}),
+        frozenset({"--thinking"}),
     ),
 }
 # Per harness: flags refused only with these values.
@@ -130,3 +149,14 @@ def check_denied(harness: str, args: tuple[str, ...]) -> None:
             value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
             if value in values[name]:
                 raise ValueError(f"the {harness} harness does not take {name} {value}")
+
+
+def check_overrides(harness: str, manifest_args: tuple[str, ...], caller_args: tuple[str, ...]) -> None:
+    """ValueError when the caller's args set a flag in SINGLE_VALUE_FLAGS that the manifest's
+    args already set, in any of its spellings, as `--flag value` or `--flag=value`."""
+    manifest_flags = {arg.partition("=")[0] for arg in manifest_args}
+    caller_flags = {arg.partition("=")[0] for arg in caller_args}
+    for spellings in SINGLE_VALUE_FLAGS.get(harness, ()):
+        if spellings & manifest_flags and spellings & caller_flags:
+            name = max(spellings, key=len)
+            raise ValueError(f"{name}: the manifest sets it, and a caller may not set it again")

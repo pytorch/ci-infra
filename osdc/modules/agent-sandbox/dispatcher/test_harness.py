@@ -120,8 +120,14 @@ def test_the_pi_list_is_the_one_documented():
         "--export",
         "--list-models",
         "--system-prompt",
-        "--append-system-prompt",
     }
+
+
+def test_pi_takes_append_system_prompt_as_text():
+    """The pi harness writes the value to a file of its own, so pi never reads a path a
+    caller chose: the dispatcher lets it through."""
+    harness.check_denied("pi", ("--append-system-prompt", "/etc/passwd"))
+    harness.check_denied("pi", ("--append-system-prompt=Follow the policy",))
 
 
 def test_pi_accepts_its_own_flags():
@@ -183,3 +189,42 @@ def test_pi_refuses_a_bare_double_dash():
 
 def test_the_double_dash_rule_is_pis():
     harness.check_denied("claude-code", ("--",))
+
+
+# --- A caller cannot override the manifest -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("manifest_args", "caller_args", "flag"),
+    [
+        (("--tools", ""), ("--tools", "bash"), "--tools"),
+        (("--tools", "read"), ("-t", "read,bash"), "--tools"),  # one flag, two spellings
+        (("-t", "read"), ("--tools=read,bash",), "--tools"),
+        (("--append-system-prompt", "manifest"), ("--append-system-prompt=caller",), "--append-system-prompt"),
+        (("--result-schema", "{}"), ("--result-schema", '{"type":"object"}'), "--result-schema"),
+        (("--thinking", "low"), ("--thinking", "high"), "--thinking"),
+    ],
+)
+def test_pi_refuses_a_caller_value_for_a_flag_the_manifest_set(manifest_args, caller_args, flag):
+    with pytest.raises(ValueError, match=rf"{flag}.*manifest sets"):
+        harness.check_overrides("pi", manifest_args, caller_args)
+
+
+@pytest.mark.parametrize(
+    ("manifest_args", "caller_args"),
+    [
+        (("--exclude-tools", "bash"), ("--exclude-tools", "grep")),  # denies add up: only narrows
+        (("--tools", ""), ("--exclude-tools", "read")),
+        ((), ("--tools", "read")),  # the manifest set nothing
+        (("--thinking", "low"), ("--tools", "read")),
+    ],
+)
+def test_pi_lets_a_caller_narrow_or_set_what_the_manifest_left_open(manifest_args, caller_args):
+    harness.check_overrides("pi", manifest_args, caller_args)
+
+
+def test_claude_code_refuses_a_caller_value_for_a_flag_the_manifest_set():
+    with pytest.raises(ValueError, match=r"--max-turns.*manifest sets"):
+        harness.check_overrides("claude-code", ("--max-turns", "5"), ("--max-turns", "50"))
+    # Denies add up, as for pi.
+    harness.check_overrides("claude-code", ("--disallowedTools", "Bash"), ("--disallowedTools", "Write"))

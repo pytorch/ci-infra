@@ -251,6 +251,7 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         raise Denied(f"manifest {manifest.name} runs the built-in agent, which takes no harness_args")
     try:
         harness.check_denied(manifest.harness, harness_args)
+        harness.check_overrides(manifest.harness, manifest.harness_args, harness_args)
     except ValueError as exc:
         raise Denied(str(exc)) from None
 
@@ -272,7 +273,8 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         deadline_s=manifest.deadline_s,
         harness=manifest.harness,
         # The manifest's first: a caller's last flag cannot take one of them as its value,
-        # and Claude Code adds up repeated --disallowedTools, so a caller cannot undo them.
+        # denies add up (--disallowedTools, --exclude-tools), and check_overrides refused a
+        # caller's value for a one-value flag the manifest sets, so a caller cannot undo them.
         harness_args=manifest.harness_args + harness_args,
         manifest_sha=sha,
         size=manifest.size,
