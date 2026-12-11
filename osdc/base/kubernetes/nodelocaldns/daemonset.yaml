@@ -57,7 +57,8 @@ spec:
           operator: Exists
           effect: NoSchedule
       # Linux-only: the node-cache image is Linux and NLD binds fd00::10.
-      # Windows nodes can't run it (and it's disabled entirely on IPv4 clusters).
+      # Windows nodes can't run it; NLD is also IPv6-only (its deploy.sh fails on
+      # an IPv4 kube-dns ClusterIP), so IPv4 clusters set nodelocaldns.enabled=false.
       nodeSelector:
         kubernetes.io/os: linux
       containers:
