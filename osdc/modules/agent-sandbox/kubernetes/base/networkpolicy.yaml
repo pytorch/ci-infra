@@ -114,14 +114,17 @@ spec:
           port: 443
 
 ---
-# Dispatcher egress: DNS, the Kubernetes API, task pods and git-proxy, nothing else.
+# Dispatcher egress: DNS, the Kubernetes API, task pods, git-proxy and the post-run
+# service, nothing else.
 #
 # Deliberately NOT the 443-to-anywhere rule the task pods get: the dispatcher is the
 # component with RBAC, so it is the one that must not be able to reach the internet.
 # It never clones and never calls Bedrock — it creates claims, and calls the claimed
 # pod's sandboxd: :9090 to run the task there, :8080 to write its input files and read
 # back its output files. git-proxy's :8081 only, for the one file a pinned manifest is
-# (dispatcher/pinned.py); the clone locations on :8080 stay out of its reach.
+# (dispatcher/pinned.py); the clone locations on :8080 stay out of its reach. The post-run
+# service on :8080 takes each finished task; it, not the dispatcher, holds the AWS role
+# that writes it to S3.
 #
 # __K8S_API_CIDR__ is the `kubernetes` Service ClusterIP as a /128, substituted by
 # deploy.sh: pods reach the API server through that ClusterIP, so this cannot be
@@ -171,6 +174,13 @@ spec:
       ports:
         - protocol: TCP
           port: 8081
+    - to:
+        - podSelector:
+            matchLabels:
+              app: sandbox-postrun
+      ports:
+        - protocol: TCP
+          port: 8080
 
 ---
 # Task pod ingress: sandboxd's process API (:9090) and file API (:8080), from the

@@ -37,6 +37,7 @@ RUN apt-get update \
 # and so adding one is a visible line in review.
 COPY __main__.py http_api.py tasks.py kube.py sandboxd.py sandboxd_files.py multipart.py outputs.py oidc.py \
      authorize.py manifest.py pinned.py effects.py jwks_refresh.py harness.py sizes.py \
+     handoff.py \
      /usr/local/lib/sandbox-dispatcher/
 
 # UID 1000, non-root. The pod securityContext enforces this too.

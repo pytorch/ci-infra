@@ -91,6 +91,12 @@ spec:
             # in a client repository (pinned.py). NetworkPolicy lets it reach this one only.
             - name: GIT_PROXY_CONTENTS
               value: "git-proxy.ai-sandbox.svc.cluster.local:8081"
+            # The post-run service (postrun.yaml), handed each finished task to write to
+            # the run-record bucket. Unset sends nothing.
+            - name: POSTRUN_URL
+              value: "http://sandbox-postrun.ai-sandbox.svc.cluster.local:8080"
+            - name: POSTRUN_TOKEN_FILE
+              value: /var/run/secrets/postrun/token
             - name: SANDBOXD_TOKEN_FILE
               value: /var/run/secrets/sandboxd/token
             # Also this replica's memory guard: it holds up to 40 MiB of a task's files
@@ -127,6 +133,10 @@ spec:
             - name: sandboxd-token
               mountPath: /var/run/secrets/sandboxd
               readOnly: true
+            # The bearer token sandbox-postrun requires (deploy.sh mints it).
+            - name: postrun-token
+              mountPath: /var/run/secrets/postrun
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /healthz
@@ -162,6 +172,9 @@ spec:
         - name: sandboxd-token
           secret:
             secretName: sandboxd-token
+        - name: postrun-token
+          secret:
+            secretName: postrun-token
 
 ---
 # Kept named sandbox-agent: it is the address arc-runners and the canary already use

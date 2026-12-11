@@ -724,8 +724,8 @@ class TestAgentSandboxNetworkPolicies:
     def test_dispatcher_egress_has_no_internet_path(self) -> None:
         """The dispatcher is the component with RBAC, so it is the one that must not be
         able to reach the internet — only DNS, the API server, task pods' sandboxd
-        (process API on 9090, file API on 8080), and git-proxy's contents port (8081),
-        which serves one file path for pinned manifests."""
+        (process API on 9090, file API on 8080), git-proxy's contents port (8081),
+        which serves one file path for pinned manifests, and sandbox-postrun (8080)."""
         np = run_kubectl(["get", "networkpolicy", "sandbox-dispatcher-egress"], namespace=NAMESPACE)
         rules = np["spec"].get("egress", [])
         ports = {(p.get("protocol", "TCP"), p["port"]) for rule in rules for p in rule.get("ports", [])}
@@ -735,8 +735,8 @@ class TestAgentSandboxNetworkPolicies:
         )
         # Equality, so a new peer fails here even behind a port already in the set.
         peers = {t["podSelector"]["matchLabels"]["app"] for r in rules for t in r.get("to", []) if "podSelector" in t}
-        assert peers == {"sandbox-task", "git-proxy"}, (
-            f"the dispatcher may reach only task pods and git-proxy; got {sorted(peers)}."
+        assert peers == {"sandbox-task", "git-proxy", "sandbox-postrun"}, (
+            f"the dispatcher may reach only task pods, git-proxy and sandbox-postrun; got {sorted(peers)}."
         )
         git_proxy_rule = next(
             r for r in rules if r.get("to") == [{"podSelector": {"matchLabels": {"app": "git-proxy"}}}]
@@ -744,6 +744,19 @@ class TestAgentSandboxNetworkPolicies:
         assert {p["port"] for p in git_proxy_rule["ports"]} == {8081}, (
             "the dispatcher may reach git-proxy's contents port only, not its clone port (8080)."
         )
+        # Every rule naming it, and none without ports or with a range: either allows more.
+        postrun_rules = [
+            r
+            for r in rules
+            if any(
+                t.get("podSelector", {}).get("matchLabels", {}).get("app") == "sandbox-postrun" for t in r.get("to", [])
+            )
+        ]
+        postrun_ports = [p for r in postrun_rules for p in r.get("ports") or [{}]]
+        assert postrun_rules, "dispatcher egress must reach sandbox-postrun, for the hand-off."
+        assert all(
+            p.get("port") == 8080 and p.get("protocol", "TCP") == "TCP" and "endPort" not in p for p in postrun_ports
+        ), f"the dispatcher may reach sandbox-postrun on TCP 8080 only; got {postrun_rules}."
         cidrs = {t["ipBlock"]["cidr"] for rule in rules for t in rule.get("to", []) if "ipBlock" in t}
         assert cidrs, "dispatcher egress must name the API server address."
         assert not {c for c in cidrs if c in ("0.0.0.0/0", "::/0")}, (
