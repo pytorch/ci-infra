@@ -29,6 +29,7 @@ import urllib.request
 
 import agent_loop
 import claude_harness
+import pi_harness
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
 SIGV4_PROXY = os.environ.get("SIGV4_PROXY", "sigv4-proxy.ai-sandbox.svc.cluster.local:8080")
@@ -671,7 +672,8 @@ def run_task(spec: dict) -> dict:
             result["errors"]["bedrock"] = "no model configured (set BEDROCK_DEFAULT_MODEL_ID or pass 'model')"
             return result
 
-        if spec.get("harness") == "claude-code":
+        harness_run = {"claude-code": claude_harness.run, "pi": pi_harness.run}.get(spec.get("harness", ""))
+        if harness_run is not None:
             try:
                 args = _harness_args_field(spec)
                 limit = harness_time_limit(spec.get("deadline"), time.time())
@@ -679,9 +681,9 @@ def run_task(spec: dict) -> dict:
                 result["errors"]["harness"] = _error_text(exc)
                 return result
             try:
-                outcome = claude_harness.run(task, args, model, limit)
+                outcome = harness_run(task, args, model, limit)
             except (OSError, ValueError) as exc:
-                # Claude Code could not be started, or its output not written: still an
+                # The harness could not be started, or its output not written: still an
                 # answer, so task.py prints a result rather than nothing.
                 result["errors"]["harness"] = _error_text(exc)
                 return result

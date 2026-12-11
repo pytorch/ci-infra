@@ -64,9 +64,9 @@ RUN tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner
     && npm ci --prefix /opt/pi --ignore-scripts --omit=dev --no-fund --no-audit \
     && rm -rf /root/.npm
 
-COPY sandbox.py agent_loop.py harness_common.py claude_harness.py task.py /usr/local/bin/
+COPY sandbox.py agent_loop.py harness_common.py claude_harness.py pi_harness.py task.py /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/sandbox.py /usr/local/bin/agent_loop.py /usr/local/bin/harness_common.py \
-    /usr/local/bin/claude_harness.py /usr/local/bin/task.py
+    /usr/local/bin/claude_harness.py /usr/local/bin/pi_harness.py /usr/local/bin/task.py
 
 # task.py imports sandbox.py from the same directory.
 ENV PYTHONPATH=/usr/local/bin
