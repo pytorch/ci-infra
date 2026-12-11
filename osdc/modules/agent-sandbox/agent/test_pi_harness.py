@@ -593,3 +593,14 @@ def test_a_failed_run_drops_its_result(tmp_path, monkeypatch, dirs):
     assert "pi exited 1" in result["errors"]["harness"]
     assert "structured_output" not in result
     assert not (outputs / pi_harness.STRUCTURED_OUTPUT_FILE).exists()
+
+
+def test_task_file_is_attached(tmp_path, monkeypatch, dirs):
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("Triage PR 1\n" + "x" * (200 * 1024))
+    record = fake_pi(tmp_path, monkeypatch, "reply('ok')\n")
+    result = pi_harness.run("ignored", [], MODEL, time_limit_s=60, task_path=str(prompt))
+    assert result["errors"] == {}
+    started = json.loads(record.read_text())
+    assert started["argv"][-2:] == ["--", f"@{prompt}"]
+    assert started["prompt"] == prompt.read_text()

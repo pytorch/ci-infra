@@ -193,3 +193,34 @@ def test_a_structured_output_too_large_for_the_result_stays_in_its_file(tmp_path
     assert "structured_output" not in result
     assert "structured_output.json" in result["structured_output_omitted"]
     assert len(json.loads((outputs / "structured_output.json").read_text())["x"]) == 300 * 1024
+
+
+def test_task_file_goes_on_stdin(tmp_path, monkeypatch, dirs):
+    prompt = tmp_path / "prompt.md"
+    text = "Triage PR 1\n" + "x" * (200 * 1024)
+    prompt.write_text(text)
+    seen = tmp_path / "stdin.txt"
+    record = fake_claude(
+        tmp_path,
+        monkeypatch,
+        f"open({str(seen)!r}, 'w').write(sys.stdin.read())\n"
+        "emit(type='result', subtype='success', is_error=False, result='ok')\n",
+    )
+    result = claude_harness.run("ignored", ["--effort", "high"], "m", time_limit_s=60, task_path=str(prompt))
+    assert result["errors"] == {}
+    assert seen.read_text() == text
+    argv = json.loads(record.read_text())["argv"]
+    assert argv[1:] == claude_harness.build_command(None, ["--effort", "high"])[1:]
+    assert argv[-2:] == ["--effort", "high"]
+
+
+def test_without_a_task_file_the_command_is_unchanged():
+    assert claude_harness.build_command("t", [])[-2:] == ["--", "t"]
+
+
+def test_a_claude_that_exits_before_reading_its_task_file(tmp_path, monkeypatch, dirs):
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("x" * (1024 * 1024))
+    fake_claude(tmp_path, monkeypatch, "print('no', file=sys.stderr)\nsys.exit(2)\n")
+    result = claude_harness.run("ignored", [], "m", time_limit_s=60, task_path=str(prompt))
+    assert "exit 2" in result["errors"]["harness"]

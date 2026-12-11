@@ -25,6 +25,7 @@ class TestSpecFromEnv:
                 "SANDBOX_TRUSTED_FILES": "[]",
                 "SANDBOX_HARNESS": "claude-code",
                 "SANDBOX_HARNESS_ARGS": '["--effort", "high"]',
+                "SANDBOX_TASK_FILE": "prompt.md",
                 "PATH": "/usr/bin",
             }
         )
@@ -38,6 +39,7 @@ class TestSpecFromEnv:
             "effects": "[]",
             "trusted_files": "[]",
             "harness": "claude-code",
+            "task_file": "prompt.md",
             "harness_args": '["--effort", "high"]',
         }
 

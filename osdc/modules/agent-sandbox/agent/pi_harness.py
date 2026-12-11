@@ -433,10 +433,11 @@ def summarize(events: list[dict]) -> dict:
     }
 
 
-def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
+def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: str | None = None) -> dict:
     """Run pi once and return the task-result fields. Never raises for a failed run: bad
     args, an unknown model, a non-zero exit, a failed model call, a tool outside the
-    allowlist or the deadline come back in errors.harness. OSError when pi cannot start."""
+    allowlist or the deadline come back in errors.harness. OSError when pi cannot start.
+    With `task_path` the prompt is that file, attached as it is."""
     result: dict = {"report": "", "harness": {}, "errors": {}}
     try:
         schema, rest = result_schema(args)
@@ -456,9 +457,12 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
         if not known:
             result["errors"]["harness"] = f"pi does not know the model amazon-bedrock/{model}"
             return result
-        prompt_path = os.path.join(config_dir, "task.md")
-        with open(prompt_path, "w") as f:
-            f.write(task)
+        # A task from an input file is attached from there; otherwise from a file of the
+        # harness's own, so the text is never an argument.
+        prompt_path = task_path or os.path.join(config_dir, "task.md")
+        if task_path is None:
+            with open(prompt_path, "w") as f:
+                f.write(task)
         extensions: tuple[str, ...] = ()
         result_path = os.path.join(config_dir, "result.json")
         if schema is not None:

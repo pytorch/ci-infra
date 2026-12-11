@@ -66,7 +66,7 @@ action retries.
 ## Endpoints
 
 - `GET /healthz` → `{"status":"ok","in_flight":int,"capacity":int}`
-- `POST /run` body `{"manifest"?,"repo"?,"ref"?,"pr"?,"base"?,"task"?,"wait"?}` → an
+- `POST /run` body `{"manifest"?,"repo"?,"ref"?,"pr"?,"base"?,"task"?,"task_file"?,"wait"?}` → an
   envelope the dispatcher builds,
   `{"task_id":str,"state":"done","errors":{…},"effects"?:[…],"inputs":[…],"outputs":[…],"result":{…}}`.
   Every top-level key is the dispatcher's: `errors` are its own (`dispatch`, `task`,
@@ -139,6 +139,14 @@ action retries.
   the memory uploads hold); a file past a cap is a `413`, and the rest of the body is read
   and dropped so the client still gets the answer. Each file's sha256 is logged with the
   task.
+
+  `"task_file": "<filename>"` in place of `task` makes one of the input files the task,
+  for a prompt larger than the request may carry (a task with no tools cannot open a file
+  itself). It must name a non-empty file sent with the request; sending `task` too, or
+  naming no such file, is a `400`. The file counts against the manifest's input caps like
+  any other. The agent reads it as UTF-8 text (anything else stops the task with
+  `errors.task`), and each harness takes it without a command-line argument: Claude Code
+  on stdin, pi as an attached file, the built-in agent as its task.
 
   ```
   curl -fsS -m 900 "$SANDBOX/run" -H "Authorization: Bearer $(token)" \

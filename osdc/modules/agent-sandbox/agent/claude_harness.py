@@ -30,12 +30,14 @@ EXECUTION_FILE = "execution.json"
 STRUCTURED_OUTPUT_FILE = "structured_output.json"
 
 
-def build_command(task: str, args: list[str]) -> list[str]:
+def build_command(task: str | None, args: list[str]) -> list[str]:
     """claude in print mode, streaming JSON, with user settings only, then the caller's args.
     The permission mode is manual unless the args pick another (the last one wins): on a
     newer model Claude Code would otherwise start in auto, where a model approves tool
     calls. Options end (`--`) before the task, so a task starting with `-` is the prompt,
-    not a flag the dispatcher would have refused."""
+    not a flag the dispatcher would have refused. With `task` None the prompt comes on
+    stdin, as `claude -p` reads it without one (a task from a file can be larger than one
+    command-line argument may be)."""
     return [
         CLAUDE_BIN,
         "-p",
@@ -47,8 +49,7 @@ def build_command(task: str, args: list[str]) -> list[str]:
         "--permission-mode",
         "manual",
         *args,
-        "--",
-        task,
+        *(("--", task) if task is not None else ()),
     ]
 
 
@@ -73,9 +74,21 @@ def harness_env(base: dict[str, str], model: str) -> dict[str, str]:
     return env
 
 
-def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
+def _send_file(path: str, stream) -> None:
+    """Write the file to the process's stdin and close it, so it sees the end of the prompt.
+    A process that exits first (a broken pipe) has nothing left to read it."""
+    try:
+        with open(path, "rb") as f, stream:
+            for chunk in iter(lambda: f.read(64 * 1024), b""):
+                stream.write(chunk)
+    except (BrokenPipeError, OSError):
+        pass
+
+
+def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: str | None = None) -> dict:
     """Run Claude Code once and return the task-result fields. Never raises for a failed
-    run: a non-zero exit, an error result or the deadline come back in errors.harness."""
+    run: a non-zero exit, an error result or the deadline come back in errors.harness.
+    With `task_path` the prompt is that file, sent on stdin."""
     messages: list[dict] = []
     stderr_tail = bytearray()
 
@@ -95,10 +108,10 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
 
     # Its own process group, so stopping it at the deadline stops whatever it started too.
     proc = subprocess.Popen(
-        build_command(task, args),
+        build_command(None if task_path else task, args),
         cwd=RUN_DIR,
         env=harness_env(dict(os.environ), model),
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if task_path else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
@@ -109,6 +122,8 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
     ]
     for reader in readers:
         reader.start()
+    if task_path:
+        threading.Thread(target=_send_file, args=(task_path, proc.stdin), daemon=True).start()
     timed_out = harness_common.wait_or_stop(proc, time_limit_s)
     for reader in readers:
         reader.join(timeout=harness_common.KILL_GRACE_S)
