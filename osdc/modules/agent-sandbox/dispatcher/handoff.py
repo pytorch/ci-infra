@@ -1,6 +1,6 @@
 """Hand a finished task to the post-run service (postrun/postrun.py), off the request path.
 
-The post-run service writes the task's record and output files to the central run-record
+The post-run service writes the task's record and output files to the cluster's run-record
 bucket. This side only delivers: it holds no AWS identity, and the one rule it adds to
 the dispatcher's egress is to that service.
 
