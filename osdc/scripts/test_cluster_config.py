@@ -275,7 +275,7 @@ class TestTfvars:
         out = capsys.readouterr().out.strip()
         assert '-var="ip_family=ipv4"' in out
 
-    def test_windows_node_group_enabled(self, capsys):
+    def test_windows_support_enabled(self, capsys):
         cluster_cfg = {
             "cluster_name": "c",
             "region": "r",
@@ -287,7 +287,7 @@ class TestTfvars:
         }
         cluster_config.tfvars("c", cluster_cfg, {})
         out = capsys.readouterr().out.strip()
-        assert '-var="enable_windows_node_group=true"' in out
+        assert '-var="enable_windows_support=true"' in out
         # The AMI id/family are consumed by nodepools-windows/deploy.sh directly
         # from clusters.yaml, not emitted as -var.
         assert "windows_ami_id" not in out
@@ -311,7 +311,7 @@ class TestTfvars:
         assert exc.value.code == 1
         assert "windows.ami_family must be one of" in capsys.readouterr().err
 
-    def test_windows_node_group_absent_by_default(self, capsys):
+    def test_windows_support_absent_by_default(self, capsys):
         cluster_cfg = {"cluster_name": "c", "region": "r"}
         cluster_config.tfvars("c", cluster_cfg, {})
         out = capsys.readouterr().out.strip()

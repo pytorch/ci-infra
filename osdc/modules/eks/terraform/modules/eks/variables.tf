@@ -25,8 +25,8 @@ variable "ip_family" {
   }
 }
 
-variable "enable_windows_node_group" {
-  description = "Enable a Windows GPU node group (requires ip_family = 'ipv4')."
+variable "enable_windows_support" {
+  description = "Enable Windows node support: the Windows node IAM role + EC2_WINDOWS access entry and enableWindowsIpam (requires ip_family = 'ipv4')."
   type        = bool
   default     = false
 }

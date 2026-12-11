@@ -214,7 +214,7 @@ resource "aws_eks_addon" "vpc_cni" {
         WARM_PREFIX_TARGET       = "1"
       }
     },
-    var.enable_windows_node_group ? {
+    var.enable_windows_support ? {
       enableWindowsIpam = "true"
     } : {}
   ))
@@ -595,7 +595,7 @@ resource "aws_eks_access_policy_association" "cluster_admin" {
   depends_on = [aws_eks_access_entry.cluster_admin]
 }
 
-# --- Windows GPU node group (optional, requires ip_family = "ipv4") ---
+# --- Windows node support (optional, requires ip_family = "ipv4") ---
 
 # Windows nodes need their own IAM role. A role can have only one EKS access
 # entry, and the shared node role is EC2_LINUX — which lacks the
@@ -603,7 +603,7 @@ resource "aws_eks_access_policy_association" "cluster_admin" {
 # Service (and DNS) rules. EC2_WINDOWS grants it. Gated so non-Windows
 # clusters are unaffected.
 resource "aws_iam_role" "windows_node" {
-  count = var.enable_windows_node_group ? 1 : 0
+  count = var.enable_windows_support ? 1 : 0
 
   name = "${var.cluster_name}-windows-node-role"
 
@@ -622,25 +622,25 @@ resource "aws_iam_role" "windows_node" {
 }
 
 resource "aws_iam_role_policy_attachment" "windows_node_policy" {
-  count      = var.enable_windows_node_group ? 1 : 0
+  count      = var.enable_windows_support ? 1 : 0
   policy_arn = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy"
   role       = aws_iam_role.windows_node[0].name
 }
 
 resource "aws_iam_role_policy_attachment" "windows_cni_policy" {
-  count      = var.enable_windows_node_group ? 1 : 0
+  count      = var.enable_windows_support ? 1 : 0
   policy_arn = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
   role       = aws_iam_role.windows_node[0].name
 }
 
 resource "aws_iam_role_policy_attachment" "windows_ecr_policy" {
-  count      = var.enable_windows_node_group ? 1 : 0
+  count      = var.enable_windows_support ? 1 : 0
   policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
   role       = aws_iam_role.windows_node[0].name
 }
 
 resource "aws_iam_role_policy_attachment" "windows_ssm_policy" {
-  count      = var.enable_windows_node_group ? 1 : 0
+  count      = var.enable_windows_support ? 1 : 0
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
   role       = aws_iam_role.windows_node[0].name
 }
@@ -648,7 +648,7 @@ resource "aws_iam_role_policy_attachment" "windows_ssm_policy" {
 # EC2_WINDOWS access entry — maps the node role to the eks:kube-proxy-windows
 # group, which the Windows kube-proxy requires to program Service/DNS rules.
 resource "aws_eks_access_entry" "windows_node" {
-  count = var.enable_windows_node_group ? 1 : 0
+  count = var.enable_windows_support ? 1 : 0
 
   cluster_name  = aws_eks_cluster.this.name
   principal_arn = aws_iam_role.windows_node[0].arn

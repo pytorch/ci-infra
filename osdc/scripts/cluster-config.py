@@ -131,7 +131,7 @@ def tfvars(cluster_id, cluster_cfg, defaults):
     windows = cluster_cfg.get("windows") or {}
     if windows.get("enabled"):
         validate_windows(cluster_id, cluster_cfg)
-        pairs["enable_windows_node_group"] = "true"
+        pairs["enable_windows_support"] = "true"
     flags = [f'-var="{k}={v}"' for k, v in pairs.items()]
     print(" ".join(flags))
 

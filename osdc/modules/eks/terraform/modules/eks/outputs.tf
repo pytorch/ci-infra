@@ -44,13 +44,8 @@ output "node_instance_role_name" {
 }
 
 output "windows_node_role_arn" {
-  description = "IAM role ARN for Windows worker nodes (empty when the Windows node group is disabled)"
-  value       = var.enable_windows_node_group ? aws_iam_role.windows_node[0].arn : ""
-}
-
-output "windows_node_role_name" {
-  description = "IAM role name for Windows worker nodes (empty when the Windows node group is disabled)"
-  value       = var.enable_windows_node_group ? aws_iam_role.windows_node[0].name : ""
+  description = "IAM role ARN for Windows worker nodes (empty when Windows support is disabled)"
+  value       = var.enable_windows_support ? aws_iam_role.windows_node[0].arn : ""
 }
 
 output "cluster_certificate_authority_data" {

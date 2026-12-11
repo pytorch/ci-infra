@@ -129,7 +129,7 @@ module "eks" {
   # third carry Karpenter nodes only; Karpenter finds them by discovery tag.
   subnet_ids = slice(module.vpc.private_subnet_ids, 0, min(length(module.vpc.private_subnet_ids), 3))
 
-  enable_windows_node_group = var.enable_windows_node_group
+  enable_windows_support = var.enable_windows_support
 
   cluster_endpoint_private_access = true
   cluster_endpoint_public_access  = true
