@@ -3,8 +3,8 @@
 
 When a task finishes, the dispatcher POSTs it here: the run's metadata, the response
 envelope it recorded, and the task's output files (the agent's transcript among them).
-Today this has one job, writing those to the central run-record bucket
-(terraform/runs.tf), so every sandboxed run leaves a record whoever called it.
+Today this has one job, writing those to its cluster's run-record bucket
+(terraform/runs.tf), so a sandboxed run can leave a record whoever called it.
 
 It is also where post-run writes with credentials belong. The dispatcher holds RBAC and
 no AWS identity, and its egress stays inside the cluster; this service holds the one

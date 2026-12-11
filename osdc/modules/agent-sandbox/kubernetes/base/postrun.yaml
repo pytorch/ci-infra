@@ -1,6 +1,6 @@
 # The post-run service (postrun/postrun.py): the dispatcher hands it each finished task,
-# and it writes the task's record and output files to the central run-record bucket
-# (terraform/runs.tf).
+# and it writes the task's record and output files to this cluster's run-record
+# bucket (terraform/runs.tf).
 #
 # A credential holder, like sigv4-proxy: its IRSA role can put objects under this
 # cluster's prefix of that bucket and do nothing else. So it runs on base nodes, never on

@@ -325,14 +325,18 @@ def test_s3_writer_puts_into_the_bucket(monkeypatch):
     config_mod = types.SimpleNamespace(Config=lambda **kw: kw)
     monkeypatch.setitem(sys.modules, "botocore", types.SimpleNamespace(config=config_mod))
     monkeypatch.setitem(sys.modules, "botocore.config", config_mod)
-    monkeypatch.setattr(postrun, "RUNS_BUCKET", "pytorch-agent-sandbox-runs")
+    monkeypatch.setattr(postrun, "RUNS_BUCKET", "pytorch-agent-sandbox-runs-meta-staging-aws-ue1")
     monkeypatch.setattr(postrun, "RUNS_BUCKET_REGION", "us-east-1")
 
     postrun.s3_writer()("k/record.json", b"{}")
     service, region, config = calls["client"]
     assert (service, region) == ("s3", "us-east-1")
     assert config["retries"]["mode"] == "standard"
-    assert calls["put"] == {"Bucket": "pytorch-agent-sandbox-runs", "Key": "k/record.json", "Body": b"{}"}
+    assert calls["put"] == {
+        "Bucket": "pytorch-agent-sandbox-runs-meta-staging-aws-ue1",
+        "Key": "k/record.json",
+        "Body": b"{}",
+    }
 
 
 def test_main_refuses_to_start_without_its_env(monkeypatch):

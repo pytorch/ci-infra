@@ -1,5 +1,5 @@
 # Post-run service image (postrun.py). Writes each finished task's record and output
-# files to the central run-record bucket, with the pod's write-only IRSA role.
+# files to its cluster's run-record bucket, with the pod's write-only IRSA role.
 #
 # Its own image, like the dispatcher's: boto3 is here and nowhere else, and the
 # dispatcher image keeps no AWS SDK. Built and pushed by the module's deploy.sh under a

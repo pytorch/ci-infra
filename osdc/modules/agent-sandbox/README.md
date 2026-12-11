@@ -719,8 +719,8 @@ largest slot.
 
 ## Run records
 
-Every finished task can be written to one private S3 bucket shared by all clusters,
-`pytorch-agent-sandbox-runs` (`terraform/runs.tf`): its record (the `/run` envelope:
+Every finished task can be written to its cluster's private S3 bucket,
+`pytorch-agent-sandbox-runs-<cluster>` (`terraform/runs.tf`): its record (the `/run` envelope:
 result, errors, effects, the file listings) and its output files, which include the
 agent's transcript. The writer is `sandbox-postrun`, a small service in this namespace:
 
@@ -730,10 +730,13 @@ agent's transcript. The writer is `sandbox-postrun`, a small service in this nam
   `postrun-ingress`, plus a bearer token from the `postrun-token` Secret, which
   `deploy.sh` mints and only those two pods mount (task pods see the sandboxd token, so it
   is a separate one).
-- **One bucket, one owner.** Module terraform is per cluster, so the bucket lives in
-  `runs_bucket_home`'s state (`meta-staging-aws-ue1`) and every other cluster deploys after
-  it, in the same AWS account. Public access is blocked, objects are SSE-S3 encrypted and
-  expire after `runs_retention_days` (90).
+- **One bucket per cluster**, in its region and its own terraform state, like hf-cache's,
+  so records never cross regions and removing the module removes the bucket and its
+  records. Public access is blocked, objects are SSE-S3 encrypted and versioned (an
+  overwrite keeps the earlier version). A record expires after `runs_retention_days` (90),
+  and an expired or overwritten version is deleted that many days later.
+  The bucket policy denies non-TLS access and lets only the `SSOViewOnly` and `SSOAdmin`
+  roles read record contents.
 - **Layout:** `<cluster>/<manifest>/<owner>/<repo>/<YYYY-MM-DD>/<task_id>/` holding
   `files/<name>` (or `files-by-hash/<sha256>` for a name too long for an S3 key) and then
   `record.json`, which lists every file's key and is written last, so a run with a
