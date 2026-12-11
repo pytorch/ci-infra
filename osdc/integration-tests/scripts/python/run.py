@@ -39,7 +39,7 @@ POLL_INTERVAL_SECONDS = 30
 
 ECR_REGION = "us-east-1"
 ECR_ACCOUNT = "308535385114"
-ECR_REPOSITORY = "pytorch/ci-image"
+ECR_REPOSITORY = "pytorch/trusted/ci-image"
 
 
 def verify_ecr_image_exists(tag: str) -> None:

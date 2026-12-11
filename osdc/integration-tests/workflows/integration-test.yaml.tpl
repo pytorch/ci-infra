@@ -814,17 +814,17 @@ jobs:
   test-ecr-pull:
     runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
     container:
-      image: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/ci-image:{{ECR_PULL_RESOLVED_TAG}}
+      image: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:{{ECR_PULL_RESOLVED_TAG}}
     steps:
       - name: Show resolved image info
         run: |
           echo "=== ECR Pull Test ==="
           echo "Pytorch .ci/docker tree-SHA: {{ECR_PULL_SHA}}"
-          echo "Image URL: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/ci-image:{{ECR_PULL_RESOLVED_TAG}}"
+          echo "Image URL: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:{{ECR_PULL_RESOLVED_TAG}}"
       - name: Verify container is running
         run: |
           cat /etc/os-release
-          echo "PASS: pulled image from 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/ci-image:{{ECR_PULL_RESOLVED_TAG}}"
+          echo "PASS: pulled image from 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:{{ECR_PULL_RESOLVED_TAG}}"
   # END_ARC_RUNNERS
 
 

@@ -119,7 +119,7 @@ def workflow_template(tmp_path):
         "  ecr-pull-job:\n"
         '    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }\n'
         "    container:\n"
-        "      image: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/ci-image:{{ECR_PULL_RESOLVED_TAG}}\n"
+        "      image: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:{{ECR_PULL_RESOLVED_TAG}}\n"
         "    steps:\n"
         "      - name: Show resolved image info\n"
         "        run: echo SHA={{ECR_PULL_SHA}}\n"
@@ -502,7 +502,7 @@ class TestGenerateWorkflow:
             ecr_pull_resolved_tag="my-tag",
             ecr_pull_sha="my-sha",
         )
-        assert "image: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/ci-image:my-tag" in result
+        assert "image: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:my-tag" in result
         assert "{{ECR_PULL_RESOLVED_TAG}}" not in result
         assert "SHA=my-sha" in result
         assert "{{ECR_PULL_SHA}}" not in result
@@ -1898,7 +1898,7 @@ class TestMain:
         assert kwargs["ecr_pull_resolved_tag"] == "pytorch-linux-jammy-linter-abc123"
         assert "tree-SHA: abc123" in caplog.text
         assert (
-            "image URL: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/ci-image:pytorch-linux-jammy-linter-abc123"
+            "image URL: 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:pytorch-linux-jammy-linter-abc123"
         ) in caplog.text
 
     @patch("run.parse_args")
