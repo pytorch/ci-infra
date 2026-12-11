@@ -103,7 +103,7 @@ The sigv4-proxy role (`terraform/main.tf`) allows only the inference-profile fam
 lists. A harness that needs another family (an OpenAI model, say) needs it added there,
 with direct foundation-model invocation still denied. If the harness's own model catalog
 lacks the model and it runs offline, give it the model's definition in the config the
-harness writes (README, *Choosing the Bedrock model*).
+harness writes (README, *Choosing the Bedrock model*, *Adding a model*).
 
 ## 6. Prove it on staging
 
