@@ -15,22 +15,29 @@ before the manifest's and caller's args, so nothing appended can hide them (pi r
 everything after `--` as the prompt, and a value flag takes the next word whatever it
 is), and a bare `--` or a `+name`/`-name` entry (pi's edits to its own defaults, which
 include bash) is refused. pi's raw event stream is kept in outputs/trace.jsonl, named to
-sort after the files readers need; the task result carries the last reply, usage, and
-what went wrong.
+sort after the files readers need, and outputs/execution.json has the run in
+claude-code-action's execution-file shape (execution_messages, a Python port of pytorch's
+pi-agent claude-execution.jq), so upload-claude-usage and other readers of Claude runs read
+it unchanged. The task result carries the last reply, usage, and what went wrong.
 """
 
 from __future__ import annotations
 
+import datetime
 import fnmatch
 import json
 import os
 import subprocess
 import tempfile
 import threading
+import time
 
 import harness_common
 
 PI_BIN = os.environ.get("PI_BIN", "/opt/pi/node_modules/.bin/pi")
+# The pinned install's package.json (agent/pi/), for the version the execution file names.
+PI_PACKAGE = "/opt/pi/package.json"
+PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent"
 # pi starts here: the checkout (repo/) and the inputs (inputs/) are below it, so the model
 # can name them relatively, but neither is pi's working directory or an ancestor of it.
 WORK_DIR = os.environ.get("SANDBOX_WORK_DIR", "/workspace")
@@ -45,6 +52,7 @@ REGION = os.environ.get("AWS_REGION", "us-east-1")
 # Sorts after execution.json and structured_output.json: the dispatcher collects outputs in
 # name order up to the manifest's cap, and the raw stream is the largest and least needed.
 EVENTS_FILE = "trace.jsonl"
+EXECUTION_FILE = "execution.json"
 DEFAULT_TOOLS = ("read", "grep", "find", "ls")
 TOOL_FLAGS = frozenset({"--tools", "-t"})
 EXCLUDE_FLAGS = frozenset({"--exclude-tools", "-xt"})
@@ -186,6 +194,132 @@ def model_known(model: str, env: dict[str, str]) -> bool:
     return any(line.split()[:2] == ["amazon-bedrock", model] for line in listed.stdout.splitlines())
 
 
+def pi_version() -> str:
+    """The pinned pi version, from the install's package.json; "unknown" without one."""
+    try:
+        with open(PI_PACKAGE) as f:
+            return str(json.load(f)["dependencies"][PI_PACKAGE_NAME])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+
+
+def _or(value, default):
+    """jq's `value // default`: the default for null or false."""
+    return default if value is None or value is False else value
+
+
+def _list(value) -> list:
+    """jq's `value[]?` over a list: its items, or none for anything else."""
+    return value if isinstance(value, list) else []
+
+
+def _iso(ms) -> str:
+    """jq's `. / 1000 | todate` (whole seconds, UTC); "" where jq would stop on a missing
+    timestamp, so one odd event costs a field, not the file."""
+    if isinstance(ms, bool) or not isinstance(ms, int | float):
+        return ""
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _assistant_block(block: dict) -> dict | None:
+    kind = block.get("type")
+    if kind == "text":
+        return {"type": "text", "text": block.get("text")}
+    if kind == "thinking":
+        return {"type": "thinking", "thinking": _or(block.get("thinking"), "")}
+    if kind == "toolCall":
+        return {
+            "type": "tool_use",
+            "id": block.get("id"),
+            "name": block.get("name"),
+            "input": _or(block.get("arguments"), {}),
+        }
+    return None
+
+
+def execution_messages(
+    events: list[dict], version: str, model: str, duration_ms: int, error: str, structured: object
+) -> list[dict]:
+    """The run in claude-code-action's execution-file shape: a JSON array of the run's
+    messages ending in a result, which upload-claude-usage, pytorch's auto-pr-triage and the
+    run-record bucket read. A field-for-field port of pytorch's
+    .github/actions/pi-agent/claude-execution.jq (agent/pi/SOURCE.md), checked against that
+    filter's output in testdata/pi-execution.json. `structured` is the submitted result, or
+    None."""
+    session = next((e for e in events if e.get("type") == "session"), {})
+    messages = [e["message"] for e in events if e.get("type") == "message_end" and isinstance(e.get("message"), dict)]
+    assistant = [m for m in messages if m.get("role") == "assistant"]
+    out: list[dict] = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": _or(session.get("id"), ""),
+            "model": model,
+            "claude_code_version": f"pi {version}",
+            "tools": [
+                t.get("name")
+                for m in messages
+                if m.get("role") == "system"
+                for t in _list(m.get("toolsAdded"))
+                if isinstance(t, dict)
+            ],
+        }
+    ]
+    for m in messages:
+        if m.get("role") == "assistant":
+            blocks = (_assistant_block(b) for b in _list(m.get("content")) if isinstance(b, dict))
+            out.append(
+                {
+                    "type": "assistant",
+                    "uuid": json.dumps(m.get("timestamp")),  # jq's tostring
+                    "timestamp": _iso(m.get("timestamp")),
+                    "message": {"content": [b for b in blocks if b is not None]},
+                }
+            )
+        elif m.get("role") == "toolResult":
+            texts = [
+                {"type": "text", "text": b.get("text")}
+                for b in _list(m.get("content"))
+                if isinstance(b, dict) and b.get("type") == "text"
+            ]
+            tool_result = {
+                "type": "tool_result",
+                "tool_use_id": m.get("toolCallId"),
+                "is_error": _or(m.get("isError"), False),
+                "content": texts,
+            }
+            out.append({"type": "user", "timestamp": _iso(m.get("timestamp")), "message": {"content": [tool_result]}})
+    last = assistant[-1] if assistant else {}
+    usages = [m.get("usage") if isinstance(m.get("usage"), dict) else {} for m in assistant]
+    out.append(
+        {
+            "type": "result",
+            "subtype": "error_during_execution" if error else "success",
+            "result": error
+            or "\n".join(
+                b["text"] if isinstance(b.get("text"), str) else ""
+                for b in _list(last.get("content"))
+                if isinstance(b, dict) and b.get("type") == "text"
+            ),
+            "structured_output": structured,
+            "duration_ms": duration_ms,
+            "num_turns": len(assistant),
+            "total_cost_usd": sum(
+                _number((u.get("cost") if isinstance(u.get("cost"), dict) else {}).get("total")) for u in usages
+            ),
+            "usage": {
+                "input_tokens": sum(_number(u.get("input")) for u in usages),
+                "output_tokens": sum(_number(u.get("output")) for u in usages),
+                "cache_read_input_tokens": sum(_number(u.get("cacheRead")) for u in usages),
+                "cache_creation_input_tokens": sum(_number(u.get("cacheWrite")) for u in usages),
+            },
+            "modelUsage": {model: {}},
+            "permission_denials": [],
+        }
+    )
+    return out
+
+
 def _text(message: dict) -> str:
     content = message.get("content")
     if not isinstance(content, list):
@@ -264,7 +398,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
                     event = json.loads(line)
                 except ValueError:
                     continue  # a line cut short when the run was stopped, or not an event
-                if isinstance(event, dict) and event.get("type") in ("message_end", "tool_execution_end"):
+                if isinstance(event, dict) and event.get("type") in ("session", "message_end", "tool_execution_end"):
                     events.append(event)
 
         def read_stderr(stream):
@@ -272,6 +406,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
                 stderr_tail.extend(chunk)
                 del stderr_tail[: -harness_common.MAX_STDERR_BYTES]
 
+        started = time.monotonic()
         with open(os.path.join(OUTPUTS_DIR, EVENTS_FILE), "wb") as sink:
             # Its own process group, so stopping it at the deadline stops whatever it started
             # too. stdin closed: pi reads an open stdin as more prompt and waits on it.
@@ -293,6 +428,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
             timed_out = harness_common.wait_or_stop(proc, time_limit_s)
             for reader in readers:
                 reader.join(timeout=harness_common.KILL_GRACE_S)
+        duration_ms = int((time.monotonic() - started) * 1000)
 
     summary = summarize(events)
     result["harness"] = {
@@ -324,6 +460,9 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
         error = f"tools outside the allowlist were declared or used: {' '.join(outside)}"
     else:
         error = ""
+    # Written with the run's outcome, so its result event says whether it succeeded.
+    with open(os.path.join(OUTPUTS_DIR, EXECUTION_FILE), "w") as f:
+        json.dump(execution_messages(events, pi_version(), model, duration_ms, error, None), f)
     if error:
         result["errors"]["harness"] = error
     return result

@@ -9,6 +9,10 @@ import pi_harness
 import pytest
 
 MODEL = "us.anthropic.claude-haiku-5-5"
+HERE = os.path.dirname(os.path.abspath(__file__))
+RECORDED = os.path.join(HERE, "testdata", "pi-events.jsonl")
+# pytorch's claude-execution.jq run on RECORDED (agent/pi/SOURCE.md has the command).
+RECORDED_EXECUTION = os.path.join(HERE, "testdata", "pi-execution.json")
 
 
 @pytest.fixture
@@ -19,6 +23,7 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(pi_harness, "WORK_DIR", str(work))
     monkeypatch.setattr(pi_harness, "OUTPUTS_DIR", str(outputs))
     monkeypatch.setattr(pi_harness, "CONFIG_PARENT", str(configs))
+    monkeypatch.setattr(pi_harness, "PI_PACKAGE", os.path.join(HERE, "pi", "package.json"))
     return work, outputs, configs
 
 
@@ -43,11 +48,12 @@ def fake_pi(tmp_path, monkeypatch, body: str = "", known=(MODEL,)):
         "def emit(**m):\n"
         "    print(json.dumps(m), flush=True)\n"
         "def system(*tools):\n"
-        "    emit(type='message_end', message={'role': 'system', 'toolsAdded': [{'name': t} for t in tools]})\n"
+        "    emit(type='message_end', message={'role': 'system', 'timestamp': int(time.time() * 1000),"
+        " 'toolsAdded': [{'name': t} for t in tools]})\n"
         "def reply(text, stop='stop', error=None):\n"
         "    usage = {'input': 10, 'output': 5, 'cacheRead': 1, 'cacheWrite': 2, 'cost': {'total': 0.25}}\n"
         "    emit(type='message_end', message={'role': 'assistant', 'content': [{'type': 'text', 'text': text}],"
-        " 'stopReason': stop, 'errorMessage': error, 'usage': usage})\n"
+        " 'stopReason': stop, 'errorMessage': error, 'usage': usage, 'timestamp': int(time.time() * 1000)})\n"
         "def tool(name, error=False):\n"
         "    emit(type='tool_execution_end', toolName=name, isError=error)\n" + body
     )
@@ -383,7 +389,7 @@ def test_a_reply_without_text_content(tmp_path, monkeypatch, dirs):
     fake_pi(
         tmp_path,
         monkeypatch,
-        "emit(type='message_end', message={'role': 'assistant', 'content': 'odd', 'stopReason': 'stop'})\n",
+        "emit(type='message_end', message={'role': 'assistant', 'content': 'odd', 'stopReason': 'stop', 'timestamp': 1})\n",
     )
     result = pi_harness.run("t", [], MODEL, time_limit_s=60)
     assert result["report"] == ""
@@ -401,3 +407,63 @@ def test_pi_that_cannot_start(tmp_path, monkeypatch, dirs):
     monkeypatch.setattr(pi_harness, "PI_BIN", str(tmp_path / "missing"))
     with pytest.raises(FileNotFoundError):
         pi_harness.run("t", [], MODEL, time_limit_s=60)
+
+
+# --- The execution file ----------------------------------------------------------------
+
+
+def test_execution_file_has_claudes_shape(tmp_path, monkeypatch, dirs):
+    _, outputs, _ = dirs
+    fake_pi(tmp_path, monkeypatch, f"sys.stdout.write(open({RECORDED!r}).read())\n", known=(MODEL,))
+    result = pi_harness.run("t", ["--tools", "read"], MODEL, time_limit_s=60)
+    assert result["errors"] == {}
+    messages = json.loads((outputs / pi_harness.EXECUTION_FILE).read_text())
+    assert [m["type"] for m in messages] == ["system", "assistant", "user", "assistant", "result"]
+    init, result_event = messages[0], messages[-1]
+    assert (init["subtype"], init["tools"], init["model"]) == ("init", ["read"], MODEL)
+    assert init["claude_code_version"] == "pi 1.8.0"
+    assert messages[1]["message"]["content"][1] == {
+        "type": "tool_use",
+        "id": "call_1",
+        "name": "read",
+        "input": {"path": "repo/README.md"},
+    }
+    assert (result_event["subtype"], result_event["result"], result_event["num_turns"]) == ("success", "PyTorch", 2)
+    assert result_event["structured_output"] is None
+
+
+def test_execution_file_on_failure(tmp_path, monkeypatch, dirs):
+    _, outputs, _ = dirs
+    fake_pi(
+        tmp_path, monkeypatch, "reply('half')\nsys.stdout.write('{\"type\": \"mess')\nsys.stdout.flush()\nsys.exit(2)\n"
+    )
+    result = pi_harness.run("t", [], MODEL, time_limit_s=60)
+    messages = json.loads((outputs / pi_harness.EXECUTION_FILE).read_text())
+    assert messages[-1]["subtype"] == "error_during_execution"
+    assert messages[-1]["result"] == result["errors"]["harness"]
+
+
+def test_unknown_pi_version(tmp_path, monkeypatch, dirs):
+    monkeypatch.setattr(pi_harness, "PI_PACKAGE", str(tmp_path / "missing.json"))
+    assert pi_harness.pi_version() == "unknown"
+
+
+def test_execution_messages_match_pytorchs_jq():
+    with open(RECORDED) as f:
+        events = [json.loads(line) for line in f]
+    with open(RECORDED_EXECUTION) as f:
+        expected = json.load(f)
+    assert pi_harness.execution_messages(events, "1.8.0", MODEL, 4200, "", None) == expected
+
+
+def test_an_event_without_a_timestamp_keeps_the_file():
+    events = [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}}]
+    messages = pi_harness.execution_messages(events, "1.8.0", MODEL, 1, "", None)
+    assert (messages[1]["uuid"], messages[1]["timestamp"]) == ("null", "")
+    assert messages[-1]["result"] == "hi"
+
+
+def test_a_structured_result_reaches_the_result_event():
+    messages = pi_harness.execution_messages([], "1.8.0", MODEL, 1, "", {"verdict": "ok"})
+    assert messages[-1]["structured_output"] == {"verdict": "ok"}
+    assert (messages[-1]["num_turns"], messages[-1]["result"]) == (0, "")
