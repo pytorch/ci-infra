@@ -77,6 +77,9 @@ DENIED_VALUES = {
 # input files.
 TRUSTED_ROOT = "/home/sandbox"
 TRUSTED_PATH_FLAGS = {
+    # Claude Code keeps text and files apart: --system-prompt and --append-system-prompt
+    # are text, and these two read the file they name.
+    "claude-code": frozenset({"--system-prompt-file", "--append-system-prompt-file"}),
     "pi": frozenset({"-e", "--extension", "--skill"}),
 }
 # Harnesses that read an argument starting with @ as a file to attach to the prompt, and
