@@ -22,8 +22,13 @@ inputs:
     description: Capability manifest the task runs under, or `<delegation>/<name>` for one pinned in the calling repository (e.g. ciforge-pinned/<name>)
     required: true
   task:
-    description: The prompt
-    required: true
+    description: The prompt (or give `task-file`)
+    required: false
+    default: ""
+  task-file:
+    description: A runner path whose contents are the prompt, for one larger than the request may carry; sent as an input file and named as the task (instead of `task`)
+    required: false
+    default: ""
   repo:
     description: Repository to read; must be allowed by the manifest (default is its first)
     required: false
@@ -108,6 +113,7 @@ runs:
       env:
         INPUT_MANIFEST: ${{ inputs.manifest }}
         INPUT_TASK: ${{ inputs.task }}
+        INPUT_TASK_FILE: ${{ inputs.task-file }}
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_REF: ${{ inputs.ref }}
         INPUT_BASE: ${{ inputs.base }}
