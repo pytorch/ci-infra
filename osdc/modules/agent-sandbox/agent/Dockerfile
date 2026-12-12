@@ -37,9 +37,14 @@ ADD --checksum=sha256:1e08503dbdf3c2cb0d706d32f3408277388d1c76ef108673e8fe42c1b3
 # release's SHASUMS256.txt, and its grep and find tools use ripgrep and fd, from their
 # GitHub releases with the checksums pytorch's install-tools.sh pins. Each version and
 # its checksum move together.
+# Node 22 because pi 1.8.0 needs >=22.19.0 and pi's own CI and release builds run only
+# on 22. Node 22 support ends 2027-04-30: move to the LTS pi moves to before then.
 ARG NODE_VERSION=22.24.0
 ADD --checksum=sha256:041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463 \
     https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz /tmp/node.tar.gz
+# pi's grep tool runs rg and its find tool runs fd. Without them on PATH, pi downloads
+# them from GitHub on first use, which the sandbox can't reach (and PI_OFFLINE skips),
+# so both tools would fail.
 ARG RIPGREP_VERSION=15.2.0
 ADD --checksum=sha256:33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c \
     https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz \
