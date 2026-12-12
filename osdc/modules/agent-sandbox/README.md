@@ -1119,3 +1119,14 @@ attached file); each must return that token.
 Secret-backed data sources (ClickHouse, Grafana, CloudWatch) should be exposed as
 **vetted MCP servers** that hold the secrets and expose only specific tools — the
 same principle as the proxies, at a finer grain than a whole-host allowlist.
+
+The gateway for them is in `mcp-gateway/` and not deployed yet. A task reaches a service
+at `/<service>/mcp` on it, with the grant the dispatcher signed for it (its task id, pod IP,
+granted services and expiry) as `Authorization: Bearer`. It serves a request only if that
+grant's signature checks, the request comes from the grant's pod IP, the grant has not
+expired and it grants the service (403 otherwise, before the body is read). It replaces
+every header the task sent but the protocol's own with the service's credential and the
+grant's toolsets and tool exclusions, and forwards the call. `GET /<service>/check` tells a task, before its
+harness runs, whether the service's credential can be had for its grant. Each call is
+logged with its task, and a task stops at 300 calls. A request carries one JSON-RPC
+message (400 otherwise), so a batch cannot pass many calls as one.

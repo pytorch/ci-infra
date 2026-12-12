@@ -1,0 +1,635 @@
+"""Tests for the MCP gateway against a fake upstream MCP server, both on ::1."""
+
+import contextlib
+import http.client
+import json
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from typing import ClassVar
+
+import gateway
+import pytest
+from test_gateway_grants import KEY, sign
+
+TASK = "aaaaaaaaaaaa"
+GITHUB = {"github": {"repos": ["pytorch/pytorch"], "toolsets": ["issues"]}}
+CALL = {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {"name": "issue_read", "arguments": {"secret_arg": "XYZZY"}},
+}
+
+
+class Upstream(BaseHTTPRequestHandler):
+    """A stand-in MCP server: records each request, answers per `mode`."""
+
+    seen: ClassVar[list] = []
+    mode = "json"
+
+    def _serve(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        Upstream.seen.append((self.command, self.path, dict(self.headers), body))
+        if Upstream.mode == "slow":
+            time.sleep(2)
+        if Upstream.mode == "garbled":  # http.client raises BadStatusLine, not an OSError
+            self.wfile.write(b"NOT HTTP\r\n\r\n")
+            return
+        if Upstream.mode == "cut":  # a chunked answer that stops mid-chunk: IncompleteRead
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"a\r\ndata: one\n\r\n20\r\ndata: tw")
+            self.wfile.flush()
+            return
+        if Upstream.mode == "sse":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b"data: one\n\n")
+            self.wfile.flush()
+            time.sleep(1.5)
+            self.wfile.write(b"data: two\n\n")
+            self.wfile.flush()
+            return
+        payload = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Mcp-Session-Id", "session-1")
+        if Upstream.mode == "leak":
+            self.send_header("Authorization", "Bearer upstream-secret")
+            self.send_header("Set-Cookie", "a=b")
+        self.end_headers()
+        with contextlib.suppress(BrokenPipeError):  # the gateway gave up on a slow answer
+            self.wfile.write(payload)
+
+    do_POST = do_GET = do_DELETE = _serve
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+class FakeCredentials:
+    def __init__(self):
+        self.prepared = []
+        self.fail_prepare = None
+        self.fail_header = None
+
+    def prepare(self, task_id, grant):
+        if self.fail_prepare:
+            raise self.fail_prepare
+        self.prepared.append((task_id, grant))
+
+    def header(self, grant):
+        if self.fail_header:
+            raise self.fail_header
+        return "Bearer minted-" + ",".join(grant.repos)
+
+
+def grant(services=None, pod_ip="::1", expires_at=None, task=TASK, key=KEY):
+    """A grant as the dispatcher signs it, for a task on ::1 by default."""
+    return sign(
+        {
+            "task_id": task,
+            "pod_ip": pod_ip,
+            "services": GITHUB if services is None else services,
+            "expires_at": int(time.time()) + 600 if expires_at is None else expires_at,
+        },
+        key=key,
+    )
+
+
+def bearer(token=None):
+    return f"Bearer {grant() if token is None else token}"
+
+
+class Gateway:
+    def __init__(self, mcp_port, creds, upstream_port):
+        self.mcp_port, self.creds, self.upstream_port = mcp_port, creds, upstream_port
+
+    def call(self, path="/github/mcp", body=CALL, method="POST", headers=None, token=None):
+        conn = http.client.HTTPConnection("::1", self.mcp_port, timeout=10)
+        data = json.dumps(body).encode() if body is not None and method == "POST" else None
+        sent = {"Content-Type": "application/json", "Authorization": bearer(token), **(headers or {})}
+        conn.request(method, path, data, sent)
+        resp = conn.getresponse()
+        return resp.status, dict(resp.getheaders()), resp.read()
+
+    def check(self, service="github", token=None):
+        status, _, body = self.call(f"/{service}/check", body=None, method="GET", token=token)
+        return status, json.loads(body) if body else None
+
+
+@pytest.fixture
+def start(tmp_path, monkeypatch):
+    """start() -> a running gateway with one fake upstream; call it after monkeypatching."""
+    (tmp_path / "key").write_text(KEY.decode() + "\n")
+    monkeypatch.setattr(gateway, "GRANT_KEY_DIR", str(tmp_path))
+    Upstream.seen = []
+    Upstream.mode = "json"
+    running = []
+
+    def _start(upstream_url=None):
+        up = gateway.HTTPServerV6(("::1", 0), Upstream)
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        creds = FakeCredentials()
+        url = upstream_url or f"http://[::1]:{up.server_address[1]}/"
+        services = {"github": (url, creds), "grafana": (url, FakeCredentials())}
+        mcp = gateway.server(services, 0, host="::1")
+        threading.Thread(target=mcp.serve_forever, daemon=True).start()
+        running.extend([up, mcp])
+        return Gateway(mcp.server_address[1], creds, up.server_address[1])
+
+    yield _start
+    for s in running:
+        s.shutdown()
+        s.server_close()
+
+
+def raw(port, data: bytes, wait: float = 3.0) -> bytes:
+    """Send bytes on a fresh connection; return what comes back before close or `wait`."""
+    with socket.create_connection(("::1", port), timeout=wait) as sock:
+        sock.sendall(data)
+        chunks = []
+        try:
+            while chunk := sock.recv(65536):
+                chunks.append(chunk)
+        except TimeoutError:
+            pass
+        return b"".join(chunks)
+
+
+# --- Who may call -------------------------------------------------------------------------
+
+
+def test_without_a_valid_grant_or_for_an_ungranted_service_is_403_before_the_body(start):
+    gw = start()
+    head = b"POST /github/mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 2097152\r\n\r\n"
+    assert raw(gw.mcp_port, head).startswith(b"HTTP/1.0 403")  # no grant, body never sent
+    for token in (
+        grant(pod_ip="2600::9"),  # another pod's
+        grant(expires_at=int(time.time()) - 1),  # expired
+        grant(key=b"x" * 32),  # not signed with the gateway's key
+        grant() + "x",  # tampered
+    ):
+        sent = head.replace(b"\r\n\r\n", f"\r\nAuthorization: {bearer(token)}\r\n\r\n".encode())
+        assert raw(gw.mcp_port, sent).startswith(b"HTTP/1.0 403")
+    assert gw.call(headers={"Authorization": "Basic " + grant()})[0] == 403
+    assert gw.call("/grafana/mcp")[0] == 403  # a known service, not granted
+    assert gw.call("/other/mcp")[0] == 403  # no such service
+    assert gw.check("grafana")[0] == 403
+    assert Upstream.seen == []
+
+
+def test_a_grant_signed_with_the_previous_key_is_served(start, tmp_path):
+    gw = start()
+    old = b"o" * 32
+    assert gw.call(token=grant(key=old))[0] == 403
+    (tmp_path / "previous-key").write_text(old.decode())
+    assert gw.call(token=grant(key=old))[0] == 200
+
+
+def test_no_readable_key_refuses_every_grant(start, tmp_path):
+    gw = start()
+    (tmp_path / "key").write_text("")
+    assert gw.call()[0] == 403
+    (tmp_path / "key").write_bytes(b"\xff\xfe not text")
+    assert gw.call()[0] == 403
+    assert Upstream.seen == []
+
+
+# --- Checking a grant ---------------------------------------------------------------------
+
+
+def test_a_check_prepares_the_services_credential(start):
+    gw = start()
+    assert gw.check() == (204, None)
+    ((task, granted),) = gw.creds.prepared
+    assert task == TASK
+    assert (granted.repos, granted.toolsets, granted.access) == (("pytorch/pytorch",), ("issues",), "read")
+    assert Upstream.seen == []
+
+
+def test_a_check_answers_why_a_credential_cannot_be_had(start):
+    gw = start()
+    gw.creds.fail_prepare = gateway.Refused("the GitHub App is not installed on a/b")
+    assert gw.check() == (422, {"error": "github: the GitHub App is not installed on a/b"})
+    gw.creds.fail_prepare = gateway.NotConfigured("GitHub App credential not configured")
+    status, body = gw.check()
+    assert status == 503
+    assert "not configured" in body["error"]
+
+
+def test_every_check_is_logged_with_its_status(start, capsys):
+    gw = start()
+    gw.check()
+    gw.creds.fail_prepare = gateway.Refused("the GitHub App is not installed on a/b")
+    gw.check()
+    lines = []
+    for _ in range(40):  # logged once the response has gone out
+        lines += [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+        if len(lines) >= 2:
+            break
+        time.sleep(0.05)
+    assert [(line["event"], line["service"], line["status"]) for line in lines] == [
+        ("checked", "github", 204),
+        ("checked", "github", 422),
+    ]
+    assert all(line["task_id"] == TASK for line in lines)
+
+
+def test_a_check_is_a_get(start):
+    gw = start()
+    assert gw.call("/github/check")[0] == 405
+    assert gw.creds.prepared == []
+
+
+# --- What reaches the service -------------------------------------------------------------
+
+
+def test_a_granted_call_is_proxied_to_the_service_root(start):
+    gw = start()
+    status, _, body = gw.call()
+    assert status == 200
+    assert json.loads(body)["jsonrpc"] == "2.0"
+    ((method, path, _, sent),) = Upstream.seen
+    assert (method, path) == ("POST", "/")
+    assert json.loads(sent) == CALL
+
+
+def test_get_and_delete_are_proxied(start):
+    gw = start()
+    assert gw.call(method="GET", body=None)[0] == 200
+    assert gw.call(method="DELETE", body=None)[0] == 200
+    assert [(m, p) for m, p, _, _ in Upstream.seen] == [("GET", "/"), ("DELETE", "/")]
+
+
+@pytest.mark.parametrize(
+    "path", ["/github/mcp/x/all", "/github/mcp/readonly", "/github/", "/github/mcp?x=1", "/github/mcp/"]
+)
+def test_only_the_service_path_is_proxied(start, path):
+    gw = start()
+    assert gw.call(path)[0] == 404
+    assert Upstream.seen == []
+
+
+def test_only_listed_headers_reach_the_service(start):
+    gw = start()
+    gw.call(
+        headers={
+            "X-MCP-Toolsets": "all",
+            "X-MCP-Readonly": "false",
+            "X-MCP-Tools": "create_issue",
+            "X-MCP-Lockdown": "false",
+            "Cookie": "a=b",
+            "Accept": "application/json, text/event-stream",
+            "Mcp-Session-Id": "session-1",
+            "Mcp-Protocol-Version": "2025-06-18",
+        }
+    )
+    ((_, _, sent, _),) = Upstream.seen
+    names = {k.lower() for k in sent}
+    assert sent["Authorization"] == "Bearer minted-pytorch/pytorch"  # not the task's grant
+    assert sent["X-MCP-Readonly"] == "true"
+    assert sent["Accept"] == "application/json, text/event-stream"
+    assert sent["Mcp-Session-Id"] == "session-1"
+    assert sent["Mcp-Protocol-Version"] == "2025-06-18"
+    assert not names & {"x-mcp-tools", "x-mcp-lockdown", "cookie"}
+
+
+def test_the_grants_toolsets_replace_the_callers(start):
+    gw = start()
+    gw.call(
+        headers={"X-MCP-Toolsets": "all"},
+        token=grant({"github": {"repos": ["pytorch/pytorch"], "toolsets": ["issues", "repos"]}}),
+    )
+    assert Upstream.seen[0][2]["X-MCP-Toolsets"] == "issues,repos"
+
+
+def test_the_grants_tool_exclusions_reach_the_service(start):
+    gw = start()
+    gw.call(token=grant({"github": {**GITHUB["github"], "exclude_tools": ["search_issues", "list_issues"]}}))
+    assert Upstream.seen[0][2]["X-MCP-Exclude-Tools"] == "search_issues,list_issues"
+
+
+def test_a_callers_tool_exclusions_never_reach_the_service(start):
+    """Only the grant decides: a task cannot send its own (or clear the grant's)."""
+    gw = start()
+    gw.call(headers={"X-MCP-Exclude-Tools": "nothing"})
+    assert "x-mcp-exclude-tools" not in {k.lower() for k in Upstream.seen[0][2]}
+
+
+def test_no_credential_in_the_response(start):
+    gw = start()
+    Upstream.mode = "leak"
+    _, headers, _ = gw.call()
+    names = {k.lower() for k in headers}
+    assert "authorization" not in names
+    assert "set-cookie" not in names
+    assert headers.get("Mcp-Session-Id") == "session-1"
+
+
+def test_an_event_stream_is_passed_through_as_it_arrives(start):
+    gw = start()
+    Upstream.mode = "sse"
+    body = json.dumps(CALL).encode()
+    head = f"POST /github/mcp HTTP/1.1\r\nHost: x\r\nAuthorization: {bearer()}\r\nContent-Length: {len(body)}\r\n\r\n"
+    head = head.encode()
+    with socket.create_connection(("::1", gw.mcp_port), timeout=5) as sock:
+        sock.sendall(head + body)
+        started, got = time.monotonic(), b""
+        while b"data: one" not in got:
+            chunk = sock.recv(4096)
+            assert chunk, f"closed before the first event: {got!r}"
+            got += chunk
+        assert time.monotonic() - started < 1.2  # before the upstream's second event
+        while chunk := sock.recv(4096):
+            got += chunk
+    assert b"text/event-stream" in got
+    assert got.index(b"data: one") < got.index(b"data: two")
+
+
+# --- Logs and limits ----------------------------------------------------------------------
+
+
+def test_one_log_line_per_call_without_arguments(start, capsys):
+    gw = start()
+    capsys.readouterr()
+    gw.call()
+    out = ""
+    for _ in range(40):  # logged once the response has gone out
+        out += capsys.readouterr().out
+        if out.strip():
+            break
+        time.sleep(0.05)
+    lines = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    assert len(lines) == 1
+    line = lines[0]
+    assert {k: line[k] for k in ("task_id", "service", "method", "tool", "status")} == {
+        "task_id": TASK,
+        "service": "github",
+        "method": "tools/call",
+        "tool": "issue_read",
+        "status": 200,
+    }
+    assert line["outcome"] == "ok"
+    assert isinstance(line["duration_ms"], int)
+    assert "XYZZY" not in out
+
+
+def log_lines(capsys, count=1):
+    """The JSON log lines printed so far, waiting up to 2 s for `count` of them."""
+    out = ""
+    for _ in range(40):  # logged once the response has gone out
+        out += capsys.readouterr().out
+        lines = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+        if len(lines) >= count:
+            break
+        time.sleep(0.05)
+    return lines
+
+
+def test_a_garbled_upstream_answer_is_502_and_logged(start, capsys):
+    gw = start()
+    capsys.readouterr()
+    Upstream.mode = "garbled"
+    assert gw.call()[0] == 502
+    [line] = log_lines(capsys)
+    assert (line["task_id"], line["status"], line["outcome"]) == (TASK, 502, "upstream error")
+
+
+def test_a_stream_cut_short_is_logged(start, capsys):
+    gw = start()
+    capsys.readouterr()
+    Upstream.mode = "cut"
+    with contextlib.suppress(http.client.HTTPException):
+        gw.call()
+    [line] = log_lines(capsys)
+    assert (line["status"], line["outcome"]) == (200, "stream ended early")
+
+
+def test_an_unexpected_error_is_still_logged(start, capsys):
+    gw = start()
+    capsys.readouterr()
+    gw.creds.fail_header = RuntimeError("boom")
+    with contextlib.suppress(http.client.HTTPException, OSError):
+        gw.call()
+    [line] = log_lines(capsys)
+    assert (line["task_id"], line["outcome"]) == (TASK, "error: RuntimeError")
+
+
+def test_the_call_past_the_cap_is_429(start, monkeypatch):
+    monkeypatch.setattr(gateway, "MCP_CALL_CAP", 3)
+    gw = start()
+    assert [gw.call()[0] for _ in range(4)] == [200, 200, 200, 429]
+    assert len(Upstream.seen) == 3
+
+
+def post(port, body: bytes):
+    """POST raw bytes to /github/mcp with a valid grant: (status, body)."""
+    conn = http.client.HTTPConnection("::1", port, timeout=10)
+    conn.request("POST", "/github/mcp", body, {"Content-Type": "application/json", "Authorization": bearer()})
+    resp = conn.getresponse()
+    return resp.status, resp.read()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        json.dumps([CALL, CALL]).encode(),  # a batch: many calls under one count and log line
+        b'"text"',
+        b"not json",
+        b"",
+        b"[" * 100_000,  # deeper than the parser recurses
+    ],
+    ids=["batch", "string", "not-json", "empty", "deep"],
+)
+def test_a_body_that_is_not_one_json_object_is_400(start, body):
+    gw = start()
+    status, answer = post(gw.mcp_port, body)
+    assert status == 400
+    assert b"one JSON-RPC message" in answer
+    assert Upstream.seen == []
+
+
+def test_a_refused_batch_is_logged_and_not_counted(start, monkeypatch, capsys):
+    monkeypatch.setattr(gateway, "MCP_CALL_CAP", 1)
+    gw = start()
+    capsys.readouterr()
+    assert post(gw.mcp_port, json.dumps([CALL, CALL]).encode())[0] == 400
+    lines = log_lines(capsys)  # written after the answer goes out, so wait for it
+    assert [(line["task_id"], line["status"]) for line in lines] == [(TASK, 400)]
+    assert gw.call()[0] == 200
+
+
+def test_oversized_body_is_413(start):
+    gw = start()
+    head = f"POST /github/mcp HTTP/1.1\r\nHost: x\r\nAuthorization: {bearer()}\r\n"
+    head += f"Content-Length: {gateway.MAX_BODY_BYTES + 1}\r\n\r\n"
+    assert raw(gw.mcp_port, head.encode()).startswith(b"HTTP/1.0 413")
+    assert Upstream.seen == []
+
+
+def test_a_post_without_a_length_is_411(start):
+    gw = start()
+    head = f"POST /github/mcp HTTP/1.1\r\nHost: x\r\nAuthorization: {bearer()}\r\n\r\n"
+    assert raw(gw.mcp_port, head.encode()).startswith(b"HTTP/1.0 411")
+
+
+def test_slow_upstream_is_504(start, monkeypatch):
+    monkeypatch.setattr(gateway, "UPSTREAM_TIMEOUT_S", 0.5)
+    gw = start()
+    Upstream.mode = "slow"
+    assert gw.call()[0] == 504
+
+
+def test_an_unreachable_upstream_is_502(start):
+    closed = socket.socket(socket.AF_INET6)
+    closed.bind(("::1", 0))
+    port = closed.getsockname()[1]
+    closed.close()
+    gw = start(upstream_url=f"http://[::1]:{port}/")
+    assert gw.call()[0] == 502
+
+
+def test_a_credential_failing_at_call_time_is_502(start):
+    gw = start()
+    gw.creds.fail_header = gateway.Refused("token request refused")
+    status, _, body = gw.call()
+    assert status == 502
+    assert b"token request refused" in body
+    assert Upstream.seen == []
+
+
+def test_a_stalled_client_is_dropped(start, monkeypatch):
+    monkeypatch.setattr(gateway, "CLIENT_TIMEOUT_S", 0.5)
+    gw = start()
+    started = time.monotonic()
+    head = f"POST /github/mcp HTTP/1.1\r\nHost: x\r\nAuthorization: {bearer()}\r\nContent-Length: 10\r\n\r\nabc"
+    got = raw(gw.mcp_port, head.encode(), wait=5)
+    assert time.monotonic() - started < 3
+    assert Upstream.seen == []
+    assert not got.startswith(b"HTTP/1.0 200")
+
+
+# --- Start-up -----------------------------------------------------------------------------
+
+
+def test_main_refuses_to_start_without_a_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway, "GRANT_KEY_DIR", str(tmp_path))
+    with pytest.raises(SystemExit, match="key"):
+        gateway.main()
+
+
+def test_main_serves_the_mcp_port(tmp_path, monkeypatch):
+    (tmp_path / "key").write_text(KEY.decode())
+    monkeypatch.setattr(gateway, "GRANT_KEY_DIR", str(tmp_path))
+    started = []
+
+    class FakeServer:
+        def __init__(self, address, handler):
+            self.address, self.handler = address, handler
+
+        def serve_forever(self):
+            started.append(self.address)
+
+    monkeypatch.setattr(gateway, "HTTPServerV6", FakeServer)
+    gateway.main()
+    assert [a[1] for a in started] == [gateway.MCP_PORT]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (json.dumps(CALL).encode(), ("tools/call", "issue_read")),
+        (b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}', ("tools/list", "")),
+        (b'[{"method": "tools/list"}]', None),
+        (b'"text"', None),
+        (b"not json", None),
+        (b"[" * 100_000, None),
+        (b'{"method": 5, "params": []}', ("", "")),
+    ],
+)
+def test_the_method_and_tool_of_one_json_rpc_message(body, expected):
+    assert gateway._rpc(body) == expected
+
+
+def test_new_protocol_headers_reach_the_service(start):
+    """MCP 2026-07-28 requires Mcp-Method, Mcp-Name and Mcp-Param-* (checked against the
+    body by the server, so they cannot widen a grant)."""
+    gw = start()
+    gw.call(
+        headers={
+            "Mcp-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "issue_read",
+            "Mcp-Param-owner": "pytorch",
+            "Mcp-Param-repo": "pytorch",
+        }
+    )
+    sent = {k.lower(): v for k, v in Upstream.seen[0][2].items()}
+    assert sent["mcp-method"] == "tools/call"
+    assert sent["mcp-name"] == "issue_read"
+    assert (sent["mcp-param-owner"], sent["mcp-param-repo"]) == ("pytorch", "pytorch")
+
+
+def _idle(port):
+    sock = socket.create_connection(("::1", port), timeout=5)
+    sock.sendall(b"POST /github/mcp HTTP/1.1\r\nHost: x\r\n")  # headers never finished
+    return sock
+
+
+def test_connections_past_the_cap_are_refused(start, monkeypatch):
+    monkeypatch.setattr(gateway, "MAX_CONNECTIONS", 2)
+    gw = start()
+    held = [_idle(gw.mcp_port), _idle(gw.mcp_port)]
+    time.sleep(0.2)
+    assert raw(gw.mcp_port, b"GET /github/mcp HTTP/1.1\r\nHost: x\r\n\r\n").startswith(b"HTTP/1.0 503")
+    for s in held:
+        s.close()
+    time.sleep(0.3)
+    assert raw(gw.mcp_port, b"GET /github/mcp HTTP/1.1\r\nHost: x\r\n\r\n").startswith(b"HTTP/1.0 403")
+
+
+def test_connections_past_the_per_address_cap_are_refused(start, monkeypatch):
+    monkeypatch.setattr(gateway, "MAX_CONNECTIONS_PER_ADDRESS", 1)
+    gw = start()
+    held = _idle(gw.mcp_port)
+    time.sleep(0.2)
+    assert raw(gw.mcp_port, b"GET /github/mcp HTTP/1.1\r\nHost: x\r\n\r\n").startswith(b"HTTP/1.0 503")
+    held.close()
+
+
+def test_a_slow_drip_client_is_cut_at_the_request_deadline(start, monkeypatch):
+    monkeypatch.setattr(gateway, "REQUEST_DEADLINE_S", 1)
+    monkeypatch.setattr(gateway, "CLIENT_TIMEOUT_S", 5)
+    gw = start()
+    started = time.monotonic()
+    with socket.create_connection(("::1", gw.mcp_port), timeout=5) as sock:
+        sock.sendall(
+            f"POST /github/mcp HTTP/1.1\r\nHost: x\r\nAuthorization: {bearer()}\r\nContent-Length: 100\r\n\r\n".encode()
+        )
+        closed = False
+        for _ in range(20):  # one byte every 0.25 s: each recv timeout alone would never fire
+            try:
+                sock.sendall(b"x")
+            except OSError:
+                closed = True
+                break
+            time.sleep(0.25)
+            sock.settimeout(0.01)
+            try:
+                if sock.recv(1024) == b"":
+                    closed = True
+                    break
+            except TimeoutError:
+                pass
+            sock.settimeout(5)
+    assert closed
+    assert time.monotonic() - started < 3
+    assert Upstream.seen == []
