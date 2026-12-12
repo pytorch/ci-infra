@@ -1,7 +1,7 @@
 # Read-only IRSA role for the aws-sigv4-proxy service account. This is the only
 # AWS identity on the sandboxed agent's request path, and it lives on the trusted
 # proxy — never on the agent. (The post-run service, which the agent cannot reach,
-# has its own write-only role: runs.tf.) Scoped to invoking an Anthropic model
+# has its own write-only role: runs.tf.) Scoped to invoking an Anthropic or OpenAI model
 # through one of this account's inference profiles, and nothing else.
 #
 # The proxy runs with no --name, so the AWS service it talks to comes from each
@@ -74,11 +74,24 @@ locals {
   #
   # The provider prefix is the narrowing that costs nothing: the routed-region
   # authorization uses the BASE model id, so `anthropic.*` keeps the routing
-  # argument intact without pinning a model or a version. The model id is picked by
-  # the caller — server.py takes it from the /run body — so this is the only thing
-  # bounding which model that can be.
-  bedrock_foundation_models  = "arn:aws:bedrock:*::foundation-model/anthropic.*"
-  bedrock_inference_profiles = "arn:aws:bedrock:${var.aws_region}:${local.account_id}:inference-profile/us.anthropic.*"
+  # argument intact without pinning a model or a version. The model comes from the
+  # manifest, or the dispatcher's default, so this is the only thing bounding which
+  # model that can be.
+  #
+  # Two providers and two profile families: Anthropic, and OpenAI for the pi harness
+  # (pytorch's issue triage runs on global.openai.gpt-6.1-sol); `us.` profiles route
+  # within the US, `global.` ones to any commercial region. A global profile's routed
+  # foundation-model ARN has no region (arn:aws:bedrock:::foundation-model/...), which
+  # the `*` region below matches too, since `*` matches an empty string.
+  bedrock_model_providers   = ["anthropic", "openai"]
+  bedrock_profile_scopes    = ["us", "global"]
+  bedrock_foundation_models = [for p in local.bedrock_model_providers : "arn:aws:bedrock:*::foundation-model/${p}.*"]
+  bedrock_inference_profiles = flatten([
+    for scope in local.bedrock_profile_scopes : [
+      for p in local.bedrock_model_providers :
+      "arn:aws:bedrock:${var.aws_region}:${local.account_id}:inference-profile/${scope}.${p}.*"
+    ]
+  ])
 
   tags = {
     Cluster = var.cluster_name
@@ -124,7 +137,7 @@ resource "aws_iam_policy" "sigv4_proxy" {
           "bedrock:InvokeModel",
           "bedrock:InvokeModelWithResponseStream",
         ]
-        Resource = [local.bedrock_inference_profiles]
+        Resource = local.bedrock_inference_profiles
       },
       {
         # The routed foundation model, allowed ONLY as the tail of a profile invoke.
@@ -135,13 +148,11 @@ resource "aws_iam_policy" "sigv4_proxy" {
         # it — the profile becomes the only path, and it fails closed.
         #
         # ArnLike, where AWS's example uses StringEquals against one exact profile
-        # ARN: the model id arrives in the /run body, so there is no single ARN to
-        # pin. Pin it (and switch operator) once the fleet is on one model — that
-        # also removes the per-request override the worker allows today.
+        # ARN: each manifest picks its own model, so there is no single ARN to pin.
         # Verify both halves after apply; IAM accepts an unknown condition key
         # silently, and a misspelling denies every invoke rather than erroring:
         #   1. a routed invoke through the profile succeeds
-        #   2. a direct anthropic.claude-... invoke returns AccessDenied
+        #   2. a direct anthropic.claude-... (or openai....) invoke returns AccessDenied
         # One call on its own cannot tell a wrong key from a wrong request.
         Sid    = "BedrockInvokeProfileRoutedModel"
         Effect = "Allow"
@@ -149,7 +160,7 @@ resource "aws_iam_policy" "sigv4_proxy" {
           "bedrock:InvokeModel",
           "bedrock:InvokeModelWithResponseStream",
         ]
-        Resource = [local.bedrock_foundation_models]
+        Resource = local.bedrock_foundation_models
         Condition = {
           ArnLike = {
             "bedrock:InferenceProfileArn" = local.bedrock_inference_profiles

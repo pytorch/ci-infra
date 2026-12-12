@@ -892,22 +892,27 @@ aws bedrock list-inference-profiles --region us-east-1 \
   --query 'inferenceProfileSummaries[?contains(inferenceProfileId, `anthropic`)].inferenceProfileId' --output table
 ```
 
-Because a `us.` profile routes the request to any US region, the IRSA policy grants
-`bedrock:InvokeModel` on `arn:aws:bedrock:*::foundation-model/anthropic.*` in
-addition to this region's `us.anthropic.*` inference profiles — with the region
-pinned, invokes fail `AccessDenied` whenever routing leaves the cluster's region.
+The IRSA policy allows two providers, Anthropic and OpenAI (pytorch's issue triage runs
+on `global.openai.gpt-6.1-sol` with the pi harness), through this region's `us.` and
+`global.` inference profiles: `us.anthropic.*`, `global.anthropic.*`, `us.openai.*`,
+`global.openai.*`. Because a `us.` profile routes the request to any US region, and a
+`global.` one to any commercial region, it also grants `bedrock:InvokeModel` on
+`arn:aws:bedrock:*::foundation-model/anthropic.*` and `.../openai.*` — with the region
+pinned, invokes fail `AccessDenied` whenever routing leaves the cluster's region. (A
+global profile's routed model ARN has no region, which `*` matches too.)
 
 The foundation-model half is conditioned on `bedrock:InferenceProfileArn` matching
 one of those profiles, so it authorizes only the routed tail of a profile invoke. A
 direct on-demand invoke carries no profile ARN in its request context and is denied,
-which makes the profile the only path in — and the model id comes from the caller's
-`/run` body, so that boundary is the one bounding what can be invoked.
+which makes the profile the only path in — and the model comes from the manifest (or
+the dispatcher's default), so that boundary is the one bounding what can be invoked.
 
 Changing either half needs **two** checks after `just deploy-module`, because IAM
 accepts an unknown condition key silently and a misspelling denies everything:
 
 1. a routed invoke through the profile succeeds (the canary covers this);
-2. a direct `anthropic.claude-...` foundation-model invoke returns `AccessDenied`.
+2. a direct `anthropic.claude-...` (or `openai....`) foundation-model invoke returns
+   `AccessDenied`.
 
 One call on its own can't tell a wrong condition key from a wrong request. AWS also
 documents an org-level SCP that denies `bedrock:*` when a profile ARN is present but
