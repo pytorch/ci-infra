@@ -204,7 +204,7 @@ sandbox:
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
-  # mcp_services:            # optional: MCP services the task may use (no harness yet)
+  # mcp_services:            # optional: MCP services the task may use (claude-code)
   #   github:
   #     repos: [pytorch/pytorch]                # 1..16 repositories of ONE owner
   #     toolsets: [issues, pull_requests, repos] # within the service's ceiling
@@ -222,8 +222,8 @@ default and the only value accepted until write access has a design of its own.
 serves files as `repo://` resources, which it does not cover): the gateway sends them to the
 server on every call, which then neither lists nor runs them, so even a task with a shell
 cannot call one. A
-grant is refused for a harness that does not configure MCP yet (none do so far, and
-`builtin` never will) rather than ignored.
+grant is refused for a harness that does not configure MCP (claude-code does; pi does
+not yet, and `builtin` never will) rather than ignored.
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a
 reviewed commit on this repository's default branch plus a deploy, so a pull request
@@ -317,7 +317,8 @@ a run:
 - the model is limited by the sigv4-proxy role to the `us.` and `global.` inference profiles
   of Anthropic and OpenAI models (see [Choosing the Bedrock model](#choosing-the-bedrock-model));
 - private repositories are reachable only through `kube.PRIVATE_REPOS` and the git-proxy
-  allowlist, which name only `pytorch/ciforge`;
+  allowlist, which name only `pytorch/ciforge`, and through an MCP grant, read-only and only
+  on repositories the GitHub App is installed on;
 - effects are applied with the calling job's own token, which writes only where that job
   already could;
 - a delegation admits only write-gated triggers, so a pull request cannot write the
@@ -665,6 +666,14 @@ nonessential traffic off. The whole run is returned as `outputs/execution.json` 
 messages as a JSON array, as claude-code-base-action writes it) and, with `--json-schema`,
 `outputs/structured_output.json`; the action turns these into `execution_file` and
 `structured_output`. The final text is the task's `report`.
+
+A manifest granting `mcp_services` gives Claude Code the gateway's URL for each service
+(`--mcp-config <harness file> --strict-mcp-config`, the file outside the checkout, its one
+header the task's signed grant), and nothing else: a checkout's `.mcp.json` is not read. The tools
+appear as `mcp__<service>__<tool>` (`mcp__github__issue_read`); in `-p` mode they need
+pre-approving with `--allowedTools`, like any tool. Claude Code's MCP resource tools
+(`ListMcpResourcesTool`, `ReadMcpResourceTool`, `ReadMcpResourceDirTool`), which need no
+approval and read by URI around that list, are disallowed whenever MCP is on.
 
 `--allowedTools` only pre-approves tools: Claude Code still offers every built-in tool
 and auto-approves shell commands it considers read-only (a sub-agent ran `find` on
@@ -1171,5 +1180,5 @@ it as `SANDBOX_MCP_TOKEN`, beside the service names in `SANDBOX_MCP_SERVICES`. T
 no service credential: it opens nothing but the gateway, only from the task's own pod IP,
 until it expires. Before the harness runs, the task checks each granted service with the
 gateway (`GET /<service>/check`); a refusal, or a gateway it cannot reach, stops the task
-with `errors.mcp` and the reason, before any model runs. No harness passes the grant on
-yet.
+with `errors.mcp` and the reason, before any model runs. claude-code sends the grant from
+its MCP config (see Agent harnesses); pi does not yet, so a pi manifest's grant is refused.

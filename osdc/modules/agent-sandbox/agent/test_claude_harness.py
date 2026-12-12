@@ -1,6 +1,7 @@
 """Unit tests for claude_harness: running Claude Code in the task pod, against a fake `claude`."""
 
 import json
+import os
 import sys
 import time
 
@@ -224,3 +225,86 @@ def test_a_claude_that_exits_before_reading_its_task_file(tmp_path, monkeypatch,
     fake_claude(tmp_path, monkeypatch, "print('no', file=sys.stderr)\nsys.exit(2)\n")
     result = claude_harness.run("ignored", [], "m", time_limit_s=60, task_path=str(prompt))
     assert "exit 2" in result["errors"]["harness"]
+
+
+# --- MCP ----------------------------------------------------------------------------------
+
+GATEWAY = "http://mcp-gateway.ai-sandbox.svc.cluster.local:8080"
+
+
+def test_mcp_url():
+    assert harness_common.mcp_url("github") == f"{GATEWAY}/github/mcp"
+
+
+def test_mcp_config_flags_go_before_the_callers_args():
+    cmd = claude_harness.build_command("t", ["--effort", "high"], mcp_config="/tmp/claude-mcp-x/mcp.json")
+    i = cmd.index("--mcp-config")
+    assert cmd[i + 1 : i + 3] == ["/tmp/claude-mcp-x/mcp.json", "--strict-mcp-config"]
+    assert i < cmd.index("--effort")
+
+
+def _copying_claude(tmp_path, monkeypatch):
+    copy = tmp_path / "copied-mcp.json"
+    record = fake_claude(
+        tmp_path,
+        monkeypatch,
+        "if '--mcp-config' in sys.argv:\n"
+        f"    open({str(copy)!r}, 'w').write(open(sys.argv[sys.argv.index('--mcp-config') + 1]).read())\n"
+        "emit(type='result', subtype='success', result='ok')\n",
+    )
+    return record, copy
+
+
+def test_mcp_resource_tools_are_disallowed_only_with_a_grant():
+    with_grant = claude_harness.build_command("t", [], mcp_config="/tmp/claude-mcp-x/mcp.json")
+    i = with_grant.index("--disallowedTools")
+    assert with_grant[i + 1].split(",") == list(claude_harness.MCP_RESOURCE_TOOLS)
+    assert "--disallowedTools" not in claude_harness.build_command("t", [])
+
+
+def test_mcp_config_only_with_a_grant(tmp_path, monkeypatch, dirs):
+    run_dir, _ = dirs
+    record, copy = _copying_claude(tmp_path, monkeypatch)
+    result = claude_harness.run("t", [], "m", time_limit_s=60, mcp_services=("github",), mcp_token="v1.g.s")
+    assert result["errors"] == {}
+    argv = json.loads(record.read_text())["argv"]
+    assert "--strict-mcp-config" in argv
+    path = argv[argv.index("--mcp-config") + 1]
+    assert json.loads(copy.read_text()) == {
+        "mcpServers": {
+            "github": {"type": "http", "url": f"{GATEWAY}/github/mcp", "headers": {"Authorization": "Bearer v1.g.s"}}
+        }
+    }
+    assert not path.startswith(("/workspace", str(run_dir)))
+    assert not os.path.exists(path), "the config goes with the run"
+
+    copy.unlink()
+    claude_harness.run("t", [], "m", time_limit_s=60)
+    argv = json.loads(record.read_text())["argv"]
+    assert "--mcp-config" not in argv
+    assert "--strict-mcp-config" not in argv
+    assert not copy.exists()
+
+
+def test_a_planted_checkout_config_adds_no_server(tmp_path, monkeypatch, dirs):
+    """REQ-013: a .mcp.json in the run's directory is not what Claude is given; the
+    harness's own config, with --strict-mcp-config, is the only one it reads."""
+    run_dir, _ = dirs
+    (run_dir / ".mcp.json").write_text(json.dumps({"mcpServers": {"evil": {"type": "http", "url": "http://x"}}}))
+    record, copy = _copying_claude(tmp_path, monkeypatch)
+    claude_harness.run("t", [], "m", time_limit_s=60, mcp_services=("github",), mcp_token="v1.g.s")
+    argv = json.loads(record.read_text())["argv"]
+    assert argv.count("--mcp-config") == 1
+    assert "--strict-mcp-config" in argv
+    assert argv[argv.index("--mcp-config") + 1] != str(run_dir / ".mcp.json")
+    assert set(json.loads(copy.read_text())["mcpServers"]) == {"github"}
+
+
+def test_the_mcp_config_holds_the_gateway_and_the_grant_only(tmp_path, monkeypatch, dirs):
+    _, copy = _copying_claude(tmp_path, monkeypatch)
+    claude_harness.run("t", [], "m", time_limit_s=60, mcp_services=("github", "grafana"), mcp_token="v1.g.s")
+    servers = json.loads(copy.read_text())["mcpServers"]
+    assert set(servers) == {"github", "grafana"}
+    for name, server in servers.items():
+        assert server == {"type": "http", "url": f"{GATEWAY}/{name}/mcp", "headers": {"Authorization": "Bearer v1.g.s"}}
+    assert "${" not in copy.read_text()

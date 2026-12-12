@@ -246,3 +246,10 @@ def test_claude_code_refuses_a_caller_value_for_a_flag_the_manifest_set():
         harness.check_overrides("claude-code", ("--max-turns", "5"), ("--max-turns", "50"))
     # Denies add up, as for pi.
     harness.check_overrides("claude-code", ("--disallowedTools", "Bash"), ("--disallowedTools", "Write"))
+
+
+def test_claude_refuses_strict_mcp_config():
+    """The harness sets it with its own --mcp-config when the manifest grants MCP services."""
+    for args in (("--strict-mcp-config",), ("--mcp-config", "x.json")):
+        with pytest.raises(ValueError, match="mcp-config"):
+            harness.check_denied("claude-code", args)

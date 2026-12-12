@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import threading
 
 import harness_common
@@ -25,19 +26,29 @@ RUN_DIR = os.environ.get("SANDBOX_RUN_DIR", "/workspace/run")
 OUTPUTS_DIR = os.environ.get("SANDBOX_OUTPUTS_DIR", "/workspace/outputs")
 SIGV4_PROXY = os.environ.get("SIGV4_PROXY", "sigv4-proxy.ai-sandbox.svc.cluster.local:8080")
 REGION = os.environ.get("AWS_REGION", "us-east-1")
+# Where the harness writes its own files (the MCP config): never the run dir or the checkout.
+CONFIG_PARENT = os.environ.get("CLAUDE_CONFIG_PARENT", "/tmp")
 
 EXECUTION_FILE = "execution.json"
 STRUCTURED_OUTPUT_FILE = "structured_output.json"
 
 
-def build_command(task: str | None, args: list[str]) -> list[str]:
+# Claude Code's MCP resource tools (tools reference: "Permission required: No"); never
+# offered alongside a granted service, since they read its resources around --allowedTools.
+MCP_RESOURCE_TOOLS = ("ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool")
+
+
+def build_command(task: str | None, args: list[str], mcp_config: str | None = None) -> list[str]:
     """claude in print mode, streaming JSON, with user settings only, then the caller's args.
     The permission mode is manual unless the args pick another (the last one wins): on a
     newer model Claude Code would otherwise start in auto, where a model approves tool
     calls. Options end (`--`) before the task, so a task starting with `-` is the prompt,
     not a flag the dispatcher would have refused. With `task` None the prompt comes on
     stdin, as `claude -p` reads it without one (a task from a file can be larger than one
-    command-line argument may be)."""
+    command-line argument may be). With `mcp_config`, the harness's own MCP config and
+    --strict-mcp-config go before the caller's args, so Claude reads no other server, and
+    Claude Code's MCP resource tools are disallowed: they need no approval and read a
+    server's resources by URI, around whatever --allowedTools names."""
     return [
         CLAUDE_BIN,
         "-p",
@@ -48,6 +59,8 @@ def build_command(task: str | None, args: list[str]) -> list[str]:
         "--verbose",
         "--permission-mode",
         "manual",
+        *(("--mcp-config", mcp_config, "--strict-mcp-config") if mcp_config else ()),
+        *(("--disallowedTools", ",".join(MCP_RESOURCE_TOOLS)) if mcp_config else ()),
         *args,
         *(("--", task) if task is not None else ()),
     ]
@@ -85,10 +98,41 @@ def _send_file(path: str, stream) -> None:
         pass
 
 
-def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: str | None = None) -> dict:
+def write_mcp_config(directory: str, services: tuple[str, ...], token: str) -> str:
+    """An MCP config naming one http server per granted service, at the gateway, with the
+    task's signed grant as its one header, and nothing else. Returns its path."""
+    path = os.path.join(directory, "mcp.json")
+    servers = {
+        s: {"type": "http", "url": harness_common.mcp_url(s), "headers": harness_common.mcp_headers(token)}
+        for s in services
+    }
+    with open(path, "w") as f:
+        json.dump({"mcpServers": servers}, f)
+    return path
+
+
+def run(
+    task: str,
+    args: list[str],
+    model: str,
+    time_limit_s: float,
+    task_path: str | None = None,
+    mcp_services: tuple[str, ...] = (),
+    mcp_token: str = "",
+) -> dict:
     """Run Claude Code once and return the task-result fields. Never raises for a failed
     run: a non-zero exit, an error result or the deadline come back in errors.harness.
-    With `task_path` the prompt is that file, sent on stdin."""
+    With `task_path` the prompt is that file, sent on stdin. With `mcp_services`, Claude
+    gets the gateway's URL for each, with the task's grant (`mcp_token`), from a config
+    outside the checkout."""
+    with tempfile.TemporaryDirectory(prefix="claude-mcp-", dir=CONFIG_PARENT) as config_dir:
+        mcp_config = write_mcp_config(config_dir, mcp_services, mcp_token) if mcp_services else None
+        return _run(task, args, model, time_limit_s, task_path, mcp_config)
+
+
+def _run(
+    task: str, args: list[str], model: str, time_limit_s: float, task_path: str | None, mcp_config: str | None
+) -> dict:
     messages: list[dict] = []
     stderr_tail = bytearray()
 
@@ -108,7 +152,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: 
 
     # Its own process group, so stopping it at the deadline stops whatever it started too.
     proc = subprocess.Popen(
-        build_command(None if task_path else task, args),
+        build_command(None if task_path else task, args, mcp_config),
         cwd=RUN_DIR,
         env=harness_env(dict(os.environ), model),
         stdin=subprocess.PIPE if task_path else subprocess.DEVNULL,
