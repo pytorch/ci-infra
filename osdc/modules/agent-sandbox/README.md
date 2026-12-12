@@ -689,6 +689,10 @@ last reply, and `harness` has the turns, tokens and cost. pi exits 0 when a mode
 fails, so the harness reads the last reply's stop reason and reports a failed call in
 `errors.harness`.
 
+`--append-system-prompt <text>` is passed as text: the harness writes the last one to a
+file of its own and gives pi that path, since pi would otherwise read a file whose name
+the value happens to be.
+
 The dispatcher refuses the pi flags that would undo this (its deny-list in
 [docs/harness-denied-flags.md](docs/harness-denied-flags.md)), accepts `-e`/`--extension`
 and `--skill` only with a path under `/home/sandbox` (the manifest's trusted files), and

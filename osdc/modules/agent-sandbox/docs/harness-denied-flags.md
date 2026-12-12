@@ -40,7 +40,7 @@ The names were checked against `claude --help` for the version the task image pi
 | `--agent-dir` | pi's config directory is the harness's own; another one could add settings, models or a provider elsewhere. |
 | `--approve`, `-a` | Trusts the project's own `.pi/` files, which `--no-approve` keeps out. |
 | `--prompt-template`, `--theme` | Load files the harness did not name. |
-| `--system-prompt`, `--append-system-prompt` | pi reads a file when the value names one, so either could put a checkout or input file into pi's instructions. |
+| `--system-prompt` | pi reads a file when the value names one, so it could put a checkout or input file into pi's instructions. |
 
 Two more rules for pi:
 
@@ -54,6 +54,10 @@ Two more rules for pi:
 Allowed on purpose: `--thinking`, `--tools`/`-t`, `--exclude-tools`/`-xt` (the harness
 turns them into one allowlist; README, *Agent harnesses*), the harness's own
 `--result-schema`, and the flags that only narrow, such as `--no-tools`.
+
+Rewritten, not refused: `--append-system-prompt`. pi would read a file when the value
+names one, so the harness takes the flag out, writes the last value to a file of its own
+and passes pi that path: the value is always text, whatever it says.
 
 The names were checked against `pi --help` for the version the task image pins (1.8.0).
 Check them again when that version changes.

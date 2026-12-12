@@ -63,9 +63,6 @@ DENIED_FLAGS = {
             "--export",
             "--list-models",
             "--system-prompt",
-            # pi reads a file when the value names one. Refused until the harness writes the
-            # value to a file of its own, so pi never reads a path a caller chose.
-            "--append-system-prompt",
         }
     ),
 }

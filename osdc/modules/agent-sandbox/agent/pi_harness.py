@@ -62,6 +62,8 @@ EVENTS_FILE = "trace.jsonl"
 EXECUTION_FILE = "execution.json"
 STRUCTURED_OUTPUT_FILE = "structured_output.json"
 SCHEMA_FLAG = "--result-schema"
+APPEND_FLAG = "--append-system-prompt"
+APPEND_FILE = "append-system-prompt.md"
 DEFAULT_TOOLS = ("read", "grep", "find", "ls")
 TOOL_FLAGS = frozenset({"--tools", "-t"})
 EXCLUDE_FLAGS = frozenset({"--exclude-tools", "-xt"})
@@ -178,6 +180,34 @@ def result_schema(args: list[str]) -> tuple[str | None, list[str]]:
     if not isinstance(schema, dict) or schema.get("type") != "object":
         raise ValueError(f'{SCHEMA_FLAG} must be a JSON Schema whose root is {{"type": "object"}}')
     return text, rest
+
+
+def append_system_prompt(args: list[str], config_dir: str) -> list[str]:
+    """`args` with every --append-system-prompt taken out and, when there was one, one
+    pointing at a file in `config_dir` holding the last value. pi reads a file when the
+    value names one, so writing the text to a file of the harness's own means a caller's
+    value is always text, never a path pi opens. ValueError for the flag with no value."""
+    value: str | None = None
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        name, eq, inline = args[i].partition("=")
+        if name != APPEND_FLAG:
+            rest.append(args[i])
+        elif eq:
+            value = inline
+        elif i + 1 < len(args):
+            i += 1
+            value = args[i]
+        else:
+            raise ValueError(f"{APPEND_FLAG} needs a value")
+        i += 1
+    if value is None:
+        return rest
+    path = os.path.join(config_dir, APPEND_FILE)
+    with open(path, "w") as f:
+        f.write(value)
+    return [*rest, APPEND_FLAG, path]
 
 
 def build_command(
@@ -448,6 +478,11 @@ def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: 
 
     with tempfile.TemporaryDirectory(prefix="pi-", dir=CONFIG_PARENT) as config_dir:
         write_config(config_dir)
+        try:
+            rest = append_system_prompt(rest, config_dir)
+        except ValueError as exc:
+            result["errors"]["harness"] = str(exc)
+            return result
         env = harness_env(dict(os.environ), config_dir)
         try:
             known = model_known(model, env)
