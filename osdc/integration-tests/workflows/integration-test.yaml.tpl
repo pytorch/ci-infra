@@ -1257,6 +1257,96 @@ jobs:
             exit 1
           fi
           echo "PASS: an input file sent with /run reached the task pod at /workspace/inputs/"
+      # The pi harness: pi runs in the task pod from /workspace, on the dispatcher's default
+      # model through sigv4-proxy, with bash excluded by the manifest. --result-schema is the
+      # harness's own flag: pi gets a submit_result tool that checks the answer against it.
+      # The task names find and grep so the run also proves ripgrep and fd work in the image.
+      - name: Run pi through the sandbox (pi harness)
+        id: pi
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-pi
+          repo: pytorch/pytorch
+          ref: main
+          task: >-
+            Use the find tool to locate README.md under repo/, use the grep tool to search
+            repo/README.md for "PyTorch", then read repo/README.md and give the project's name.
+          harness-args: >-
+            --tools read,grep,find,ls
+            --result-schema '{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}'
+      - name: pi's run came back
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.pi.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.pi.outputs.execution_file }}
+          STRUCTURED_OUTPUT: ${{ steps.pi.outputs.structured_output }}
+          RESULT_FILE: ${{ steps.pi.outputs.result-file }}
+        run: |
+          set -euo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the pi task concluded '$CONCLUSION'"
+            cat "$RESULT_FILE"
+            exit 1
+          fi
+          python3 -c 'import json, sys; assert json.loads(sys.argv[1])["name"]' "$STRUCTURED_OUTPUT" \
+            || { echo "FAIL: structured_output has no name: '$STRUCTURED_OUTPUT'"; exit 1; }
+          # The execution file, from the real pi binary (unit tests use a fake one).
+          python3 - "$EXECUTION_FILE" <<'EOF' \
+            || { echo "FAIL: pi's execution file is missing what the assertion above names"; exit 1; }
+          import json, sys
+          messages = json.load(open(sys.argv[1]))
+          init, final = messages[0], messages[-1]
+          def blocks(kind):
+              for m in messages:
+                  content = (m.get("message") or {}).get("content")
+                  for b in content if isinstance(content, list) else []:
+                      if isinstance(b, dict) and b.get("type") == kind:
+                          yield b
+          def succeeded(tool):
+              """(input, result text) of each call of `tool` whose result is not an error."""
+              calls = {b["id"]: b.get("input") or {} for b in blocks("tool_use") if b.get("name") == tool}
+              return [(calls[b["tool_use_id"]], "".join(c.get("text") or "" for c in b.get("content") or []))
+                      for b in blocks("tool_result") if b.get("tool_use_id") in calls and not b.get("is_error")]
+          # The tools pi was offered: the allowlist and submit_result, never the excluded bash.
+          offered = set(init["tools"])
+          assert "submit_result" in offered and "bash" not in offered, f"pi was offered {sorted(offered)}"
+          assert offered <= {"read", "grep", "find", "ls", "submit_result"}, f"pi was offered {sorted(offered)}"
+          # The usage upload-claude-usage reads.
+          usage = final["usage"]
+          assert init["claude_code_version"].startswith("pi "), init["claude_code_version"]
+          assert final["num_turns"] >= 1 and usage["input_tokens"] > 0 and usage["output_tokens"] > 0, final
+          assert final["total_cost_usd"] > 0, f"no cost in {final}"
+          # find runs fd and grep runs ripgrep: both must have found something.
+          assert any("README.md" in text for _, text in succeeded("find")), f"find: {succeeded('find')}"
+          assert any("PyTorch" in text for _, text in succeeded("grep")), f"grep: {succeeded('grep')}"
+          # A run that could not read the checkout can still submit a name, so require a read
+          # under repo/ whose result is not an error.
+          done = [i.get("path", "") for i, _ in succeeded("read")]
+          assert any(p.lstrip("./").startswith("repo/") or p.startswith("/workspace/repo/") for p in done), f"read {done}"
+          print("offered:", sorted(offered), "| read:", done, "| usage:", usage, "| cost:", final["total_cost_usd"])
+          EOF
+          echo "PASS: pi ran in the sandbox and returned its run and structured output"
+      # The deployed dispatcher refuses a flag on pi's deny-list before starting anything:
+      # --approve would make pi trust the project's own files. No model call, no pod.
+      - name: The dispatcher refuses a denied pi flag
+        shell: bash
+        env:
+          MANIFEST: osdc-integration-test-pi
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/token.sh"
+          TOKEN=$(oidc_token)
+          BODY=$(mktemp)
+          CODE=$(curl -sS -o "$BODY" -w '%{http_code}' -m 60 -X POST "$SANDBOX/run" \
+            -H 'Content-Type: application/json' \
+            -H "Authorization: Bearer $TOKEN" \
+            -d "{\"manifest\":\"$MANIFEST\",\"repo\":\"pytorch/pytorch\",\"ref\":\"main\",\"task\":\"t\",\"harness_args\":[\"--approve\"]}")
+          if [ "$CODE" != "403" ] || ! grep -q -- '--approve' "$BODY"; then
+            echo "FAIL: a pi task with --approve got HTTP $CODE, expected a 403 naming the flag"
+            cat "$BODY"
+            exit 1
+          fi
+          echo "PASS: the dispatcher refused --approve for pi: $(cat "$BODY")"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is

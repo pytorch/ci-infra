@@ -950,6 +950,12 @@ Code reads the checkout and returns `execution_file` and a `--json-schema` struc
 output. Another task under the same manifest has Claude Code spawn two sub-agents with the
 `Agent` tool, as pytorch's PR review does. The check requires both to have run and read the
 checkout, and no `Bash` call to have run, and warns if they were not launched together.
+A task under `osdc-integration-test-pi` (`harness: pi`, bash excluded) has pi search and
+read the checkout and return its answer through `--result-schema`. The check requires a name
+in `structured_output`, and in `execution_file`: the tools pi was offered (the allowlist and
+`submit_result`, no `bash`), real token usage and cost, a `find` and a `grep` that found
+something (so fd and ripgrep work in the image), and a successful `read` under `repo/`. A
+second request with `--approve` must get a 403 naming the flag, before any pod starts.
 
 ## Limitations (accepted for now, prod included — read before trusting it)
 
