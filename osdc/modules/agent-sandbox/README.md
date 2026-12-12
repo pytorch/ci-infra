@@ -645,6 +645,10 @@ messages as a JSON array, as claude-code-base-action writes it) and, with `--jso
 `outputs/structured_output.json`; the action turns these into `execution_file` and
 `structured_output`. The final text is the task's `report`.
 
+There is no `gh` or GitHub token in the sandbox; a task reads GitHub through the MCP
+gateway, and [docs/github-from-the-sandbox.md](docs/github-from-the-sandbox.md) maps the
+common `gh api` calls to the MCP tools.
+
 A manifest granting `mcp_services` gives Claude Code the gateway's URL for each service
 (`--mcp-config <harness file> --strict-mcp-config`, the file outside the checkout, with no
 header or credential), and nothing else: a checkout's `.mcp.json` is not read. The tools
