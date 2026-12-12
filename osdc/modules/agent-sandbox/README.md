@@ -1035,6 +1035,11 @@ second request with `--approve` must get a 403 naming the flag, before any pod s
 Last, a task file past the 64 KiB body limit, with a token on its last line, goes through
 the action's `task-file` to Claude Code (on stdin) and to pi (as an attached file); each
 must return that token.
+A task under `osdc-integration-test-mcp-github` (`mcp_services.github` for
+`pytorch/pytorch`, toolset `issues`) has Claude Code read issue 1 through the MCP gateway;
+the check requires a successful `mcp__github__issue_read` in `execution_file` and the
+issue's title in the report. It runs on every cluster that deploys this module, so each
+needs the `mcp-gateway-github-app` Secret.
 
 ## Limitations (accepted for now, prod included — read before trusting it)
 

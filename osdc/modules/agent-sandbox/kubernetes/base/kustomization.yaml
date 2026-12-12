@@ -49,3 +49,4 @@ configMapGenerator:
       - capabilities/osdc-integration-test.yaml
       - capabilities/osdc-integration-test-claude-code.yaml
       - capabilities/osdc-integration-test-pi.yaml
+      - capabilities/osdc-integration-test-mcp-github.yaml
