@@ -104,7 +104,8 @@ into the image in `agent/Dockerfile`. It must:
   service at `harness_common.mcp_url(service)`, with `harness_common.mcp_headers(token)`
   (the task's signed grant, `SANDBOX_MCP_TOKEN`) as its only header, outside the
   checkout, and make it the only config the binary reads (claude-code's `--mcp-config`
-  with `--strict-mcp-config`); without, configure none. Then add the harness to
+  with `--strict-mcp-config`; pi's `mcp.json` in its agent dir, with `direct` exposure so
+  its allowlist applies); without, configure none. Then add the harness to
   `MCP_HARNESSES` in `dispatcher/manifest.py`, which refuses a grant for any other, and
   refuse the flags that would add a server or replace the harness's config (claude-code's
   `--mcp-config` and `--strict-mcp-config`).

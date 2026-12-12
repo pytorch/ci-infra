@@ -67,6 +67,14 @@ order, joined by a blank line, as pi joins repeated ones) and passes pi that pat
 is always text, whatever it says. The values all come from one side: a caller may not add
 one to a manifest's (below).
 
+No caller flag names an MCP config or turns MCP on: the harness passes `--no-mcp` unless the
+manifest grants `mcp_services`, and then loads pi's built-in MCP with `-e builtin:mcp`
+(`--no-extensions` turns it off; a caller's `-e` and `--extension` take only a path under `/home/sandbox`, so never
+`builtin:mcp`) and writes
+the only `mcp.json` pi reads (in its agent dir, which `--agent-dir`, refused, would
+replace). A caller's `--no-mcp` only turns MCP
+off. `codemode`, `tool_search` and the MCP resource tools are excluded whenever MCP is on.
+
 The names were checked against `pi --help` for the version the task image pins (1.8.0).
 Check them again when that version changes.
 
