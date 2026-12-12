@@ -1096,3 +1096,10 @@ must return that token.
 Secret-backed data sources (ClickHouse, Grafana, CloudWatch) should be exposed as
 **vetted MCP servers** that hold the secrets and expose only specific tools — the
 same principle as the proxies, at a finer grain than a whole-host allowlist.
+
+The gateway for them is in `mcp-gateway/` and not deployed yet. A task reaches a service
+at `/<service>/mcp` on it. It serves an address only while the dispatcher has registered
+a task there for that service (403 otherwise, before the body is read), replaces every
+header the task sent but the protocol's own with the service's credential and the grant's
+toolsets, and forwards the call; registrations come in on a separate admin port with a
+bearer token. Each call is logged with its task, and a task stops at 300 calls.
