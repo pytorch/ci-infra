@@ -5,6 +5,7 @@ import sys
 import time
 
 import claude_harness
+import harness_common
 import pytest
 
 REVIEW_ARGS = ["--effort", "high", "--allowedTools", "Skill,Read(/workspace/repo/**)"]
@@ -164,8 +165,8 @@ def test_long_report_is_cut(tmp_path, monkeypatch, dirs):
         "emit(type='result', subtype='success', is_error=False, result='x' * (300 * 1024))\n",
     )
     result = claude_harness.run("t", [], "m", time_limit_s=60)
-    assert len(result["report"].encode()) <= claude_harness.MAX_REPORT_BYTES
-    assert result["report"].endswith(claude_harness.TRUNCATED)
+    assert len(result["report"].encode()) <= harness_common.MAX_REPORT_BYTES
+    assert result["report"].endswith(harness_common.TRUNCATED)
     assert result["report_truncated"] is True
 
 
@@ -177,7 +178,7 @@ def test_the_report_cap_counts_the_json_the_result_prints(tmp_path, monkeypatch,
         "emit(type='result', subtype='success', is_error=False, result='\\U0001F600' * (100 * 1024))\n",
     )
     result = claude_harness.run("t", [], "m", time_limit_s=60)
-    assert len(json.dumps(result["report"])) <= claude_harness.MAX_REPORT_BYTES
+    assert len(json.dumps(result["report"])) <= harness_common.MAX_REPORT_BYTES
     assert result["report_truncated"] is True
 
 
