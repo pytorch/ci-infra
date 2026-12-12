@@ -1,0 +1,23 @@
+# The MCP gateway's GitHub service in this module's integration test: `test-agent-sandbox`
+# in osdc/integration-tests/workflows/integration-test.yaml.tpl has Claude Code read a
+# fixed pytorch/pytorch issue through mcp__github__issue_read, so registration, the
+# gateway, the GitHub App token and github-mcp-server are proven end to end with no
+# credential in the task pod. Same client as osdc-integration-test; the model is the
+# dispatcher's default. Needs the mcp-gateway-github-app Secret on the cluster.
+name: osdc-integration-test-mcp-github
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch-canary
+      repository_id: "398371105"
+      repository_owner_id: "21003710"
+  triggers: [pull_request]
+  workflows: [.github/workflows/integration-test.yaml]
+sandbox:
+  repos: [pytorch/pytorch]
+  harness: claude-code
+  harness_args: [--disallowedTools, Bash]
+  mcp_services:
+    github:
+      repos: [pytorch/pytorch]
+      toolsets: [issues]

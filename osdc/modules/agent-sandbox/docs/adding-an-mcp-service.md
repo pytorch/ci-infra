@@ -82,8 +82,10 @@ both claude-code and pi).
 A capability manifest granting the service and a step in `test-agent-sandbox`
 (`osdc/integration-tests/workflows/integration-test.yaml.tpl`) that makes one real call
 through the gateway and fails unless it succeeded: one known record, read with one tool,
-checked in the run's `execution_file`. Create the service's Secret on `meta-staging-aws-ue1` before the PR enters
-the merge queue.
+checked in the run's `execution_file`, as `osdc-integration-test-mcp-github` reads
+pytorch/pytorch issue 1 with `mcp__github__issue_read`. The step runs on every cluster
+that deploys this module, prod included, so create the service's Secret on each of them
+before the PR merges, or the first deploy after it fails its integration test.
 
 ## Worked outlines
 

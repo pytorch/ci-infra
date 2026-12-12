@@ -1417,6 +1417,57 @@ jobs:
           }
           check claude-code "$CLAUDE_CONCLUSION" "$CLAUDE_OUTPUT"
           check pi "$PI_CONCLUSION" "$PI_OUTPUT"
+      # The MCP gateway's GitHub service: Claude Code reads a fixed, closed pytorch/pytorch
+      # issue with mcp__github__issue_read. The task pod holds no GitHub credential; the
+      # dispatcher registers the task with the gateway, which mints a read-only GitHub App
+      # token for pytorch/pytorch and forwards the call to github-mcp-server. Needs the
+      # mcp-gateway-github-app Secret on the cluster.
+      - name: Read an issue through the MCP gateway (claude-code)
+        id: mcp-github
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-mcp-github
+          repo: pytorch/pytorch
+          ref: main
+          task: Use the GitHub MCP tools to read pytorch/pytorch issue 1 and reply with its exact title, nothing else.
+          harness-args: >-
+            --max-turns 5 --allowedTools mcp__github__issue_read
+      - name: The issue was read through the gateway
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.mcp-github.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.mcp-github.outputs.execution_file }}
+          REPORT: ${{ steps.mcp-github.outputs.report }}
+          RESULT_FILE: ${{ steps.mcp-github.outputs.result-file }}
+        run: |
+          set -euo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the MCP task concluded '$CONCLUSION'"
+            cat "$RESULT_FILE"
+            exit 1
+          fi
+          # A model can know issue 1's title, so require the read itself: a non-error
+          # mcp__github__issue_read result in the run.
+          python3 - "$EXECUTION_FILE" <<'EOF' \
+            || { echo "FAIL: no successful mcp__github__issue_read in the run"; exit 1; }
+          import json, sys
+          messages = json.load(open(sys.argv[1]))
+          def blocks(kind):
+              for m in messages:
+                  content = (m.get("message") or {}).get("content")
+                  for b in content if isinstance(content, list) else []:
+                      if isinstance(b, dict) and b.get("type") == kind:
+                          yield b
+          calls = {b["id"] for b in blocks("tool_use") if b.get("name") == "mcp__github__issue_read"}
+          done = [b for b in blocks("tool_result") if b.get("tool_use_id") in calls and not b.get("is_error")]
+          assert done, f"issue_read calls: {len(calls)}, successful: 0"
+          print(f"issue_read: {len(done)} successful of {len(calls)}")
+          EOF
+          if ! grep -qF "Matrix multiplication operator" <<<"$REPORT"; then
+            echo "FAIL: the report does not carry issue 1's title: '$REPORT'"
+            exit 1
+          fi
+          echo "PASS: Claude Code read a GitHub issue through the MCP gateway, with no credential in the pod"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is
