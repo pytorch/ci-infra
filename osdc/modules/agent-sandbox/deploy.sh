@@ -64,13 +64,14 @@ fi
 # Content-hash tag per image over its own inputs, so a code change deploys a new
 # immutable tag, an unchanged tree skips the build entirely, and editing one image does
 # not re-roll the other. Tests are excluded — they never enter an image, and hashing
-# them would rebuild on test-only edits.
+# them would rebuild on test-only edits. Every other file counts, not only code: the task
+# image also copies pi's lockfile (agent/pi/).
 IMAGE="harbor:30002/osdc/ci-agent-sandbox"
 DISPATCHER_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-dispatcher"
 POSTRUN_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-postrun"
 _hash_dir() {
-  find "$1" \( -name '*.py' -o -name 'Dockerfile' \) \
-    ! -name 'test_*' ! -name 'conftest.py' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
+  find "$1" -type f ! -name 'test_*' ! -name 'conftest.py' ! -path '*/__pycache__/*' ! -path '*/testdata/*' \
+    -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
 }
 TAG=$(_hash_dir "$MODULE_DIR/agent")
 DISPATCHER_TAG=$(_hash_dir "$MODULE_DIR/dispatcher")
