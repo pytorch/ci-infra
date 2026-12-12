@@ -202,7 +202,7 @@ sandbox:
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
-  # mcp_services:            # optional: MCP services the task may use (no harness yet)
+  # mcp_services:            # optional: MCP services the task may use (claude-code)
   #   github:
   #     repos: [pytorch/pytorch]                # 1..16 repositories of ONE owner
   #     toolsets: [issues, pull_requests, repos] # within the service's ceiling
@@ -212,8 +212,8 @@ sandbox:
 with no credential in the pod. `github` is the only service; its toolsets must be within
 the ceiling its server is deployed with (`issues`, `pull_requests`, `repos`), and its
 repositories must share one owner, because a GitHub App token covers one installation. A
-grant is refused for a harness that does not configure MCP yet (none do so far, and
-`builtin` never will) rather than ignored.
+grant is refused for a harness that does not configure MCP (claude-code does; pi does
+not yet, and `builtin` never will) rather than ignored.
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a
 reviewed commit on this repository's default branch plus a deploy, so a pull request
@@ -644,6 +644,12 @@ nonessential traffic off. The whole run is returned as `outputs/execution.json` 
 messages as a JSON array, as claude-code-base-action writes it) and, with `--json-schema`,
 `outputs/structured_output.json`; the action turns these into `execution_file` and
 `structured_output`. The final text is the task's `report`.
+
+A manifest granting `mcp_services` gives Claude Code the gateway's URL for each service
+(`--mcp-config <harness file> --strict-mcp-config`, the file outside the checkout, with no
+header or credential), and nothing else: a checkout's `.mcp.json` is not read. The tools
+appear as `mcp__<service>__<tool>` (`mcp__github__issue_read`); in `-p` mode they need
+pre-approving with `--allowedTools`, like any tool.
 
 `--allowedTools` only pre-approves tools: Claude Code still offers every built-in tool
 and auto-approves shell commands it considers read-only (a sub-agent ran `find` on
@@ -1135,5 +1141,6 @@ and expiry (the task deadline plus the claim grace) once the sandbox is ready an
 the task starts, and removes it when the task returns (`dispatcher/mcp_gateway.py`). A
 registration the gateway refuses, or one no gateway pod accepts, fails the task with
 `errors.dispatch` before the agent runs; a failed re-send or removal is logged and the
-expiry collects it. The task learns its granted service names as `SANDBOX_MCP_SERVICES`;
-no harness uses them yet.
+expiry collects it. The task learns its granted service names as `SANDBOX_MCP_SERVICES`,
+and claude-code configures MCP from them (see Agent harnesses); pi does not yet, so a pi
+manifest's grant is refused.

@@ -207,3 +207,10 @@ def test_claude_code_prompt_files_only_from_trusted_paths(flag):
 
 def test_claude_code_inline_prompts_are_unchanged():
     harness.check_denied("claude-code", ("--append-system-prompt", "/workspace/repo/AGENTS.md", "--system-prompt", "x"))
+
+
+def test_claude_refuses_strict_mcp_config():
+    """The harness sets it with its own --mcp-config when the manifest grants MCP services."""
+    for args in (("--strict-mcp-config",), ("--mcp-config", "x.json")):
+        with pytest.raises(ValueError, match="mcp-config"):
+            harness.check_denied("claude-code", args)

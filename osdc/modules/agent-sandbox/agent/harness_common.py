@@ -63,3 +63,13 @@ def wait_or_stop(proc: subprocess.Popen, time_limit_s: float) -> bool:
         except subprocess.TimeoutExpired:
             continue
     return True
+
+
+# The MCP gateway (mcp-gateway/gateway.py), the only MCP server a harness is given: one
+# entry per granted service, a URL and nothing else. The gateway holds the credentials.
+MCP_GATEWAY_URL = os.environ.get("MCP_GATEWAY_URL", "http://mcp-gateway.ai-sandbox.svc.cluster.local:8080")
+
+
+def mcp_url(service: str) -> str:
+    """Where a task reaches a granted MCP service, through the gateway."""
+    return f"{MCP_GATEWAY_URL}/{service}/mcp"

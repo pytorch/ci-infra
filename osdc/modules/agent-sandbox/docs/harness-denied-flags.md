@@ -14,7 +14,7 @@ its own list. This list catches mistakes. What a task must not do is up to its m
 | `--permission-mode auto` | A model approves each tool call, shell included, instead of the allow rules. `manual`, `plan`, `dontAsk` and `acceptEdits` are allowed. |
 | `--settings` | Settings can add hooks (shell commands Claude runs) and change the permission mode. |
 | `--setting-sources` | The sandbox sets `user` so the PR's own `.claude/` settings, `CLAUDE.md` and `.mcp.json` are not loaded. This flag would undo that. |
-| `--mcp-config` | An MCP server is a program Claude starts. |
+| `--mcp-config`, `--strict-mcp-config` | An MCP server is a program Claude starts. MCP services come only from the manifest's `mcp_services`, for which the harness sets both, pointing at the gateway. |
 | `--plugin-dir`, `--plugin-url` | Plugins can bring hooks and MCP servers; `--plugin-url` downloads one. |
 | `--remote-control` | Hands the session to something outside the sandbox. |
 | `--agents`, `--agent` | An agent definition can set its own permission mode, hooks and MCP servers, and this list does not look inside it. pytorch's review uses the built-in `Agent` tool, which needs neither; refused until a caller needs custom agents. |
@@ -30,8 +30,7 @@ input files there would put text from the pull request where the trusted rules g
 text forms, `--system-prompt` and `--append-system-prompt`, are not files and are allowed.
 
 Allowed on purpose: `--tools`, `--allowedTools`, `--disallowedTools`, `--max-turns`,
-`--effort`, `--add-dir`, `--append-system-prompt`, `--json-schema`,
-`--strict-mcp-config`.
+`--effort`, `--add-dir`, `--append-system-prompt`, `--json-schema`.
 
 The names were checked against `claude --help` for the version the task image pins
 (2.1.280). Check them again when that version changes.

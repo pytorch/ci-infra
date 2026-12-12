@@ -98,6 +98,14 @@ into the image in `agent/Dockerfile`. It must:
   out of the args and pass the harness one computed allowlist and one exclusion list (pi),
   before the manifest's and caller's args, where a trailing value flag or `--` cannot
   hide them.
+- **Give the task exactly its granted MCP services**, if the binary speaks MCP: with
+  `mcp_services` (from `SANDBOX_MCP_SERVICES`), write a config naming one http server per
+  service at `harness_common.mcp_url(service)`, with no header or credential, outside the
+  checkout, and make it the only config the binary reads (claude-code's `--mcp-config`
+  with `--strict-mcp-config`); without, configure none. Then add the harness to
+  `MCP_HARNESSES` in `dispatcher/manifest.py`, which refuses a grant for any other, and
+  refuse the flags that would add a server or replace the harness's config (claude-code's
+  `--mcp-config` and `--strict-mcp-config`).
 
 Tests in `agent/test_<name>_harness.py` against a fake binary that records its argv, cwd,
 env and stdin and prints events, as `test_claude_harness.py` and `test_pi_harness.py` do.
