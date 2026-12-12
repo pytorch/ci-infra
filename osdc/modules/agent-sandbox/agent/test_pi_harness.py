@@ -657,3 +657,87 @@ def test_a_trailing_append_comes_back_as_an_error(tmp_path, monkeypatch, dirs):
     fake_pi(tmp_path, monkeypatch, "raise SystemExit('must not run')\n")
     result = pi_harness.run("t", ["--append-system-prompt"], MODEL, time_limit_s=60)
     assert result["errors"]["harness"] == "--append-system-prompt needs a value"
+
+
+# --- MCP ----------------------------------------------------------------------------------
+
+GATEWAY = "http://mcp-gateway.ai-sandbox.svc.cluster.local:8080"
+
+
+def _copying_pi(tmp_path, monkeypatch):
+    """A pi that copies its agent dir's mcp.json (gone after the run) next to the record."""
+    copy = tmp_path / "copied-mcp.json"
+    record = fake_pi(
+        tmp_path,
+        monkeypatch,
+        "mcp = os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'mcp.json')\n"
+        f"if os.path.exists(mcp): open({str(copy)!r}, 'w').write(open(mcp).read())\n"
+        "reply('ok')\n",
+    )
+    return record, copy
+
+
+def test_mcp_json_only_with_a_grant(tmp_path, monkeypatch, dirs):
+    record, copy = _copying_pi(tmp_path, monkeypatch)
+    result = pi_harness.run("t", [], MODEL, time_limit_s=60, mcp_services=("github",))
+    assert result["errors"] == {}
+    argv = json.loads(record.read_text())["argv"]
+    assert "--no-mcp" not in argv
+    assert json.loads(copy.read_text()) == {
+        "autoEnableCodemode": False,
+        "mcpServers": {"github": {"type": "http", "url": f"{GATEWAY}/github/mcp", "exposure": "direct"}},
+    }
+
+    copy.unlink()
+    pi_harness.run("t", [], MODEL, time_limit_s=60)
+    assert "--no-mcp" in json.loads(record.read_text())["argv"]
+    assert not copy.exists()
+
+
+def test_mcp_tools_are_allowed_explicitly(tmp_path, monkeypatch, dirs):
+    record, _ = _copying_pi(tmp_path, monkeypatch)
+    pi_harness.run("t", ["--tools", "read"], MODEL, time_limit_s=60, mcp_services=("github",))
+    argv = json.loads(record.read_text())["argv"]
+    assert argv[argv.index("--tools") + 1] == "read,mcp__github__*"
+    assert {"codemode", "tool_search"} <= set(argv[argv.index("--exclude-tools") + 1].split(","))
+
+
+def test_a_manifest_exclusion_removes_one_mcp_tool(tmp_path, monkeypatch, dirs):
+    record, _ = _copying_pi(tmp_path, monkeypatch)
+    args = ["--exclude-tools", "mcp__github__search_issues"]
+    pi_harness.run("t", args, MODEL, time_limit_s=60, mcp_services=("github",))
+    argv = json.loads(record.read_text())["argv"]
+    assert "mcp__github__search_issues" in argv[argv.index("--exclude-tools") + 1].split(",")
+
+
+@pytest.mark.parametrize("tools", ["*", "codemode,read", "tool_search"])
+def test_codemode_cannot_be_brought_back(tools):
+    allowed, excluded, _ = pi_harness.effective_tools(["--tools", tools], schema=False, mcp_services=("github",))
+    assert {"codemode", "tool_search"} <= set(excluded)
+    assert "codemode" not in allowed
+    assert "tool_search" not in allowed
+
+
+def test_without_a_grant_no_mcp_tools():
+    allowed, excluded, _ = pi_harness.effective_tools([], schema=False)
+    assert not any(t.startswith("mcp__") for t in allowed)
+    assert "codemode" not in excluded
+
+
+def test_the_mcp_json_holds_urls_only(tmp_path, monkeypatch, dirs):
+    _, copy = _copying_pi(tmp_path, monkeypatch)
+    pi_harness.run("t", [], MODEL, time_limit_s=60, mcp_services=("github", "grafana"))
+    text = copy.read_text()
+    assert set(json.loads(text)["mcpServers"]) == {"github", "grafana"}
+    for credential_like in ("headers", "Authorization", "Bearer", "${", "auth"):
+        assert credential_like not in text
+
+
+def test_an_mcp_tool_used_is_inside_the_allowlist(tmp_path, monkeypatch, dirs):
+    fake_pi(
+        tmp_path,
+        monkeypatch,
+        "system('read', 'mcp__github__issue_read')\ntool('mcp__github__issue_read')\nreply('ok')\n",
+    )
+    result = pi_harness.run("t", ["--tools", "read"], MODEL, time_limit_s=60, mcp_services=("github",))
+    assert result["errors"] == {}

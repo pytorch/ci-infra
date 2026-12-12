@@ -71,7 +71,7 @@ HARNESSES = frozenset({"builtin", "claude-code", "pi"})
 MCP_SERVICES = {"github": frozenset({"issues", "pull_requests", "repos"})}
 # Harnesses that configure MCP from a grant. A grant for any other is refused rather than
 # ignored; builtin never gets MCP.
-MCP_HARNESSES: frozenset[str] = frozenset({"claude-code"})
+MCP_HARNESSES: frozenset[str] = frozenset({"claude-code", "pi"})
 MAX_MCP_REPOS = 16
 TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
 MAX_TRUSTED_FILES = 16
