@@ -685,6 +685,8 @@ and `--skill` only with a path under `/home/sandbox` (the manifest's trusted fil
 refuses any argument starting with `@`, which pi reads as a file to attach, and a bare
 `--`, after which pi reads everything as the prompt.
 
+To add another harness, follow [docs/adding-a-harness.md](docs/adding-a-harness.md).
+
 ## Writes: proposed in the sandbox, applied outside it
 
 The agent never writes. When its manifest lists `capabilities.effects`, the agent gets a
