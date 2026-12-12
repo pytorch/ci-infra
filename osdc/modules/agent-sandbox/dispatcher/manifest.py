@@ -65,6 +65,14 @@ DEFAULT_SIZE = "l-x86iavx512-6-11"
 MAX_DEADLINE_S = 2100
 # The agent harness a task runs (sandbox.harness): the built-in loop, Claude Code or pi.
 HARNESSES = frozenset({"builtin", "claude-code", "pi"})
+# MCP services a manifest may grant (sandbox.mcp_services), each with the toolsets its
+# server is deployed with: a grant may name only those (github: github-mcp-server.yaml's
+# --toolsets). They reach a task only through the MCP gateway (mcp-gateway/).
+MCP_SERVICES = {"github": frozenset({"issues", "pull_requests", "repos"})}
+# Harnesses that configure MCP from a grant. A grant for any other is refused rather than
+# ignored; builtin never gets MCP.
+MCP_HARNESSES: frozenset[str] = frozenset()
+MAX_MCP_REPOS = 16
 TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
 MAX_TRUSTED_FILES = 16
 # The triggers a delegating manifest may admit: events only someone with write access to
@@ -91,6 +99,16 @@ class InputLimits:
     max_count: int = 32
     max_bytes: int = 1024 * 1024  # one file
     max_total_bytes: int = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class McpService:
+    """An MCP service a manifest grants (sandbox.mcp_services): its name, the repositories
+    its credential is minted for, and the toolsets the gateway allows."""
+
+    name: str
+    repos: tuple[str, ...]
+    toolsets: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -167,6 +185,8 @@ class Manifest:
     # the caller's (sandbox.harness_args).
     harness: str = "builtin"
     harness_args: tuple[str, ...] = ()
+    # MCP services its tasks may use through the gateway (sandbox.mcp_services).
+    mcp_services: tuple[McpService, ...] = ()
     # The sandbox size its tasks run on; the dispatcher refuses to start if it has no pool.
     size: str = DEFAULT_SIZE
 
@@ -224,6 +244,34 @@ def _string_list(value, where: str, pattern: re.Pattern | None = None, allow_emp
     if len(set(items)) != len(items):
         raise ManifestError(f"{where}: duplicate entries")
     return items
+
+
+def _mcp_services(value, where: str, harness: str) -> tuple[McpService, ...]:
+    """sandbox.mcp_services: a mapping of service name to {repos, toolsets}. Every service
+    known, its toolsets within its ceiling, and its repos one owner's: a GitHub App token
+    covers one installation, that is one owner."""
+    if not isinstance(value, dict) or not value:
+        raise ManifestError(f"{where}: expected a mapping of service name to its grant")
+    if harness not in MCP_HARNESSES:
+        raise ManifestError(f"{where}: the {harness} harness has no MCP support")
+    services = []
+    for name, grant in value.items():
+        if name not in MCP_SERVICES:
+            raise ManifestError(f"{where}: unknown MCP service {name!r}; known are {sorted(MCP_SERVICES)}")
+        region = _mapping(grant, f"{where}.{name}", {"repos", "toolsets"}, {"repos", "toolsets"})
+        repos = _string_list(region["repos"], f"{where}.{name}.repos", REPO_RE)
+        if len(repos) > MAX_MCP_REPOS:
+            raise ManifestError(f"{where}.{name}.repos: at most {MAX_MCP_REPOS} repositories")
+        if len({r.split("/")[0].lower() for r in repos}) > 1:
+            raise ManifestError(f"{where}.{name}.repos: must share one owner (one GitHub App installation)")
+        toolsets = _string_list(region["toolsets"], f"{where}.{name}.toolsets")
+        outside = sorted(set(toolsets) - MCP_SERVICES[name])
+        if outside:
+            raise ManifestError(
+                f"{where}.{name}.toolsets: {outside} outside the {name} ceiling {sorted(MCP_SERVICES[name])}"
+            )
+        services.append(McpService(name, tuple(repos), tuple(toolsets)))
+    return tuple(services)
 
 
 def _client_repo(entry, where: str) -> ClientRepo:
@@ -382,6 +430,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             "deadline_seconds",
             "harness",
             "harness_args",
+            "mcp_services",
             "size",
         },
         {"repos"},
@@ -409,6 +458,10 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
     except ValueError as exc:
         raise ManifestError(f"{where}: {exc}") from None
 
+    mcp_services: tuple[McpService, ...] = ()
+    if "mcp_services" in sandbox:
+        mcp_services = _mcp_services(sandbox["mcp_services"], f"{name}.sandbox.mcp_services", harness_name)
+
     effects: tuple[EffectSpec, ...] = ()
     if "capabilities" in top:
         caps = _mapping(top["capabilities"], f"{name}.capabilities", {"effects"}, {"effects"})
@@ -434,6 +487,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
         deadline_s=deadline,
         harness=harness_name,
         harness_args=harness_args,
+        mcp_services=mcp_services,
         size=size,
     )
 

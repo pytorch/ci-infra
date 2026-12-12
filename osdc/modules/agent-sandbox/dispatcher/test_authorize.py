@@ -413,3 +413,14 @@ def test_a_builtin_manifest_without_harness_args_has_none():
 def test_a_flag_the_harness_refuses_is_denied():
     with pytest.raises(Denied, match="--dangerously-skip-permissions"):
         authorize_fn(claims(), request(harness_args=("--dangerously-skip-permissions",)), _claude_code_manifests())
+
+
+def test_the_grant_carries_mcp_services():
+    services = (manifest.McpService("github", ("pytorch/pytorch",), ("issues",)),)
+    m = dataclasses.replace(MANIFESTS["ciforge-experiments"], harness="claude-code", mcp_services=services)
+    grant = authorize_fn(claims(), request(), {**MANIFESTS, m.name: m})
+    assert grant.mcp_services == services
+
+
+def test_a_grant_without_mcp_services_has_none():
+    assert authorize_fn(claims(), request(), MANIFESTS).mcp_services == ()

@@ -443,3 +443,62 @@ def test_a_deadline_out_of_range_is_an_error(value):
 
 def test_the_pr_review_manifest_allows_the_review_its_35_minutes():
     assert manifest.load_dir(CAPABILITIES)["ciforge-pr-review"].deadline_s == 2100
+
+
+# --- MCP services --------------------------------------------------------------------------
+
+
+def _with_mcp(services, harness="claude-code"):
+    document = mutated("sandbox.harness", harness)
+    document["sandbox"]["mcp_services"] = services
+    return document
+
+
+GITHUB_GRANT = {"github": {"repos": ["pytorch/pytorch"], "toolsets": ["issues", "repos"]}}
+
+
+def test_mcp_services_loads(monkeypatch):
+    monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
+    m = manifest.parse(_with_mcp(GITHUB_GRANT), "example")
+    assert m.mcp_services == (manifest.McpService("github", ("pytorch/pytorch",), ("issues", "repos")),)
+
+
+def test_mcp_services_default_to_none():
+    assert manifest.parse(GOOD, "example").mcp_services == ()
+
+
+def test_the_github_ceiling():
+    assert manifest.MCP_SERVICES["github"] == frozenset({"issues", "pull_requests", "repos"})
+
+
+@pytest.mark.parametrize(
+    ("services", "message"),
+    [
+        ({"gitlab": {"repos": ["a/b"], "toolsets": ["issues"]}}, "unknown MCP service"),
+        ({"github": {"repos": ["a/b"], "toolsets": ["actions"]}}, "outside"),
+        ({"github": {"repos": ["a/b"], "toolsets": []}}, "toolsets"),
+        ({"github": {"repos": [], "toolsets": ["issues"]}}, "repos"),
+        ({"github": {"repos": ["not-a-repo"], "toolsets": ["issues"]}}, "repos"),
+        ({"github": {"repos": [f"a/r{i}" for i in range(17)], "toolsets": ["issues"]}}, "16"),
+        ({"github": {"repos": ["a/b", "c/d"], "toolsets": ["issues"]}}, "one owner"),
+        ({"github": {"repos": ["a/b"], "toolsets": ["issues"], "extra": 1}}, "unknown key"),
+        ({"github": {"toolsets": ["issues"]}}, "repos"),
+        ({}, "mcp_services"),
+        (["github"], "mcp_services"),
+    ],
+)
+def test_mcp_services_refusals(monkeypatch, services, message):
+    monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
+    with pytest.raises(ManifestError, match=message):
+        manifest.parse(_with_mcp(services), "example")
+
+
+@pytest.mark.parametrize("harness", ["pi", "builtin"])
+def test_mcp_services_need_a_harness_with_mcp(monkeypatch, harness):
+    monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
+    with pytest.raises(ManifestError, match="has no MCP support"):
+        manifest.parse(_with_mcp(GITHUB_GRANT, harness=harness), "example")
+
+
+def test_no_harness_has_mcp_yet():
+    assert not manifest.MCP_HARNESSES

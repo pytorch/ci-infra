@@ -92,6 +92,9 @@ class Grant:
     # The input file the task reads as its prompt instead of `task` (/run `task_file`),
     # or empty. http_api checks it was sent with the request.
     task_file: str = ""
+    # MCP services the task may use through the gateway, from the manifest
+    # (sandbox.mcp_services); the dispatcher registers the task with the gateway for them.
+    mcp_services: tuple = ()
 
     @property
     def owner(self) -> str:
@@ -274,6 +277,7 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         # The manifest's first: a caller's last flag cannot take one of them as its value,
         # and Claude Code adds up repeated --disallowedTools, so a caller cannot undo them.
         harness_args=manifest.harness_args + harness_args,
+        mcp_services=manifest.mcp_services,
         manifest_sha=sha,
         size=manifest.size,
     )
