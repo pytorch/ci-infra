@@ -1,0 +1,329 @@
+"""Run pi as the task's agent, for a manifest whose sandbox.harness is pi.
+
+pi (github.com/earendil-works/pi) runs with every source of configuration off but the ones
+this harness names, from /workspace, so nothing in the checkout or the input files can
+configure it. It reaches Bedrock through the sigv4 proxy: a models.json in a config
+directory of its own points the amazon-bedrock provider at the proxy, and pi signs with
+placeholder keys the proxy replaces, so the pod holds no AWS credential.
+
+The tool allowlist is the last --tools among the manifest's and the caller's args (the
+defaults without one), less every tool any --exclude-tools names; both take names or
+patterns (*). The harness takes every tool flag out of the args and passes pi one final
+--tools and one --exclude-tools with every exclusion, which pi applies after --tools, so a
+caller cannot bring back a tool the manifest excluded, even with `--tools "*"`. They go
+before the manifest's and caller's args, so nothing appended can hide them (pi reads
+everything after `--` as the prompt, and a value flag takes the next word whatever it
+is), and a bare `--` or a `+name`/`-name` entry (pi's edits to its own defaults, which
+include bash) is refused. pi's raw event stream is kept in outputs/trace.jsonl, named to
+sort after the files readers need; the task result carries the last reply, usage, and
+what went wrong.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import subprocess
+import tempfile
+import threading
+
+import harness_common
+
+PI_BIN = os.environ.get("PI_BIN", "/opt/pi/node_modules/.bin/pi")
+# pi starts here: the checkout (repo/) and the inputs (inputs/) are below it, so the model
+# can name them relatively, but neither is pi's working directory or an ancestor of it.
+WORK_DIR = os.environ.get("SANDBOX_WORK_DIR", "/workspace")
+OUTPUTS_DIR = os.environ.get("SANDBOX_OUTPUTS_DIR", "/workspace/outputs")
+# Where the per-run config directory goes: outside /workspace and the home directory,
+# which holds the trusted files.
+CONFIG_PARENT = os.environ.get("PI_CONFIG_PARENT", "/tmp")
+TRUSTED_ROOT = "/home/sandbox"
+SIGV4_PROXY = os.environ.get("SIGV4_PROXY", "sigv4-proxy.ai-sandbox.svc.cluster.local:8080")
+REGION = os.environ.get("AWS_REGION", "us-east-1")
+
+# Sorts after execution.json and structured_output.json: the dispatcher collects outputs in
+# name order up to the manifest's cap, and the raw stream is the largest and least needed.
+EVENTS_FILE = "trace.jsonl"
+DEFAULT_TOOLS = ("read", "grep", "find", "ls")
+TOOL_FLAGS = frozenset({"--tools", "-t"})
+EXCLUDE_FLAGS = frozenset({"--exclude-tools", "-xt"})
+# Every source of extensions, skills, templates, themes, context files, MCP servers and
+# sessions is off; pi loads only what the harness passes it.
+ISOLATION = (
+    "--no-approve",
+    "--no-extensions",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-themes",
+    "--no-context-files",
+    "--no-mcp",
+    "--no-session",
+)
+# pi refuses to call Bedrock without AWS keys set, whatever AWS_BEDROCK_SKIP_AUTH says. These
+# sign nothing: the proxy re-signs every request with its own role.
+PLACEHOLDER_KEY_ID = "AKIASANDBOXPLACEHOLDER"
+PLACEHOLDER_SECRET = "sandbox-placeholder-the-proxy-signs"  # noqa: S105 - not a credential
+LIST_MODELS_TIMEOUT_S = 60
+
+
+def _tool_names(flag: str, value: str) -> list[str]:
+    """A comma list as pi reads it: trimmed, empty items dropped, each name once. ValueError
+    for a `+name`/`-name` entry, which pi reads as an edit to its own default tools."""
+    names: list[str] = []
+    for name in (part.strip() for part in value.split(",")):
+        if name.startswith(("+", "-")):
+            raise ValueError(f"{flag} takes tool names, not {name!r}")
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _matches(tool: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatchcase(tool, p) for p in patterns)
+
+
+def effective_tools(args: list[str], schema: bool) -> tuple[list[str], list[str], list[str]]:
+    """(the tool allowlist, every exclusion, `args` without any tool flag). The last
+    --tools/-t wins, the defaults without one; every tool an --exclude-tools/-xt names, from
+    any of them, is excluded, and entries it matches are dropped from the allowlist;
+    submit_result is added with a result schema. ValueError for a tool flag with no value."""
+    tools: list[str] | None = None
+    excluded: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--":
+            raise ValueError("harness args may not contain '--': pi would read the rest as the prompt")
+        name, eq, inline = args[i].partition("=")
+        if name in TOOL_FLAGS or name in EXCLUDE_FLAGS:
+            if eq:
+                value = inline
+            elif i + 1 < len(args):
+                i += 1
+                value = args[i]
+            else:
+                raise ValueError(f"{name} needs a value")
+            if name in TOOL_FLAGS:
+                tools = _tool_names(name, value)
+            else:
+                excluded.extend(t for t in _tool_names(name, value) if t not in excluded)
+        else:
+            rest.append(args[i])
+        i += 1
+    allowed = [t for t in (list(DEFAULT_TOOLS) if tools is None else tools) if not _matches(t, excluded)]
+    if schema:
+        allowed.append("submit_result")
+    return allowed, excluded, rest
+
+
+def build_command(
+    prompt_path: str, args: list[str], model: str, tools: list[str], excluded: list[str] = ()
+) -> list[str]:
+    """pi in JSON mode with every source of configuration off, on the manifest's model, the
+    one --tools and, with exclusions, the one --exclude-tools, then the args (tool flags
+    already taken out). Options end (`--`) before the prompt, which is attached from a
+    file, so the task text is never an argument."""
+    return [
+        PI_BIN,
+        "--mode",
+        "json",
+        *ISOLATION,
+        "--provider",
+        "amazon-bedrock",
+        "--model",
+        model,
+        "--tools",
+        ",".join(tools),
+        *(("--exclude-tools", ",".join(excluded)) if excluded else ()),
+        *args,
+        "--",
+        f"@{prompt_path}",
+    ]
+
+
+def harness_env(base: dict[str, str], config_dir: str) -> dict[str, str]:
+    """The process environment: pi's config in `config_dir`, Bedrock through the proxy with
+    placeholder keys, and no calls home. Any real AWS variable in `base` is dropped."""
+    env = {k: v for k, v in base.items() if not k.startswith("AWS_")}
+    env.update(
+        {
+            "PI_CODING_AGENT_DIR": config_dir,
+            "AWS_BEDROCK_SKIP_AUTH": "1",
+            "AWS_BEDROCK_FORCE_HTTP1": "1",
+            "AWS_ACCESS_KEY_ID": PLACEHOLDER_KEY_ID,
+            "AWS_SECRET_ACCESS_KEY": PLACEHOLDER_SECRET,
+            "AWS_REGION": REGION,
+            "PI_OFFLINE": "1",
+            "PI_TELEMETRY": "0",
+            "PI_SKIP_VERSION_CHECK": "1",
+        }
+    )
+    return env
+
+
+def write_config(config_dir: str) -> None:
+    """models.json: the amazon-bedrock provider at the proxy. pi keeps its built-in models
+    for a provider entry that sets only baseUrl, and sends ConverseStream there over
+    HTTP/1.1 (AWS_BEDROCK_FORCE_HTTP1)."""
+    with open(os.path.join(config_dir, "models.json"), "w") as f:
+        json.dump({"providers": {"amazon-bedrock": {"baseUrl": f"http://{SIGV4_PROXY}"}}}, f)
+
+
+def model_known(model: str, env: dict[str, str]) -> bool:
+    """Whether pi lists `model` for amazon-bedrock. pi only warns on an unknown --model and
+    runs another, so an unknown one must stop the task instead."""
+    listed = subprocess.run(
+        [PI_BIN, *ISOLATION, "--list-models", model],
+        cwd=WORK_DIR,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=LIST_MODELS_TIMEOUT_S,
+        check=False,
+    )
+    return any(line.split()[:2] == ["amazon-bedrock", model] for line in listed.stdout.splitlines())
+
+
+def _text(message: dict) -> str:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str))
+
+
+def _number(value) -> float:
+    return value if isinstance(value, int | float) and not isinstance(value, bool) else 0
+
+
+def summarize(events: list[dict]) -> dict:
+    """What the run said, from pi's events: the replies, the tools offered and used."""
+    replies = [
+        e["message"]
+        for e in events
+        if e.get("type") == "message_end"
+        and isinstance(e.get("message"), dict)
+        and e["message"].get("role") == "assistant"
+    ]
+    declared: set[str] = set()
+    for e in events:
+        message = e.get("message")
+        if e.get("type") == "message_end" and isinstance(message, dict) and message.get("role") == "system":
+            declared.update(t["name"] for t in message.get("toolsAdded") or [] if isinstance(t, dict) and "name" in t)
+    used = {
+        e["toolName"]
+        for e in events
+        if e.get("type") == "tool_execution_end" and not e.get("isError") and isinstance(e.get("toolName"), str)
+    }
+    usages = [r.get("usage") if isinstance(r.get("usage"), dict) else {} for r in replies]
+    return {
+        "replies": replies,
+        "tools": declared | used,
+        "turns": len(replies),
+        "input_tokens": sum(_number(u.get("input")) for u in usages),
+        "output_tokens": sum(_number(u.get("output")) for u in usages),
+        "cost_usd": sum(_number((u.get("cost") or {}).get("total")) for u in usages if isinstance(u.get("cost"), dict)),
+    }
+
+
+def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
+    """Run pi once and return the task-result fields. Never raises for a failed run: bad
+    args, an unknown model, a non-zero exit, a failed model call, a tool outside the
+    allowlist or the deadline come back in errors.harness. OSError when pi cannot start."""
+    result: dict = {"report": "", "harness": {}, "errors": {}}
+    try:
+        tools, excluded, rest = effective_tools(args, schema=False)
+    except ValueError as exc:
+        result["errors"]["harness"] = str(exc)
+        return result
+
+    with tempfile.TemporaryDirectory(prefix="pi-", dir=CONFIG_PARENT) as config_dir:
+        write_config(config_dir)
+        env = harness_env(dict(os.environ), config_dir)
+        try:
+            known = model_known(model, env)
+        except subprocess.TimeoutExpired:
+            result["errors"]["harness"] = f"pi --list-models took longer than {LIST_MODELS_TIMEOUT_S}s"
+            return result
+        if not known:
+            result["errors"]["harness"] = f"pi does not know the model amazon-bedrock/{model}"
+            return result
+        prompt_path = os.path.join(config_dir, "task.md")
+        with open(prompt_path, "w") as f:
+            f.write(task)
+
+        os.makedirs(OUTPUTS_DIR, exist_ok=True)
+        events: list[dict] = []
+        stderr_tail = bytearray()
+
+        def read_stdout(stream, sink):
+            for line in stream:
+                sink.write(line)
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # a line cut short when the run was stopped, or not an event
+                if isinstance(event, dict) and event.get("type") in ("message_end", "tool_execution_end"):
+                    events.append(event)
+
+        def read_stderr(stream):
+            for chunk in iter(lambda: stream.read(4096), b""):
+                stderr_tail.extend(chunk)
+                del stderr_tail[: -harness_common.MAX_STDERR_BYTES]
+
+        with open(os.path.join(OUTPUTS_DIR, EVENTS_FILE), "wb") as sink:
+            # Its own process group, so stopping it at the deadline stops whatever it started
+            # too. stdin closed: pi reads an open stdin as more prompt and waits on it.
+            proc = subprocess.Popen(
+                build_command(prompt_path, rest, model, tools, excluded),
+                cwd=WORK_DIR,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            readers = [
+                threading.Thread(target=read_stdout, args=(proc.stdout, sink), daemon=True),
+                threading.Thread(target=read_stderr, args=(proc.stderr,), daemon=True),
+            ]
+            for reader in readers:
+                reader.start()
+            timed_out = harness_common.wait_or_stop(proc, time_limit_s)
+            for reader in readers:
+                reader.join(timeout=harness_common.KILL_GRACE_S)
+
+    summary = summarize(events)
+    result["harness"] = {
+        "exit_code": proc.returncode,
+        "turns": summary["turns"],
+        "input_tokens": summary["input_tokens"],
+        "output_tokens": summary["output_tokens"],
+        "cost_usd": summary["cost_usd"],
+    }
+    last = summary["replies"][-1] if summary["replies"] else None
+    if last is not None:
+        report, cut = harness_common.bounded_report(_text(last))
+        result["report"] = report
+        if cut:
+            result["report_truncated"] = True
+
+    outside = sorted(t for t in summary["tools"] if not _matches(t, tools) or _matches(t, excluded))
+    stderr = stderr_tail.decode(errors="replace").strip()
+    if timed_out:
+        error = f"stopped at the deadline, after {time_limit_s:.0f}s"
+    elif proc.returncode:
+        error = f"pi exited {proc.returncode}: {stderr}"
+    elif last is None:
+        error = "pi exited 0 without a reply"
+    elif last.get("stopReason") in ("error", "aborted"):
+        # pi exits 0 when the provider call fails (auth, throttling, model access).
+        error = f"model call failed ({last['stopReason']}): {last.get('errorMessage') or 'no message'}"
+    elif outside:
+        error = f"tools outside the allowlist were declared or used: {' '.join(outside)}"
+    else:
+        error = ""
+    if error:
+        result["errors"]["harness"] = error
+    return result
