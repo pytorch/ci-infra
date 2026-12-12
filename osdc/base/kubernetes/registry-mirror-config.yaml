@@ -285,8 +285,8 @@ spec:
         - operator: Exists
 
       # Linux-only: this writes containerd mirror config, which is Linux-specific.
-      # Windows nodes can't run it (and are guarded by the Windows NodePool's
-      # os=windows taint anyway); they get their own mirror config from
+      # Windows nodes can't run it, so it is kept off them by the nodeSelector
+      # below; they get their own mirror config from
       # modules/nodepools-windows/kubernetes/registry-mirror-windows.yaml.
       nodeSelector:
         kubernetes.io/os: linux

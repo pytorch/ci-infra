@@ -36,14 +36,21 @@ source "$OSDC_UPSTREAM/scripts/kubectl-apply.sh"
 
 CFG="$OSDC_UPSTREAM/scripts/cluster-config.py"
 
-# --- Per-cluster kill switch ---
-# Some clusters can't run NLD: its Corefile binds the IPv6 ULA fd00::10, so an
-# IPv4-only cluster (e.g. the Windows cluster, where Windows containers/CNI
-# can't do IPv6) is incompatible. Skip the whole deploy when disabled; kubelet
-# still points pods at the kube-dns IP, so DNS falls straight through to
-# CoreDNS. Default true so existing IPv6 clusters are unaffected.
-ENABLED=$(uv run "$CFG" "$CLUSTER" nodelocaldns.enabled "true")
-if [[ "$ENABLED" != "true" ]]; then
+# --- Per-cluster gate ---
+# NLD binds the IPv6 ULA fd00::10, so non-IPv6 clusters are auto-skipped
+# (kubelet still points pods at the kube-dns IP). nodelocaldns.enabled
+# overrides: set it to true to force-on a non-IPv6 cluster, or false to
+# suppress NLD on an IPv6 one.
+IP_FAMILY=$(uv run "$CFG" "$CLUSTER" base.ip_family "ipv6")
+ENABLED=$(uv run "$CFG" "$CLUSTER" nodelocaldns.enabled "")
+if [[ "$IP_FAMILY" != "ipv6" ]]; then
+  if [[ "$ENABLED" != "true" ]]; then
+    echo "→ NodeLocal DNSCache: skipping cluster $CLUSTER (base.ip_family=$IP_FAMILY, NLD is IPv6-only)."
+    echo "  Set nodelocaldns.enabled: true to override."
+    exit 0
+  fi
+  echo "→ NodeLocal DNSCache: explicitly enabled for non-IPv6 cluster $CLUSTER."
+elif [[ "$ENABLED" == "false" ]]; then
   echo "→ NodeLocal DNSCache: disabled for cluster $CLUSTER (nodelocaldns.enabled=false), skipping."
   exit 0
 fi

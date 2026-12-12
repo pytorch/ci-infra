@@ -672,10 +672,9 @@ clusters:
       pdb_enabled: false
       pdb_min_available: 0
     nodelocaldns:
-      # Skip NLD: it binds the IPv6 ULA fd00::10 and this cluster is IPv4-only
-      # (Windows containers/CNI can't do IPv6). It only ever runs on the Linux
-      # base node anyway, so there's nothing to cache for the Windows workload.
-      enabled: false
+      # NLD is automatically skipped on this cluster because base.ip_family=ipv4
+      # (NLD is IPv6-only — its Corefile binds fd00::10).
+      # kubelet still points pods at the kube-dns ClusterIP, so nothing to do.
     node_compactor:
       # Single t3a.large base node can't fit its 2 CPU / 4Gi request; Karpenter
       # WhenEmpty consolidation is enough at this size (same as lf-dev-aws-ue1).
@@ -684,7 +683,7 @@ clusters:
       enabled: true
       # Karpenter (modules below) provisions Windows nodes on demand from the
       # pre-baked AMI and scales back to 0 when idle. ami_family is the Karpenter
-      # EC2NodeClass family (Windows2019/Windows2022/Windows2025, validated by
+      # EC2NodeClass family (Windows2022, validated by
       # cluster-config.py); ami_id is the baked image (NVIDIA WDDM driver + 200GB root).
       ami_family: Windows2022
       ami_id: ami-01485b0d0736fef90

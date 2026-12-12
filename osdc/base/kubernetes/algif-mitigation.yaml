@@ -128,8 +128,8 @@ spec:
         - operator: Exists
 
       # Linux-only: this mitigates a Linux kernel CVE via a Linux image. Every
-      # Linux node needs it; Windows nodes can't run it (and are guarded by the
-      # Windows NodePool's os=windows taint anyway).
+      # Linux node needs it; Windows nodes can't run it, so it is kept off them
+      # by the nodeSelector below.
       nodeSelector:
         kubernetes.io/os: linux
 
