@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import effects
 import handoff
 import kube
+import mcp_gateway
 import outputs
 import sandboxd
 import sandboxd_files
@@ -85,6 +86,9 @@ def _run_to_completion(
     except (kube.ApiError, OSError) as exc:
         return {}, {"dispatch": str(exc)}, []
 
+    mcp_registered = False
+    stop_resending = threading.Event()
+    resending = None
     try:
         pod_ip = None
         while pod_ip is None:
@@ -97,6 +101,18 @@ def _run_to_completion(
                 pod_ip = detail
             else:
                 time.sleep(POLL_INTERVAL_S)
+
+        # The MCP gateway knows a task by its pod IP, so it hears of it now that the pod
+        # is known and before the task starts; a registration it refuses fails the task
+        # here, with the gateway's reason (mcp_gateway.py).
+        if grant.mcp_services:
+            expires_at = int(time.time() + (deadline - time.monotonic())) + kube.CLAIM_GRACE_S
+            mcp_registered = True
+            try:
+                mcp_gateway.register(task_id, pod_ip, grant.mcp_services, expires_at)
+            except mcp_gateway.GatewayError as exc:
+                return {}, {"dispatch": f"MCP gateway: {exc}"}, []
+            resending = mcp_gateway.keep_registered(task_id, pod_ip, grant.mcp_services, expires_at, stop_resending)
 
         # Before the task starts, through sandboxd's file API: the task reads them as files,
         # never as env, so they are not bound by env limits or visible in the process list.
@@ -128,6 +144,13 @@ def _run_to_completion(
     except (kube.ApiError, sandboxd.SandboxdError, OSError) as exc:
         return {}, {"dispatch": str(exc)}, []
     finally:
+        if mcp_registered:
+            stop_resending.set()
+            # A re-send already in flight would register the task again after the removal;
+            # let it finish first (each pod's call is bounded by mcp_gateway.TIMEOUT_S).
+            if resending is not None:
+                resending.join(timeout=2 * mcp_gateway.TIMEOUT_S)
+            mcp_gateway.unregister(task_id)
         kube.delete_claim(task_id)
 
 

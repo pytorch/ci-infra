@@ -190,6 +190,14 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    # The MCP gateway's admin port, to register MCP-granted tasks with every gateway pod.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mcp-gateway
+      ports:
+        - protocol: TCP
+          port: 8081
 
 ---
 # Task pod ingress: sandboxd's process API (:9090) and file API (:8080), from the

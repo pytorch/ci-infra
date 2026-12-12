@@ -199,6 +199,8 @@ def task_env(grant, deadline: int) -> dict[str, str]:
         # Empty for the built-in agent, so task.py drops both like the other empties.
         "SANDBOX_HARNESS": "" if grant.harness == "builtin" else grant.harness,
         "SANDBOX_HARNESS_ARGS": json.dumps(list(grant.harness_args)) if grant.harness_args else "",
+        # The MCP services the task may use through the gateway, by name; empty without.
+        "SANDBOX_MCP_SERVICES": ",".join(s.name for s in grant.mcp_services),
     }
 
 
