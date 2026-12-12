@@ -178,6 +178,8 @@ class TestTfvars:
         assert '-var="eks_version=1.35"' in out
         # coredns.replicas not set anywhere — falls back to hardcoded default 6
         assert '-var="coredns_replicas=6"' in out
+        # ip_family not set anywhere — falls back to hardcoded default ipv6
+        assert '-var="ip_family=ipv6"' in out
 
     def test_coredns_replicas_from_defaults(self, capsys):
         cluster_cfg = {
@@ -251,6 +253,71 @@ class TestTfvars:
         cluster_config.tfvars("c", cluster_cfg, defaults)
         out = capsys.readouterr().out.strip()
         assert '-var="eks_version=1.30"' in out
+
+    def test_ip_family_from_defaults(self, capsys):
+        cluster_cfg = {
+            "cluster_name": "c",
+            "region": "r",
+        }
+        defaults = {"ip_family": "ipv6"}
+        cluster_config.tfvars("c", cluster_cfg, defaults)
+        out = capsys.readouterr().out.strip()
+        assert '-var="ip_family=ipv6"' in out
+
+    def test_ip_family_cluster_override_ipv4(self, capsys):
+        cluster_cfg = {
+            "cluster_name": "c",
+            "region": "r",
+            "base": {"ip_family": "ipv4"},
+        }
+        defaults = {"ip_family": "ipv6"}
+        cluster_config.tfvars("c", cluster_cfg, defaults)
+        out = capsys.readouterr().out.strip()
+        assert '-var="ip_family=ipv4"' in out
+
+    def test_windows_support_enabled(self, capsys):
+        cluster_cfg = {
+            "cluster_name": "c",
+            "region": "r",
+            "base": {"ip_family": "ipv4"},
+            "windows": {
+                "enabled": True,
+                "ami_family": "Windows2022",
+                "ami_id": "ami-07147e3800db75bf2",
+            },
+        }
+        cluster_config.tfvars("c", cluster_cfg, {})
+        out = capsys.readouterr().out.strip()
+        assert '-var="enable_windows_support=true"' in out
+        # The AMI id/family are consumed by nodepools-windows/deploy.sh directly
+        # from clusters.yaml, not emitted as -var.
+        assert "windows_ami_id" not in out
+        assert "windows_ami_family" not in out
+
+    def test_windows_unknown_ami_family_exits_1(self, capsys):
+        cluster_cfg = {
+            "cluster_name": "c",
+            "region": "r",
+            "base": {"ip_family": "ipv4"},
+            "windows": {"enabled": True, "ami_family": "WINDOWS_FULL_2022_x86_64"},
+        }
+        with pytest.raises(SystemExit) as exc:
+            cluster_config.tfvars("c", cluster_cfg, {})
+        assert exc.value.code == 1
+        assert "windows.ami_family must be one of" in capsys.readouterr().err
+
+    def test_windows_missing_ami_family_exits_1(self, capsys):
+        cluster_cfg = {"cluster_name": "c", "region": "r", "base": {"ip_family": "ipv4"}, "windows": {"enabled": True}}
+        with pytest.raises(SystemExit) as exc:
+            cluster_config.tfvars("c", cluster_cfg, {})
+        assert exc.value.code == 1
+        assert "windows.ami_family must be one of" in capsys.readouterr().err
+
+    def test_windows_support_absent_by_default(self, capsys):
+        cluster_cfg = {"cluster_name": "c", "region": "r"}
+        cluster_config.tfvars("c", cluster_cfg, {})
+        out = capsys.readouterr().out.strip()
+        assert "windows" not in out
 
     def test_cost_knobs_absent_by_default(self, capsys):
         """Clusters that do not set the cost knobs emit no -var for them (terraform defaults apply)."""
@@ -409,6 +476,50 @@ class TestMain:
         code = run_main("production", "state_bucket")
         assert code == 0
         assert capsys.readouterr().out.strip() == "ciforge-tfstate-production"
+
+    def test_windows_ami_family_field(self, capsys):
+        cfg = {
+            "clusters": {
+                "w": {
+                    "cluster_name": "w",
+                    "region": "r",
+                    "base": {"ip_family": "ipv4"},
+                    "windows": {"enabled": True, "ami_family": "Windows2022", "ami_id": "ami-1"},
+                }
+            }
+        }
+        with patch.object(cluster_config, "load_config", return_value=cfg):
+            code = run_main("w", "windows.ami_family")
+        assert code == 0
+        assert capsys.readouterr().out.strip() == "Windows2022"
+
+    def test_windows_ami_family_field_invalid_exits_1(self, capsys):
+        cfg = {
+            "clusters": {
+                "w": {
+                    "cluster_name": "w",
+                    "region": "r",
+                    "base": {"ip_family": "ipv4"},
+                    "windows": {"enabled": True, "ami_family": "bogus"},
+                }
+            }
+        }
+        with patch.object(cluster_config, "load_config", return_value=cfg):
+            code = run_main("w", "windows.ami_family")
+        assert code == 1
+        assert "windows.ami_family must be one of" in capsys.readouterr().err
+
+    def test_windows_enabled_without_ipv4_exits_1(self, capsys):
+        cluster_cfg = {
+            "cluster_name": "c",
+            "region": "r",
+            "base": {"ip_family": "ipv6"},
+            "windows": {"enabled": True, "ami_family": "Windows2022"},
+        }
+        with pytest.raises(SystemExit) as exc:
+            cluster_config.tfvars("c", cluster_cfg, {})
+        assert exc.value.code == 1
+        assert "not 'ipv4'" in capsys.readouterr().err
 
     def test_modules(self, capsys):
         code = run_main("staging", "modules")

@@ -1,0 +1,60 @@
+# Karpenter Windows CPU NodePool.
+#
+# Provisions c5d.4xlarge / c5d.12xlarge on demand from the SAME pre-baked
+# Windows AMI the GPU pool uses. PyTorch's Windows CI uses a single AMI for
+# every Windows runner (pytorch/test-infra scale-config.yml: windows.4xlarge,
+# windows.12xlarge, windows.g4dn.xlarge all point at the same "Windows GHA CI"
+# image); the NVIDIA driver baked into it is simply dormant on CPU instances,
+# so there is no separate CPU AMI to bake or maintain.
+#
+# These back the CPU-only Windows jobs (windows.4xlarge / windows.12xlarge in
+# scale-config), which are the bulk of the Windows CI load.
+#
+# The EC2NodeClass itself is shared with the GPU pool (windows-gpu.yaml); only
+# the NodePool differs (instance types, vCPU limit).
+#
+# Deployed by deploy.sh, which substitutes __CLUSTER_NAME__, __AMI_ID__,
+# __AMI_FAMILY__, and __ROLE_NAME__ from the cluster config.
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: windows-cpu
+  labels:
+    osdc.io/module: nodepools-windows
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: windows
+      # Default-deny for Linux workloads: only pods that tolerate this taint
+      # (the Windows runner and smoke test) schedule here.
+      taints:
+        - key: kubernetes.io/os
+          value: windows
+          effect: NoSchedule
+      requirements:
+        - key: kubernetes.io/os
+          operator: In
+          values: ["windows"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: ["c5d.4xlarge", "c5d.12xlarge"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+  limits:
+    # Cap total provisioned vCPU. c5d on-demand quota is far above this; keep
+    # the dev cluster from ballooning (e.g. 2x c5d.12xlarge + 1x c5d.4xlarge).
+    cpu: "112"
+  disruption:
+    # Scale to zero once empty. 5m grace (not the Linux 30s default): Windows
+    # nodes boot in ~8-10m and pull multi-GB images, so a longer idle window
+    # avoids a full cold start for every burst of jobs.
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m

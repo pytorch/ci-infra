@@ -82,12 +82,12 @@ resource "aws_eks_cluster" "this" {
     public_access_cidrs     = var.cluster_endpoint_public_access_cidrs
   }
 
-  # IPv6-only pod networking. Service CIDR is auto-assigned by EKS to a ULA
-  # in fd00:ec2::/108 — not customizable. Pod IPs come from a /80 IPv6 prefix
-  # per node via VPC CNI prefix delegation. ipFamily is immutable after
-  # cluster creation.
+  # Pod networking IP family. ipv6 (default): Service CIDR is auto-assigned by
+  # EKS to a ULA in fd00:ec2::/108 — not customizable. Pod IPs come from a /80
+  # IPv6 prefix per node via VPC CNI prefix delegation. ipFamily is immutable
+  # after cluster creation, so pick it up front.
   kubernetes_network_config {
-    ip_family = "ipv6"
+    ip_family = var.ip_family
   }
 
   # Encrypt Kubernetes secrets at rest using KMS envelope encryption
@@ -186,16 +186,38 @@ resource "aws_eks_addon" "vpc_cni" {
   # AWS limitation): https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html
   # IPv6 vs IPv4 mode comes from the cluster's kubernetes_network_config.ip_family. The
   # legacy ENABLE_IPv6 / ENABLE_IPv4 env vars are not in the addon ConfigurationValues
-  # JSON schema (verified against v1.21.1-eksbuild.3): addon-create fails with
-  # InvalidParameterException. enableNetworkPolicy "false" is the addon default.
-  configuration_values = jsonencode({
+  # JSON schema (verified against v1.21.1-eksbuild.3); passing them fails with
+  # InvalidParameterException at addon-create time. enableNetworkPolicy "false"
+  # is the addon default; it is set on both the IPv6 and IPv4 branches so the
+  # variable is honored regardless of ip_family.
+  # enableNetworkPolicy has no effect on Windows nodes: AWS supports the VPC CNI
+  # network policy controller on Linux nodes only, so Windows pods are never
+  # NetworkPolicy-isolated even when enforcement is on for the cluster.
+  configuration_values = var.ip_family == "ipv6" ? jsonencode({
     enableNetworkPolicy = var.vpc_cni_enable_network_policy ? "true" : "false"
     env = {
       ENABLE_V4_EGRESS         = "true"
       ENABLE_PREFIX_DELEGATION = "true"
       WARM_PREFIX_TARGET       = "1"
     }
-  })
+    }) : jsonencode(merge(
+    {
+      enableNetworkPolicy = var.vpc_cni_enable_network_policy ? "true" : "false"
+      # Without prefix delegation, IPv4 nodes allocate pod IPs from ENI secondary
+      # IPs, whose ceiling (~35 on t3a.large) is well below the kubelet
+      # maxPods:110 set in user-data-base.sh.tpl — pods then stall in
+      # ContainerCreating once a node exceeds that count. Prefix delegation
+      # (supported in IPv4 mode on nitro instances) keeps 110 valid for the base
+      # Linux nodes; Windows nodes ignore it and use enableWindowsIpam instead.
+      env = {
+        ENABLE_PREFIX_DELEGATION = "true"
+        WARM_PREFIX_TARGET       = "1"
+      }
+    },
+    var.enable_windows_support ? {
+      enableWindowsIpam = "true"
+    } : {}
+  ))
 
   tags = var.tags
 }
@@ -426,7 +448,7 @@ resource "aws_launch_template" "base" {
     cluster_name          = aws_eks_cluster.this.name
     cluster_endpoint      = aws_eks_cluster.this.endpoint
     cluster_ca_data       = aws_eks_cluster.this.certificate_authority[0].data
-    service_cidr          = aws_eks_cluster.this.kubernetes_network_config[0].service_ipv6_cidr
+    service_cidr          = var.ip_family == "ipv6" ? aws_eks_cluster.this.kubernetes_network_config[0].service_ipv6_cidr : aws_eks_cluster.this.kubernetes_network_config[0].service_ipv4_cidr
     pre_nodeadm_script    = file("${path.root}/../../../base/scripts/bootstrap/eks-base-pre-nodeadm-az-label.sh")
     post_bootstrap_script = file("${path.root}/../../../base/scripts/bootstrap/eks-base-bootstrap.sh")
   }))
@@ -466,7 +488,7 @@ resource "aws_launch_template" "base" {
 
   lifecycle {
     precondition {
-      condition     = aws_eks_cluster.this.kubernetes_network_config[0].service_ipv6_cidr != ""
+      condition     = var.ip_family != "ipv6" || aws_eks_cluster.this.kubernetes_network_config[0].service_ipv6_cidr != ""
       error_message = "EKS cluster service_ipv6_cidr is empty — cluster IPv6 networking not yet initialized. Re-run apply."
     }
   }
@@ -572,3 +594,66 @@ resource "aws_eks_access_policy_association" "cluster_admin" {
 
   depends_on = [aws_eks_access_entry.cluster_admin]
 }
+
+# --- Windows node support (optional, requires ip_family = "ipv4") ---
+
+# Windows nodes need their own IAM role. A role can have only one EKS access
+# entry, and the shared node role is EC2_LINUX — which lacks the
+# eks:kube-proxy-windows group that the Windows kube-proxy needs to program
+# Service (and DNS) rules. EC2_WINDOWS grants it. Gated so non-Windows
+# clusters are unaffected.
+resource "aws_iam_role" "windows_node" {
+  count = var.enable_windows_support ? 1 : 0
+
+  name = "${var.cluster_name}-windows-node-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action    = "sts:AssumeRole"
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+      }
+    ]
+  })
+
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy_attachment" "windows_node_policy" {
+  count      = var.enable_windows_support ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+resource "aws_iam_role_policy_attachment" "windows_cni_policy" {
+  count      = var.enable_windows_support ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+resource "aws_iam_role_policy_attachment" "windows_ecr_policy" {
+  count      = var.enable_windows_support ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+resource "aws_iam_role_policy_attachment" "windows_ssm_policy" {
+  count      = var.enable_windows_support ? 1 : 0
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  role       = aws_iam_role.windows_node[0].name
+}
+
+# EC2_WINDOWS access entry — maps the node role to the eks:kube-proxy-windows
+# group, which the Windows kube-proxy requires to program Service/DNS rules.
+resource "aws_eks_access_entry" "windows_node" {
+  count = var.enable_windows_support ? 1 : 0
+
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = aws_iam_role.windows_node[0].arn
+  type          = "EC2_WINDOWS"
+
+  tags = var.tags
+}
+

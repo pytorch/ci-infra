@@ -34,6 +34,27 @@ source "$OSDC_UPSTREAM/scripts/mise-activate.sh"
 # shellcheck source=/dev/null
 source "$OSDC_UPSTREAM/scripts/kubectl-apply.sh"
 
+CFG="$OSDC_UPSTREAM/scripts/cluster-config.py"
+
+# --- Per-cluster gate ---
+# NLD binds the IPv6 ULA fd00::10, so non-IPv6 clusters are auto-skipped
+# (kubelet still points pods at the kube-dns IP). nodelocaldns.enabled
+# overrides: set it to true to force-on a non-IPv6 cluster, or false to
+# suppress NLD on an IPv6 one.
+IP_FAMILY=$(uv run "$CFG" "$CLUSTER" base.ip_family "ipv6")
+ENABLED=$(uv run "$CFG" "$CLUSTER" nodelocaldns.enabled "")
+if [[ "$IP_FAMILY" != "ipv6" ]]; then
+  if [[ "$ENABLED" != "true" ]]; then
+    echo "→ NodeLocal DNSCache: skipping cluster $CLUSTER (base.ip_family=$IP_FAMILY, NLD is IPv6-only)."
+    echo "  Set nodelocaldns.enabled: true to override."
+    exit 0
+  fi
+  echo "→ NodeLocal DNSCache: explicitly enabled for non-IPv6 cluster $CLUSTER."
+elif [[ "$ENABLED" == "false" ]]; then
+  echo "→ NodeLocal DNSCache: disabled for cluster $CLUSTER (nodelocaldns.enabled=false), skipping."
+  exit 0
+fi
+
 # --- Cleanup trap ---
 WORK_DIR=""
 cleanup() {

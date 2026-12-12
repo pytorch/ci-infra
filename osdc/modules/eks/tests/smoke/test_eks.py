@@ -154,6 +154,18 @@ class TestEKSAddons:
 # ============================================================================
 
 
+def _ip_family(cluster_config) -> str:
+    """Resolve ip_family the way cluster-config.py does.
+
+    ip_family lives under base: per cluster, with a flat fallback under
+    defaults: — reading only base.ip_family can never see the flat default and
+    silently falls back to "ipv6".
+    """
+    cluster = cluster_config["cluster"]
+    defaults = cluster_config["defaults"]
+    return (cluster.get("base") or {}).get("ip_family", defaults.get("ip_family", "ipv6"))
+
+
 class TestEKSIPv6Config:
     """Verify the cluster is provisioned in IPv6-only mode.
 
@@ -162,7 +174,14 @@ class TestEKSIPv6Config:
     in dual-stack/IPv4 mode. Service CIDR is auto-assigned by EKS from the
     RFC 4193 locally-assigned ULA range (fd00::/8); the /48 ID is random per
     cluster, so only the ULA-range invariant is asserted.
+
+    These invariants only hold for ipv6 clusters; ipv4 clusters skip them.
     """
+
+    @pytest.fixture(autouse=True)
+    def _skip_if_not_ipv6(self, cluster_config):
+        if _ip_family(cluster_config) != "ipv6":
+            pytest.skip("cluster is not IPv6-only")
 
     def test_ip_family_is_ipv6(self, eks_cluster_info, cluster_config):
         cluster_name = cluster_config["cluster"]["cluster_name"]
@@ -269,8 +288,11 @@ class TestVPCCNINetworkPolicy:
         return str(value).lower()
 
     @pytest.fixture(scope="class")
-    def expected_args(self, expected) -> set[str]:
-        return {f"--enable-network-policy={expected}", "--enable-ipv6=true"}
+    def expected_args(self, expected, cluster_config) -> set[str]:
+        # IPv6 clusters run aws-node with --enable-ipv6=true; IPv4 clusters with
+        # --enable-ipv6=false. Hardcoding "true" fails the IPv4 Windows cluster.
+        enable_ipv6 = "true" if _ip_family(cluster_config) == "ipv6" else "false"
+        return {f"--enable-network-policy={expected}", f"--enable-ipv6={enable_ipv6}"}
 
     def test_daemonset_node_agent_args(self, all_daemonsets, expected_args):
         ds_list = filter_daemonsets(all_daemonsets, namespace="kube-system", name="aws-node")
@@ -289,17 +311,23 @@ class TestVPCCNINetworkPolicy:
         )
 
     def test_every_node_agent_matches_switch(self, expected_args):
-        """Every node in service, base nodes included, runs a ready node agent with the expected args.
+        """Every Linux node in service, base nodes included, runs a ready node agent with the expected args.
 
         Only nodes being deleted, cordoned, NotReady or disrupted are skipped: a
         young Ready node already carries traffic, so its agent is checked too.
+        Windows nodes are excluded — aws-node runs on Linux nodes only.
         """
 
         def check() -> None:
             nodes = run_kubectl(["get", "nodes"])
             pods = run_kubectl(["get", "pods", "-l", "k8s-app=aws-node"], namespace="kube-system")
             skipped = get_unstable_node_names(nodes, min_node_age=0)
-            in_service = [n for n in nodes.get("items", []) if n["metadata"]["name"] not in skipped]
+            in_service = [
+                n
+                for n in nodes.get("items", [])
+                if n["metadata"]["name"] not in skipped
+                and n["metadata"].get("labels", {}).get("kubernetes.io/os") != "windows"
+            ]
             base = [n for n in in_service if n["metadata"].get("labels", {}).get("role") == _BASE_NODE_ROLE]
             assert base, f"No in-service role={_BASE_NODE_ROLE} node found ({len(skipped)} nodes skipped)"
             pods_by_node: dict[str, list[dict]] = {}

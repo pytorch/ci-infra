@@ -70,8 +70,10 @@ class TestBaseDaemonSets:
     def test_node_performance_tuning(self, all_daemonsets, all_nodes):
         assert_daemonset_healthy(all_daemonsets, all_nodes, NAMESPACE, "node-performance-tuning", allow_zero=True)
 
-    def test_nodelocaldns_daemonset(self, all_daemonsets, all_nodes):
+    def test_nodelocaldns_daemonset(self, all_daemonsets, all_nodes, resolve_config):
         """NodeLocal DNSCache DaemonSet runs on every node."""
+        if not resolve_config("nodelocaldns.enabled", True):
+            pytest.skip("nodelocaldns.enabled is false on this cluster")
         assert_daemonset_healthy(all_daemonsets, all_nodes, NAMESPACE, "node-local-dns")
 
     def test_nfsd_mitigation(self):
@@ -86,6 +88,11 @@ class TestBaseDaemonSets:
 
 class TestNodeLocalDNSServices:
     """Verify NodeLocal DNSCache supporting Services are present and correctly configured."""
+
+    @pytest.fixture(autouse=True)
+    def _skip_if_nld_disabled(self, resolve_config):
+        if not resolve_config("nodelocaldns.enabled", True):
+            pytest.skip("nodelocaldns.enabled is false on this cluster")
 
     def test_nodelocaldns_metrics_service_headless(self, all_services):
         """NLD metrics service is headless (clusterIP: None) for PodMonitor discovery."""

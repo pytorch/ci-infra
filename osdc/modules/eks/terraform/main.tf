@@ -119,6 +119,7 @@ module "eks" {
   aws_region      = var.aws_region
   cluster_name    = var.cluster_name
   cluster_version = var.eks_version
+  ip_family       = var.ip_family
   vpc_id          = module.vpc.vpc_id
   enable_irsa     = true
 
@@ -127,6 +128,8 @@ module "eks" {
   # subnets must stay in the AZs it was created with. Private subnets past the
   # third carry Karpenter nodes only; Karpenter finds them by discovery tag.
   subnet_ids = slice(module.vpc.private_subnet_ids, 0, min(length(module.vpc.private_subnet_ids), 3))
+
+  enable_windows_support = var.enable_windows_support
 
   cluster_endpoint_private_access = true
   cluster_endpoint_public_access  = true

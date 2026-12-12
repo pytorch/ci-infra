@@ -1,0 +1,45 @@
+# TensorWorks DirectX device plugin (WDDM) for Windows GPU nodes.
+# Registers directx.microsoft.com/display so process-isolated containers share
+# the host GPU. WDDM (not MCDM) is required. nodeSelector is pinned to the
+# Server 2022 build (10.0.20348); bump it if the node OS build changes.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: device-plugin-wddm
+  namespace: kube-system
+  labels:
+    osdc.io/module: nodepools-windows
+spec:
+  selector:
+    matchLabels:
+      app: device-plugin-wddm
+  template:
+    metadata:
+      labels:
+        app: device-plugin-wddm
+    spec:
+      nodeSelector:
+        kubernetes.io/os: windows
+        kubernetes.io/arch: amd64
+        node.kubernetes.io/windows-build: "10.0.20348"
+      # Windows nodes are tainted os=windows:NoSchedule; the plugin must run there.
+      tolerations:
+        - key: kubernetes.io/os
+          operator: Equal
+          value: windows
+          effect: NoSchedule
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: "NT AUTHORITY\\SYSTEM"
+      hostNetwork: true
+      containers:
+        - name: device-plugin-wddm
+          image: "index.docker.io/tensorworks/wddm-device-plugin:0.0.1@sha256:47f97c76c16ad24490caf1d344b4a9bc0ccc05fe787e2b68fe5a1051818ce9ec"
+          # 1 = exclusive: advertise one directx device per physical GPU so each
+          # CI job gets the whole GPU. This matches the NodeOverlay's "1", which
+          # sizes the Windows GPU NodePool for one GPU job per node. Multi-GPU
+          # sharing (several pods per GPU) is deferred to a later change.
+          env:
+            - name: WDDM_DEVICE_PLUGIN_MULTITENANCY
+              value: "1"
