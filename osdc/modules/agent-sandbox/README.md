@@ -920,6 +920,30 @@ doesn't match — worth having if this role ever gains other statements that gra
 foundation-model access, but it lives outside this repo.
 Background: [Securing Amazon Bedrock cross-Region inference](https://aws.amazon.com/blogs/machine-learning/securing-amazon-bedrock-cross-region-inference-geographic-and-global/).
 
+### Adding a model
+
+1. **Find the exact inference-profile ID** in the cluster's region (`aws bedrock
+   list-inference-profiles --region <region>`): a `us.` or `global.` ID, never a bare
+   foundation-model ID.
+2. **Check the IRSA policy covers it.** `terraform/main.tf` allows the `us.` and `global.`
+   profiles of `anthropic` and `openai` models. Another provider needs both lists
+   (`bedrock_model_providers`, and so the profiles and routed foundation models) extended,
+   then the two checks above after the deploy.
+3. **Check the harness knows it.** Claude Code takes any Bedrock ID it is given. pi runs
+   offline and knows only its built-in catalog: run `pi --list-models <id>` in the task
+   image with the harness's environment, and a model pi 1.8.0 does not list needs a
+   definition: a `models` list on the `amazon-bedrock` provider entry
+   `agent/pi_harness.py`'s `write_config` writes, in the shape of pytorch's
+   `.github/actions/pi-agent/models.json`. pi 1.8.0's catalog lists every model the
+   manifests here use, and `global.openai.gpt-6.1-sol`. Without a definition the pi harness
+   stops the task with `pi does not know the model` rather than let pi run another one.
+4. **Subscribe once, if Bedrock asks.** Some third-party models need a one-time AWS
+   Marketplace subscription in the account before the first invoke; the first call fails
+   with an access error naming it until then.
+5. **Set it and check it.** Put the ID in the manifest's `model.id` (or the cluster's
+   `agent_sandbox.default_model_id`), and run one task under it on staging, as the
+   integration test does.
+
 ## The task-pod contract, and adding a volume
 
 `scripts/sandbox-template.yaml.tpl` is every task pod (one rendered copy per size), and
