@@ -711,11 +711,15 @@ def run_task(spec: dict) -> dict:
             try:
                 # A task from a file stays one: each harness reads it from there rather
                 # than from its command line.
-                outcome = (
-                    harness_run(task, args, model, limit)
-                    if task_path is None
-                    else harness_run(task, args, model, limit, task_path=task_path)
-                )
+                extra: dict = {}
+                if task_path is not None:
+                    extra["task_path"] = task_path
+                # The MCP services the manifest grants, by name; the dispatcher has
+                # registered the task with the gateway for them.
+                services = tuple(s for s in spec.get("mcp_services", "").split(",") if s)
+                if services:
+                    extra["mcp_services"] = services
+                outcome = harness_run(task, args, model, limit, **extra)
             except (OSError, ValueError) as exc:
                 # The harness could not be started, or its output not written: still an
                 # answer, so task.py prints a result rather than nothing.

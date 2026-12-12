@@ -935,6 +935,21 @@ class TestRunTask:
         assert task.startswith("Triage PR 1\n")
         assert path == str(tmp_path / "prompt.md")
 
+    def test_granted_mcp_services_reach_the_harness(self, monkeypatch):
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        calls = []
+        monkeypatch.setattr(
+            sandbox.claude_harness,
+            "run",
+            lambda task, args, model, time_limit_s, **kw: (
+                calls.append(kw) or {"report": "ok", "harness": {}, "errors": {}}
+            ),
+        )
+        spec = {"repo": "o/r", "model": "m", "task": "t", "harness": "claude-code", "deadline": str(time.time() + 600)}
+        sandbox.run_task({**spec, "mcp_services": "github,grafana"})
+        sandbox.run_task(spec)
+        assert calls == [{"mcp_services": ("github", "grafana")}, {}]
+
     def test_task_file_for_the_builtin_agent_is_its_task(self, monkeypatch, tmp_path):
         (tmp_path / "prompt.md").write_text("Summarize the build")
         monkeypatch.setattr(sandbox, "INPUTS_DIR", str(tmp_path))

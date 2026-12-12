@@ -25,6 +25,8 @@ DENIED_FLAGS = {
             "--settings",
             "--setting-sources",
             "--mcp-config",
+            # The harness sets it with its own --mcp-config for a manifest granting MCP services.
+            "--strict-mcp-config",
             "--plugin-dir",
             "--plugin-url",
             "--remote-control",

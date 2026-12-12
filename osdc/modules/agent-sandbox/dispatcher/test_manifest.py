@@ -500,5 +500,10 @@ def test_mcp_services_need_a_harness_with_mcp(monkeypatch, harness):
         manifest.parse(_with_mcp(GITHUB_GRANT, harness=harness), "example")
 
 
-def test_no_harness_has_mcp_yet():
-    assert not manifest.MCP_HARNESSES
+def test_the_harnesses_with_mcp():
+    assert frozenset({"claude-code"}) == manifest.MCP_HARNESSES
+
+
+def test_claude_code_manifests_may_grant_mcp():
+    m = manifest.parse(_with_mcp(GITHUB_GRANT), "example")
+    assert m.mcp_services[0].name == "github"
