@@ -1103,3 +1103,11 @@ a task there for that service (403 otherwise, before the body is read), replaces
 header the task sent but the protocol's own with the service's credential and the grant's
 toolsets, and forwards the call; registrations come in on a separate admin port with a
 bearer token. Each call is logged with its task, and a task stops at 300 calls.
+
+For `github`, the credential is a GitHub App's installation token (Secret
+`mcp-gateway-github-app`: `app-id` and `private-key`, mounted only by the gateway). The
+App has read access to metadata, contents, issues and pull requests, and nothing else.
+Each grant gets a token limited to its repositories and those four permissions, minted
+when the task registers (a repository the App is not installed on fails the registration
+with GitHub's reason) and replaced before it expires, so GitHub itself refuses writes and
+anything outside the grant.
