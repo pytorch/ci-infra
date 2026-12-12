@@ -1115,10 +1115,23 @@ with GitHub's reason) and replaced before it expires, so GitHub itself refuses w
 anything outside the grant.
 
 Both run two replicas behind a disruption budget. Each gateway pod keeps registrations in
-memory; the dispatcher will send every registration to every pod (headless Service
-`mcp-gateway-pods`) and re-send it while the task runs, so either pod serves any task.
+memory; the dispatcher sends every registration to every pod (headless Service
+`mcp-gateway-pods`, which lists pods that are not ready yet) and re-sends it every 30 s
+while the task runs. A pod that starts reports ready only after 40 s, by which time it has
+heard every running task, and ClientIP affinity on `mcp-gateway` keeps a task's calls on
+one pod, so its 300-call cap holds. Each pod caps its connections (256, 32 per address)
+and gives a request 60 s to arrive in full; a registration for a task already removed is
+refused, so a late re-send cannot bring one back.
 NetworkPolicy lets task pods reach only the gateway's MCP port, the dispatcher alone its
 admin port, and the gateway alone the GitHub server. Two Secrets: `mcp-gateway-token`
 (the registration token, minted by deploy.sh like `postrun-token`) and
 `mcp-gateway-github-app` (created by hand per cluster; deploy.sh prints the command when it
-is missing, and the gateway still starts without it). Nothing registers tasks yet.
+is missing, and the gateway still starts without it).
+
+For a task whose grant has `mcp_services`, the dispatcher registers its pod IP, services
+and expiry (the task deadline plus the claim grace) once the sandbox is ready and before
+the task starts, and removes it when the task returns (`dispatcher/mcp_gateway.py`). A
+registration the gateway refuses, or one no gateway pod accepts, fails the task with
+`errors.dispatch` before the agent runs; a failed re-send or removal is logged and the
+expiry collects it. The task learns its granted service names as `SANDBOX_MCP_SERVICES`;
+no harness uses them yet.

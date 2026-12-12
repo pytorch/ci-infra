@@ -36,6 +36,7 @@ SPEC_ENV = {
     "SANDBOX_HARNESS": "harness",
     "SANDBOX_HARNESS_ARGS": "harness_args",
     "SANDBOX_TASK_FILE": "task_file",
+    "SANDBOX_MCP_SERVICES": "mcp_services",
 }
 
 

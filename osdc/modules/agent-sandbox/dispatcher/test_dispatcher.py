@@ -33,6 +33,7 @@ import http_api
 import jwt
 import kube
 import manifest
+import mcp_gateway
 import oidc
 import pytest
 import sandboxd
@@ -445,6 +446,7 @@ class TestGitProxy:
             "SANDBOX_BASE",
             "SANDBOX_DEADLINE",
             "SANDBOX_EFFECTS",
+            "SANDBOX_MCP_SERVICES",  # granted MCP service NAMES; the gateway holds the credentials
         }
         # Nothing mounts a credential either — a Secret volume or envFrom would carry one
         # in without ever naming it above.
@@ -515,6 +517,76 @@ class TestPullRequestReview:
         task with, which is the only path production uses."""
         _post(f"{server}/run", {"pr": 42})
         assert fake_k8s["executions"][-1]["env"]["SANDBOX_PR"] == "42"
+
+
+GITHUB_GRANT = (manifest.McpService("github", ("pytorch/pytorch",), ("issues",)),)
+
+
+@pytest.fixture
+def gateway_calls(monkeypatch, fake_k8s):
+    """Records register/keep_registered/unregister and sandboxd.execute, in order."""
+    calls = []
+    real_execute = sandboxd.execute
+
+    def execute(pod_ip, **kwargs):
+        calls.append(("execute", pod_ip))
+        return real_execute(pod_ip, **kwargs)
+
+    def keep(task_id, pod_ip, services, expires_at, stop):
+        calls.append(("keep", task_id, stop))
+        thread = threading.Thread(target=lambda: None)
+        thread.start()
+        return thread
+
+    monkeypatch.setattr(sandboxd, "execute", execute)
+    monkeypatch.setattr(mcp_gateway, "register", lambda *a: calls.append(("register", *a)))
+    monkeypatch.setattr(mcp_gateway, "keep_registered", keep)
+    monkeypatch.setattr(mcp_gateway, "unregister", lambda task_id: calls.append(("unregister", task_id)))
+    return calls
+
+
+class TestMcpRegistration:
+    def test_a_granted_task_is_registered_before_it_runs_and_removed_after(self, gateway_calls):
+        grant = dataclasses.replace(a_grant(), mcp_services=GITHUB_GRANT, deadline_s=600)
+        started = time.time()
+        _, errors, _ = tasks._run_to_completion("abc123abc123", grant)
+        assert errors == {}
+        assert [c[0] for c in gateway_calls] == ["register", "keep", "execute", "unregister"]
+        _, task_id, pod_ip, services, expires_at = gateway_calls[0]
+        assert (task_id, pod_ip, services) == ("abc123abc123", "fd00::42", GITHUB_GRANT)
+        assert abs(expires_at - (started + 600 + kube.CLAIM_GRACE_S)) <= 3
+        assert gateway_calls[1][2].is_set(), "re-sending stops when the task returns"
+
+    def test_a_failed_registration_fails_the_task(self, gateway_calls, monkeypatch, fake_k8s):
+        def refuse(*a):
+            raise mcp_gateway.GatewayError("github: the GitHub App is not installed on a/b")
+
+        monkeypatch.setattr(mcp_gateway, "register", refuse)
+        grant = dataclasses.replace(a_grant(), mcp_services=GITHUB_GRANT)
+        result, errors, _ = tasks._run_to_completion("abc123abc123", grant)
+        assert result == {}
+        assert "not installed on a/b" in errors["dispatch"]
+        assert fake_k8s["executions"] == []
+        assert [c[0] for c in gateway_calls] == ["unregister"], "a partial registration is cleaned up"
+
+    def test_the_registration_is_removed_when_the_run_fails(self, gateway_calls, monkeypatch):
+        def broken(pod_ip, **kwargs):
+            raise sandboxd.SandboxdError("sandboxd went away")
+
+        monkeypatch.setattr(sandboxd, "execute", broken)
+        grant = dataclasses.replace(a_grant(), mcp_services=GITHUB_GRANT)
+        _, errors, _ = tasks._run_to_completion("abc123abc123", grant)
+        assert "sandboxd went away" in errors["dispatch"]
+        assert [c[0] for c in gateway_calls] == ["register", "keep", "unregister"]
+
+    def test_no_grant_no_registration(self, gateway_calls):
+        tasks._run_to_completion("abc123abc123", a_grant())
+        assert [c[0] for c in gateway_calls] == ["execute"]
+
+    def test_the_pod_learns_its_granted_services(self, gateway_calls, fake_k8s):
+        grant = dataclasses.replace(a_grant(), mcp_services=GITHUB_GRANT)
+        tasks._run_to_completion("abc123abc123", grant)
+        assert fake_k8s["executions"][0]["env"]["SANDBOX_MCP_SERVICES"] == "github"
 
 
 class TestRunToCompletion:
@@ -1487,3 +1559,26 @@ class TestPinnedManifestSurface:
         with pytest.raises(urllib.error.HTTPError) as exc:
             self._open(f"{server}/status/0123456789ab?manifest=ciforge-pinned/probe", token)
         assert exc.value.code == 502
+
+
+class TestMcpRemovalOrder:
+    def test_resending_has_stopped_before_the_registration_is_removed(self, monkeypatch, fake_k8s):
+        """A re-send still in flight after the removal would register the task again."""
+        calls = []
+
+        def keep(task_id, pod_ip, services, expires_at, stop):
+            def loop():
+                stop.wait()
+                time.sleep(0.3)  # a re-send that was mid-flight when the task ended
+                calls.append("resend-finished")
+
+            thread = threading.Thread(target=loop, daemon=True)
+            thread.start()
+            return thread
+
+        monkeypatch.setattr(mcp_gateway, "register", lambda *a: calls.append("register"))
+        monkeypatch.setattr(mcp_gateway, "keep_registered", keep)
+        monkeypatch.setattr(mcp_gateway, "unregister", lambda task_id: calls.append("unregister"))
+        grant = dataclasses.replace(a_grant(), mcp_services=GITHUB_GRANT)
+        tasks._run_to_completion("abc123abc123", grant)
+        assert calls == ["register", "resend-finished", "unregister"]

@@ -97,6 +97,11 @@ spec:
               value: "http://sandbox-postrun.ai-sandbox.svc.cluster.local:8080"
             - name: POSTRUN_TOKEN_FILE
               value: /var/run/secrets/postrun/token
+            # Every MCP gateway pod, to register MCP-granted tasks with (mcp_gateway.py).
+            - name: MCP_GATEWAY_PODS
+              value: "mcp-gateway-pods.ai-sandbox.svc.cluster.local"
+            - name: MCP_GATEWAY_TOKEN_FILE
+              value: /var/run/secrets/mcp-gateway/token
             - name: SANDBOXD_TOKEN_FILE
               value: /var/run/secrets/sandboxd/token
             # Also this replica's memory guard: it holds up to 40 MiB of a task's files
@@ -137,6 +142,9 @@ spec:
             - name: postrun-token
               mountPath: /var/run/secrets/postrun
               readOnly: true
+            - name: mcp-gateway-token
+              mountPath: /var/run/secrets/mcp-gateway
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /healthz
@@ -175,6 +183,9 @@ spec:
         - name: postrun-token
           secret:
             secretName: postrun-token
+        - name: mcp-gateway-token
+          secret:
+            secretName: mcp-gateway-token
 
 ---
 # Kept named sandbox-agent: it is the address arc-runners and the canary already use

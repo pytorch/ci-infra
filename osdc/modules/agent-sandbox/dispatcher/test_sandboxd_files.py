@@ -501,10 +501,11 @@ def test_task_pods_take_ingress_on_sandboxds_two_ports_from_the_dispatcher_alone
     ]
 
 
-def test_the_dispatcher_may_reach_dns_the_api_server_sandboxds_two_ports_git_proxy_and_postrun_only():
+def test_the_dispatcher_may_reach_dns_the_api_server_sandboxds_git_proxy_postrun_and_the_mcp_gateway_only():
     """The whole egress side: DNS, the API server, task pods on exactly sandboxd's two
     ports, git-proxy's contents server (:8081) for a pinned manifest (pinned.py), which
-    serves only that, and the post-run service (handoff.py). Any other rule or peer is a
+    serves only that, the post-run service (handoff.py), and the MCP gateway's admin port
+    (mcp_gateway.py), where it registers MCP-granted tasks. Any other rule or peer is a
     new way out of the component that holds RBAC."""
     spec = _policy("sandbox-dispatcher-egress")["spec"]
     assert spec["podSelector"] == {"matchLabels": {"app": "sandbox-dispatcher"}}
@@ -518,6 +519,10 @@ def test_the_dispatcher_may_reach_dns_the_api_server_sandboxds_two_ports_git_pro
         {
             "to": [{"podSelector": {"matchLabels": {"app": "sandbox-postrun"}}}],
             "ports": [{"protocol": "TCP", "port": 8080}],
+        },
+        {
+            "to": [{"podSelector": {"matchLabels": {"app": "mcp-gateway"}}}],
+            "ports": [{"protocol": "TCP", "port": 8081}],
         },
     ]
 
