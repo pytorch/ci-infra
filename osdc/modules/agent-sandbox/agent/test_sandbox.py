@@ -914,6 +914,58 @@ class TestRunTask:
         assert (task, args, model) == ("Triage #1", ["--thinking", "low"], "m")
         assert 500 < limit <= 600 - sandbox.RESULT_MARGIN_S
 
+    @pytest.mark.parametrize("harness", ["claude-code", "pi"])
+    def test_task_file_is_the_task(self, monkeypatch, tmp_path, harness):
+        (tmp_path / "prompt.md").write_text("Triage PR 1\n" + "x" * 1000)
+        monkeypatch.setattr(sandbox, "INPUTS_DIR", str(tmp_path))
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        calls = []
+        runner = sandbox.claude_harness if harness == "claude-code" else sandbox.pi_harness
+        monkeypatch.setattr(
+            runner,
+            "run",
+            lambda task, args, model, time_limit_s, task_path=None: (
+                calls.append((task, task_path)) or {"report": "ok", "harness": {}, "errors": {}}
+            ),
+        )
+        spec = {"repo": "o/r", "model": "m", "harness": harness, "task_file": "prompt.md"}
+        result = sandbox.run_task({**spec, "deadline": str(time.time() + 600)})
+        assert result["errors"] == {}
+        ((task, path),) = calls
+        assert task.startswith("Triage PR 1\n")
+        assert path == str(tmp_path / "prompt.md")
+
+    def test_task_file_for_the_builtin_agent_is_its_task(self, monkeypatch, tmp_path):
+        (tmp_path / "prompt.md").write_text("Summarize the build")
+        monkeypatch.setattr(sandbox, "INPUTS_DIR", str(tmp_path))
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        monkeypatch.setattr(sandbox, "head_sha", lambda d: "a" * 40)
+        monkeypatch.setattr(sandbox, "top_level_entries", lambda d: [])
+        prompts = []
+        monkeypatch.setattr(
+            sandbox.agent_loop,
+            "run_agent",
+            lambda invoke, model, prompt, tools, time_limit_s: (
+                prompts.append(prompt) or {"report": "r", "turns": 1, "tool_calls": 0}
+            ),
+        )
+        result = sandbox.run_task({"repo": "o/r", "model": "m", "task_file": "prompt.md"})
+        assert result["errors"] == {}
+        assert "Summarize the build" in prompts[0]
+
+    @pytest.mark.parametrize(("content", "why"), [(b"\xff\xfe", "not UTF-8 text"), (b"", "empty")])
+    def test_task_file_that_is_not_text(self, monkeypatch, tmp_path, content, why):
+        (tmp_path / "prompt.md").write_bytes(content)
+        monkeypatch.setattr(sandbox, "INPUTS_DIR", str(tmp_path))
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: pytest.fail("must not clone"))
+        result = sandbox.run_task({"repo": "o/r", "model": "m", "harness": "pi", "task_file": "prompt.md"})
+        assert result["errors"]["task"] == f"task file prompt.md: {why}"
+
+    def test_a_missing_task_file(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sandbox, "INPUTS_DIR", str(tmp_path))
+        result = sandbox.run_task({"repo": "o/r", "model": "m", "task_file": "gone.md"})
+        assert result["errors"]["task"].startswith("task file gone.md: ")
+
     @pytest.mark.parametrize("exc", [OSError("no claude"), ValueError("embedded null byte")])
     def test_a_harness_that_cannot_start_is_a_result_not_a_crash(self, monkeypatch, exc):
         def boom(*a, **kw):

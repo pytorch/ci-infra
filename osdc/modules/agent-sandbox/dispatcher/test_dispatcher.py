@@ -439,6 +439,7 @@ class TestGitProxy:
             "SANDBOX_REPO",
             "SANDBOX_REF",
             "SANDBOX_TASK",
+            "SANDBOX_TASK_FILE",  # an input file's name, chosen by the caller
             "SANDBOX_MODEL",
             "SANDBOX_PR",
             "SANDBOX_BASE",

@@ -56,9 +56,14 @@ in `agent/`, then run the binary's `--version` in the image.
 
 ## 4. Write the harness module
 
-`agent/<name>_harness.py` with `run(task, args, model, time_limit_s) -> dict`, and one line
-in `agent/sandbox.py`'s harness table so `run_task` calls it. Copy it into the image in
-`agent/Dockerfile`. It must:
+`agent/<name>_harness.py` with `run(task, args, model, time_limit_s, task_path=None) ->
+dict`, and one line in `agent/sandbox.py`'s harness table so `run_task` calls it. Copy it
+into the image in `agent/Dockerfile`. It must:
+
+- **Take a task file as a file**: with `task_path` (a `/run` `task_file`), the prompt is
+  that file and can be larger than one command-line argument may be. Pass it the way the
+  binary reads a file or stdin (Claude Code on stdin, pi as an attached `@file`), never on
+  the command line.
 
 - **Start outside the checkout**, from an empty directory or `/workspace`, so the
   checkout's own config files are not the working directory's (claude-code runs from

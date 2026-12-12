@@ -35,6 +35,7 @@ SPEC_ENV = {
     "SANDBOX_TRUSTED_FILES": "trusted_files",
     "SANDBOX_HARNESS": "harness",
     "SANDBOX_HARNESS_ARGS": "harness_args",
+    "SANDBOX_TASK_FILE": "task_file",
 }
 
 

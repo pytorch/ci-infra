@@ -63,6 +63,8 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 # one (/workspace/run, set by the dispatcher), so settings the checkout carries for an
 # agent harness are not picked up as its own.
 REPO_DIR = os.environ.get("SANDBOX_REPO_DIR", "/workspace/repo")
+# Where the dispatcher writes the request's input files; a `task_file` names one of them.
+INPUTS_DIR = os.environ.get("SANDBOX_INPUTS_DIR", "/workspace/inputs")
 # A trusted file's path in the repository, and where it goes under the home directory:
 # plain components, none of them `.` or `..`. dispatcher/manifest.py holds manifests to
 # the same rule; this is the copy the pod enforces.
@@ -611,6 +613,24 @@ def _harness_args_field(spec: dict) -> list[str]:
     return args
 
 
+def _task_text(spec: dict) -> str:
+    """The task from its input file (`task_file`, a plain name the dispatcher checked was
+    sent with the request). ValueError naming the file when it cannot be read as text."""
+    name = spec["task_file"]
+    try:
+        with open(os.path.join(INPUTS_DIR, name), "rb") as f:
+            raw = f.read()
+    except OSError as exc:
+        raise ValueError(f"task file {name}: {exc.strerror or exc}") from None
+    try:
+        text = raw.decode()
+    except UnicodeDecodeError:
+        raise ValueError(f"task file {name}: not UTF-8 text") from None
+    if not text:
+        raise ValueError(f"task file {name}: empty")
+    return text
+
+
 def run_task(spec: dict) -> dict:
     """Check out a ref (or a pull request head) and ask Bedrock about it. Never raises —
     each stage's failure is captured so callers see exactly what worked."""
@@ -622,6 +642,14 @@ def run_task(spec: dict) -> dict:
     base = _str_field(spec, "base", "")
     allowed_effects = _effects_field(spec)
     result: dict = {"cloned": False, "file_count": 0, "top_level": [], "report": "", "errors": {}}
+    task_path = None
+    if spec.get("task_file"):
+        try:
+            task = _task_text(spec)
+        except ValueError as exc:
+            result["errors"]["task"] = str(exc)
+            return result
+        task_path = os.path.join(INPUTS_DIR, spec["task_file"])
 
     if pr:
         # A pull request is just another ref to check out, and it wins over `ref`: the two
@@ -681,7 +709,13 @@ def run_task(spec: dict) -> dict:
                 result["errors"]["harness"] = _error_text(exc)
                 return result
             try:
-                outcome = harness_run(task, args, model, limit)
+                # A task from a file stays one: each harness reads it from there rather
+                # than from its command line.
+                outcome = (
+                    harness_run(task, args, model, limit)
+                    if task_path is None
+                    else harness_run(task, args, model, limit, task_path=task_path)
+                )
             except (OSError, ValueError) as exc:
                 # The harness could not be started, or its output not written: still an
                 # answer, so task.py prints a result rather than nothing.
