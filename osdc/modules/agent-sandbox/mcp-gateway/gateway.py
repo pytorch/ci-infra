@@ -32,10 +32,13 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Protocol
 from urllib.parse import urlsplit
 
+import github_app
+from gateway_credentials import Credentials, NotConfigured, Refused
 from gateway_registry import Registration, Registry, ServiceGrant, normalise
+
+__all__ = ["Credentials", "NotConfigured", "Refused", "main", "servers", "service_table"]
 
 MCP_PORT = int(os.environ.get("MCP_PORT", "8080"))
 ADMIN_PORT = int(os.environ.get("ADMIN_PORT", "8081"))
@@ -73,22 +76,6 @@ FORWARDED_REQUEST_HEADERS = (
 )
 FORWARDED_REQUEST_HEADER_PREFIX = "mcp-param-"
 RETURNED_HEADERS = ("Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Cache-Control")
-
-
-class Refused(Exception):
-    """The service's credential cannot be had for this grant (GitHub refused the token)."""
-
-
-class NotConfigured(Exception):
-    """The service's credential is not installed on this cluster."""
-
-
-class Credentials(Protocol):
-    def prepare(self, task_id: str, grant: ServiceGrant) -> None:
-        """Make sure a credential can be had for the grant; Refused or NotConfigured if not."""
-
-    def header(self, grant: ServiceGrant) -> str:
-        """The Authorization value for one call under the grant."""
 
 
 def _token() -> str:
@@ -426,8 +413,8 @@ def servers(
 
 
 def service_table() -> dict[str, tuple[str, Credentials]]:
-    """Each service's upstream URL and credentials. No service is wired yet."""
-    return {}
+    """Each service's upstream URL and credentials."""
+    return {"github": (GITHUB_MCP_URL, github_app.GitHubApp())}
 
 
 def main() -> None:
