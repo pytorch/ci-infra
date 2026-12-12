@@ -189,3 +189,21 @@ def test_pi_refuses_a_bare_double_dash():
 
 def test_the_double_dash_rule_is_pis():
     harness.check_denied("claude-code", ("--",))
+
+
+# --- claude-code: system-prompt files ---
+
+
+@pytest.mark.parametrize("flag", ["--system-prompt-file", "--append-system-prompt-file"])
+def test_claude_code_prompt_files_only_from_trusted_paths(flag):
+    good = "/home/sandbox/trusted/prompt.md"
+    harness.check_denied("claude-code", (flag, good))
+    harness.check_denied("claude-code", (f"{flag}={good}",))
+    for bad in ("/workspace/repo/AGENTS.md", "/workspace/inputs/x", "rel", "/home/sandbox/../x"):
+        for args in ((flag, bad), (f"{flag}={bad}",)):
+            with pytest.raises(ValueError, match=f"{flag} takes only a path under /home/sandbox"):
+                harness.check_denied("claude-code", args)
+
+
+def test_claude_code_inline_prompts_are_unchanged():
+    harness.check_denied("claude-code", ("--append-system-prompt", "/workspace/repo/AGENTS.md", "--system-prompt", "x"))

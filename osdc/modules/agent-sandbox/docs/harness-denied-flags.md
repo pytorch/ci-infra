@@ -23,6 +23,12 @@ its own list. This list catches mistakes. What a task must not do is up to its m
 
 A flag is refused in both forms, `--flag value` and `--flag=value`, with HTTP 403.
 
+`--system-prompt-file` and `--append-system-prompt-file` read the file they name into
+Claude's system prompt, so they take only a path under `/home/sandbox`, where the
+manifest's trusted files from the default branch land: a file from the checkout or the
+input files there would put text from the pull request where the trusted rules go. The
+text forms, `--system-prompt` and `--append-system-prompt`, are not files and are allowed.
+
 Allowed on purpose: `--tools`, `--allowedTools`, `--disallowedTools`, `--max-turns`,
 `--effort`, `--add-dir`, `--append-system-prompt`, `--json-schema`,
 `--strict-mcp-config`.
