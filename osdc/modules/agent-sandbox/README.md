@@ -1097,7 +1097,9 @@ Secret-backed data sources (ClickHouse, Grafana, CloudWatch) should be exposed a
 **vetted MCP servers** that hold the secrets and expose only specific tools — the
 same principle as the proxies, at a finer grain than a whole-host allowlist.
 
-The gateway for them is in `mcp-gateway/` and not deployed yet. A task reaches a service
+The gateway for them is `mcp-gateway/` (Deployment `mcp-gateway`), in front of GitHub's
+official MCP server (`github-mcp-server.yaml`: v2.3.0 pinned by digest, `--read-only`, and
+`--toolsets issues,pull_requests,repos`, the ceiling grants must fit in). A task reaches a service
 at `/<service>/mcp` on it. It serves an address only while the dispatcher has registered
 a task there for that service (403 otherwise, before the body is read), replaces every
 header the task sent but the protocol's own with the service's credential and the grant's
@@ -1111,3 +1113,12 @@ Each grant gets a token limited to its repositories and those four permissions, 
 when the task registers (a repository the App is not installed on fails the registration
 with GitHub's reason) and replaced before it expires, so GitHub itself refuses writes and
 anything outside the grant.
+
+Both run two replicas behind a disruption budget. Each gateway pod keeps registrations in
+memory; the dispatcher will send every registration to every pod (headless Service
+`mcp-gateway-pods`) and re-send it while the task runs, so either pod serves any task.
+NetworkPolicy lets task pods reach only the gateway's MCP port, the dispatcher alone its
+admin port, and the gateway alone the GitHub server. Two Secrets: `mcp-gateway-token`
+(the registration token, minted by deploy.sh like `postrun-token`) and
+`mcp-gateway-github-app` (created by hand per cluster; deploy.sh prints the command when it
+is missing, and the gateway still starts without it). Nothing registers tasks yet.

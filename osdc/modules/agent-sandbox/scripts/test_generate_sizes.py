@@ -231,7 +231,15 @@ def _standing_pods() -> list[tuple[int, dict]]:
     """(how many at once, container resources) for every pod that is not a task: each
     Deployment at its replicas plus one rollout surge pod, and one jwks-refresher run."""
     pods = []
-    for name in ("dispatcher.yaml", "sigv4-proxy.yaml", "git-proxy.yaml", "oidc.yaml", "postrun.yaml"):
+    for name in (
+        "dispatcher.yaml",
+        "sigv4-proxy.yaml",
+        "git-proxy.yaml",
+        "oidc.yaml",
+        "postrun.yaml",
+        "mcp-gateway.yaml",
+        "github-mcp-server.yaml",
+    ):
         for doc in _documents(name):
             if doc["kind"] == "Deployment":
                 count, pod = doc["spec"]["replicas"] + 1, doc["spec"]["template"]["spec"]
