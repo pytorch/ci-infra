@@ -386,6 +386,19 @@ def test_the_manifests_harness_args_go_before_the_callers():
     assert grant.harness_args == ("--disallowedTools", "Bash", "--effort", "high")
 
 
+def test_a_pi_manifests_args_go_before_the_callers():
+    m = dataclasses.replace(MANIFESTS["ciforge-experiments"], harness="pi", harness_args=("--exclude-tools", "bash"))
+    grant = authorize_fn(claims(), request(harness_args=("--thinking", "low")), {**MANIFESTS, m.name: m})
+    assert grant.harness == "pi"
+    assert grant.harness_args == ("--exclude-tools", "bash", "--thinking", "low")
+
+
+def test_a_caller_flag_pi_refuses_is_denied():
+    m = dataclasses.replace(MANIFESTS["ciforge-experiments"], harness="pi")
+    with pytest.raises(Denied, match="--approve"):
+        authorize_fn(claims(), request(harness_args=("--approve",)), {**MANIFESTS, m.name: m})
+
+
 def test_harness_args_for_a_builtin_manifest_are_denied():
     with pytest.raises(Denied, match="harness"):
         authorize_fn(claims(), request(harness_args=("--effort", "high")), MANIFESTS)

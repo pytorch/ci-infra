@@ -3,11 +3,15 @@ caller's (`harness_args` on /run).
 
 The manifest's go first and the caller's after them, both as given. `check_args` checks
 their shape, the caller's before the manifest is known; `check_denied` refuses the flags
-the manifest's harness lists in DENIED_FLAGS, ones that are plainly wrong in the sandbox.
+the manifest's harness lists in DENIED_FLAGS, ones that are plainly wrong in the sandbox,
+holds the flags in TRUSTED_PATH_FLAGS to paths under TRUSTED_ROOT, and for pi refuses an
+argument that would attach a file.
 The list guards against mistakes. What a task may not do, such as run shell commands, a
 manifest denies itself in its own arguments. Why each flag is listed:
 docs/harness-denied-flags.md. A new harness that takes arguments gets its own entry.
 """
+
+import os
 
 MAX_ARGS = 64
 MAX_ARGS_BYTES = 16 * 1024
@@ -34,11 +38,57 @@ DENIED_FLAGS = {
             "--input-format",
         }
     ),
+    "pi": frozenset(
+        {
+            "--provider",
+            "--model",
+            "--models",
+            "--api-key",
+            "--mode",
+            "--print",
+            "-p",
+            "--continue",
+            "-c",
+            "--resume",
+            "-r",
+            "--session",
+            "--session-id",
+            "--fork",
+            "--session-dir",
+            "--agent-dir",
+            "--approve",
+            "-a",
+            "--prompt-template",
+            "--theme",
+            "--export",
+            "--list-models",
+            "--system-prompt",
+            # pi reads a file when the value names one. Refused until the harness writes the
+            # value to a file of its own, so pi never reads a path a caller chose.
+            "--append-system-prompt",
+        }
+    ),
 }
 # Per harness: flags refused only with these values.
 DENIED_VALUES = {
     "claude-code": {"--permission-mode": frozenset({"bypassPermissions", "auto"})},
 }
+
+
+# Per harness: flags that load a file, accepted only with a path under TRUSTED_ROOT, where
+# the manifest's trusted files (from the default branch) land, never the checkout or the
+# input files.
+TRUSTED_ROOT = "/home/sandbox"
+TRUSTED_PATH_FLAGS = {
+    "pi": frozenset({"-e", "--extension", "--skill"}),
+}
+# Harnesses that read an argument starting with @ as a file to attach to the prompt, and
+# everything after a bare `--` as the prompt (the harness's own flags included).
+ATTACHING_HARNESSES = frozenset({"pi"})
+
+
+def _trusted_path(path: str) -> bool:
+    return path.startswith(TRUSTED_ROOT + "/") and os.path.normpath(path) == path
 
 
 def check_args(value: object, where: str = "'harness_args'") -> tuple[str, ...]:
@@ -63,10 +113,19 @@ def check_denied(harness: str, args: tuple[str, ...]) -> None:
     `--flag=value` form."""
     flags = DENIED_FLAGS.get(harness, frozenset())
     values = DENIED_VALUES.get(harness, {})
+    path_flags = TRUSTED_PATH_FLAGS.get(harness, frozenset())
     for i, arg in enumerate(args):
+        if harness in ATTACHING_HARNESSES and arg.startswith("@"):
+            raise ValueError(f"the {harness} harness does not take {arg!r}: it would attach a file")
+        if harness in ATTACHING_HARNESSES and arg == "--":
+            raise ValueError(f"the {harness} harness does not take '--': it would read the rest as the prompt")
         name, eq, inline = arg.partition("=")
         if name in flags:
             raise ValueError(f"the {harness} harness does not take {name}")
+        if name in path_flags:
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+            if not _trusted_path(value):
+                raise ValueError(f"{name} takes only a path under {TRUSTED_ROOT}, not {value!r}")
         if name in values:
             value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
             if value in values[name]:

@@ -189,8 +189,8 @@ sandbox:
   output_files:              # optional; the default
     max_total_bytes: 16777216
   deadline_seconds: 900      # optional, 300..2100: from the request to the result
-  harness: builtin           # optional: builtin (the default) or claude-code
-  # harness_args: [--disallowedTools, Bash]   # optional, claude-code only: go before the caller's
+  harness: builtin           # optional: builtin (the default), claude-code or pi
+  # harness_args: [--disallowedTools, Bash]   # optional, not for builtin: go before the caller's
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
@@ -593,7 +593,7 @@ without them.
 ## Agent harnesses
 
 A manifest's `sandbox.harness` picks what runs the task: `builtin`, this module's own
-agent loop (the default), or `claude-code`. With `claude-code` the task image runs Claude
+agent loop (the default), `claude-code` or `pi`. With `claude-code` the task image runs Claude
 Code 2.1.280 (pinned in `agent/Dockerfile`, with the version pytorch's hardened PR review
 pins) from `/workspace/run`:
 
@@ -630,6 +630,60 @@ staging without Bash in the list), while writes and network calls are refused in
 mode. To limit the tool set, pass `--tools`, or `--disallowedTools` as pytorch's review
 does. The task pod can reach any HTTPS endpoint (for the git clone), so allowing Bash also
 allows the network, and every repository git-proxy serves.
+
+### pi
+
+With `pi` the task image runs [pi](https://github.com/earendil-works/pi) 1.8.0 (the
+lockfile in `agent/pi/`, the version pytorch's pi-agent pins) from `/workspace`, with
+every source of configuration off but the ones the harness names:
+
+```
+pi --mode json --no-approve --no-extensions --no-skills --no-prompt-templates \
+   --no-themes --no-context-files --no-mcp --no-session \
+   [-e /opt/pi/submit-result.ts] --provider amazon-bedrock --model <manifest model> \
+   --tools <allowlist> [--exclude-tools <exclusions>] \
+   <manifest harness_args> <caller harness_args> -- @<task file>
+```
+
+pi reaches Bedrock through the sigv4 proxy: a `models.json` in a config directory of the
+harness's own (`PI_CODING_AGENT_DIR`, outside `/workspace` and the home directory) points
+the `amazon-bedrock` provider at the proxy, and pi signs with placeholder keys the proxy
+replaces (`AWS_BEDROCK_SKIP_AUTH`, `AWS_BEDROCK_FORCE_HTTP1`). It runs offline, with
+telemetry and version checks off, and its stdin closed. The harness checks the manifest's
+model with `pi --list-models` first and stops the task if pi does not know it: pi would
+otherwise warn and run a different model.
+
+Tools: the allowlist is the last `--tools` (or `-t`) among the manifest's and the caller's
+args, `read,grep,find,ls` without one, and `--tools ""` means none. Every tool any
+`--exclude-tools` (or `-xt`) names stays excluded; both take names or patterns (`*`). The
+harness takes every tool flag out of the args and passes pi one `--tools` and one
+`--exclude-tools`, which pi applies after `--tools`, so a manifest denies bash with
+`harness_args: [--exclude-tools, bash]` and no caller argument, `--tools "*"` included,
+brings it back. They go before the manifest's and caller's args, where nothing appended
+can hide them. A `+name` or `-name` entry is refused: pi reads it as an edit to its own
+defaults, which include bash. A run that offered or used a tool outside the allowlist
+fails.
+
+`--result-schema <JSON, or a path under /home/sandbox>` is the harness's own flag, never
+passed to pi (the last one wins). With it, pi loads `submit-result.ts` (copied from
+pytorch), whose `submit_result` tool validates the answer against the schema and returns
+errors to the model for a retry. The accepted answer is the task's structured output,
+dropped if the run fails, and a run that ends without calling it fails.
+
+The run comes back as for claude-code: `outputs/execution.json` in claude-code-base-action's
+shape (`pi_harness.execution_messages`, a Python port of pytorch's `claude-execution.jq`,
+checked against that filter's output; `agent/pi/SOURCE.md` says why it is not run with jq),
+`outputs/structured_output.json` with a schema, and pi's raw events in `outputs/trace.jsonl`
+(named to sort after the others: outputs are collected in name order up to the manifest's cap). The task's `report` is the
+last reply, and `harness` has the turns, tokens and cost. pi exits 0 when a model call
+fails, so the harness reads the last reply's stop reason and reports a failed call in
+`errors.harness`.
+
+The dispatcher refuses the pi flags that would undo this (its deny-list in
+[docs/harness-denied-flags.md](docs/harness-denied-flags.md)), accepts `-e`/`--extension`
+and `--skill` only with a path under `/home/sandbox` (the manifest's trusted files), and
+refuses any argument starting with `@`, which pi reads as a file to attach, and a bare
+`--`, after which pi reads everything as the prompt.
 
 ## Writes: proposed in the sandbox, applied outside it
 
