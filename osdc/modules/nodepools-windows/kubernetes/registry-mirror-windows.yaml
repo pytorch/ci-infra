@@ -60,7 +60,14 @@ data:
       Write-Output 'config_path already set to certs.d'
     } elseif ($c -match "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''") {
       $c = $c -replace "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''", ('${1}' + "'" + $certsd + "'")
-      Set-Content -Path $cfg -Value $c -NoNewline
+      # Atomic replace: write temp then Move-Item (same volume = atomic rename),
+      # with a .bak kept. An interrupted Set-Content leaves containerd with a
+      # truncated primary config and a broken recovery path.
+      $tmp = "$cfg.tmp"
+      $bak = "$cfg.bak"
+      Set-Content -Path $tmp -Value $c -NoNewline
+      Copy-Item -Path $cfg -Destination $bak -Force
+      Move-Item -Path $tmp -Destination $cfg -Force
       Write-Output "set config_path = $certsd"
     } else {
       throw "registry-mirror: no empty config_path stanza under io.containerd.cri.v1.images.registry and current value is not '$certsd' in $cfg; refusing to continue"
@@ -129,10 +136,12 @@ spec:
           effect: NoSchedule
       initContainers:
         - name: configure
-          # Pinned by digest to Server 2022 build 10.0.20348.6016 (the same
-          # 20348 line as the node's windows-build). Process-isolated Windows
-          # containers require the image build to be >= the host build, so bump
-          # this pin whenever the Windows node AMI's patch level moves ahead.
+          # Pinned by digest to Server 2022 build 10.0.20348.6016.
+          # These are HostProcess containers (hostProcess: true), so the base
+          # image is not used for OS-version compatibility; the pin locks a
+          # known-good servercore binary environment. Bump it alongside the
+          # directx device plugin's build selector
+          # (directx-device-plugin-wddm.yaml) and windows.ami_family.
           image: mcr.microsoft.com/windows/servercore:ltsc2022@sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
           # Reference the ConfigMap via the HostProcess sandbox mount point, not a
           # host-absolute C:\ path (a HostProcess container's volumes live under

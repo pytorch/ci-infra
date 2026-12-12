@@ -279,6 +279,7 @@ class TestTfvars:
         cluster_cfg = {
             "cluster_name": "c",
             "region": "r",
+            "base": {"ip_family": "ipv4"},
             "windows": {
                 "enabled": True,
                 "ami_family": "Windows2022",
@@ -297,6 +298,7 @@ class TestTfvars:
         cluster_cfg = {
             "cluster_name": "c",
             "region": "r",
+            "base": {"ip_family": "ipv4"},
             "windows": {"enabled": True, "ami_family": "WINDOWS_FULL_2022_x86_64"},
         }
         with pytest.raises(SystemExit) as exc:
@@ -305,7 +307,7 @@ class TestTfvars:
         assert "windows.ami_family must be one of" in capsys.readouterr().err
 
     def test_windows_missing_ami_family_exits_1(self, capsys):
-        cluster_cfg = {"cluster_name": "c", "region": "r", "windows": {"enabled": True}}
+        cluster_cfg = {"cluster_name": "c", "region": "r", "base": {"ip_family": "ipv4"}, "windows": {"enabled": True}}
         with pytest.raises(SystemExit) as exc:
             cluster_config.tfvars("c", cluster_cfg, {})
         assert exc.value.code == 1
@@ -481,14 +483,15 @@ class TestMain:
                 "w": {
                     "cluster_name": "w",
                     "region": "r",
-                    "windows": {"enabled": True, "ami_family": "Windows2025", "ami_id": "ami-1"},
+                    "base": {"ip_family": "ipv4"},
+                    "windows": {"enabled": True, "ami_family": "Windows2022", "ami_id": "ami-1"},
                 }
             }
         }
         with patch.object(cluster_config, "load_config", return_value=cfg):
             code = run_main("w", "windows.ami_family")
         assert code == 0
-        assert capsys.readouterr().out.strip() == "Windows2025"
+        assert capsys.readouterr().out.strip() == "Windows2022"
 
     def test_windows_ami_family_field_invalid_exits_1(self, capsys):
         cfg = {
@@ -496,6 +499,7 @@ class TestMain:
                 "w": {
                     "cluster_name": "w",
                     "region": "r",
+                    "base": {"ip_family": "ipv4"},
                     "windows": {"enabled": True, "ami_family": "bogus"},
                 }
             }
@@ -504,6 +508,18 @@ class TestMain:
             code = run_main("w", "windows.ami_family")
         assert code == 1
         assert "windows.ami_family must be one of" in capsys.readouterr().err
+
+    def test_windows_enabled_without_ipv4_exits_1(self, capsys):
+        cluster_cfg = {
+            "cluster_name": "c",
+            "region": "r",
+            "base": {"ip_family": "ipv6"},
+            "windows": {"enabled": True, "ami_family": "Windows2022"},
+        }
+        with pytest.raises(SystemExit) as exc:
+            cluster_config.tfvars("c", cluster_cfg, {})
+        assert exc.value.code == 1
+        assert "not 'ipv4'" in capsys.readouterr().err
 
     def test_modules(self, capsys):
         code = run_main("staging", "modules")

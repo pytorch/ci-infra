@@ -32,9 +32,11 @@ CONFIG_PATH = Path(os.environ.get("CLUSTERS_YAML", Path(__file__).resolve().pare
 
 # Karpenter EC2NodeClass amiFamily values that name a Windows OS family. A
 # cluster's windows.ami_family must be one of these: it is passed verbatim to
-# the EC2NodeClass, so an unknown value would otherwise only fail deep in the
-# kubectl apply with a cryptic CRD enum error.
-WINDOWS_AMI_FAMILIES = ("Windows2019", "Windows2022", "Windows2025")
+# the EC2NodeClass. Only Windows2022 is currently supported — the baked AMI,
+# the directx device plugin build selector, and the servercore image digest
+# are all pinned to Server 2022 (build 10.0.20348). Add another family only
+# when all three have been tested against it.
+WINDOWS_AMI_FAMILIES = ("Windows2022",)
 
 
 def load_config():
@@ -42,11 +44,23 @@ def load_config():
         return yaml.safe_load(f)
 
 
-def validate_windows(cluster_id, cluster_cfg):
-    """Fail fast if an enabled Windows config has an unknown ami_family."""
+def validate_windows(cluster_id, cluster_cfg, defaults=None):
+    """Fail fast if an enabled Windows config is misconfigured."""
     windows = cluster_cfg.get("windows") or {}
     if not windows.get("enabled"):
         return
+    # Windows nodes need IPv4 EKS networking. Resolve ip_family the same way
+    # cluster-config.py does: nested under base: per cluster with a flat
+    # fallback under the top-level defaults:.
+    defaults = defaults or {}
+    base = cluster_cfg.get("base") or {}
+    ip_family = base.get("ip_family", defaults.get("ip_family", "ipv6"))
+    if ip_family != "ipv4":
+        print(
+            f"Error: {cluster_id}: windows.enabled is true but base.ip_family is not 'ipv4' (got {ip_family!r})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     family = windows.get("ami_family")
     if family not in WINDOWS_AMI_FAMILIES:
         print(
@@ -130,7 +144,7 @@ def tfvars(cluster_id, cluster_cfg, defaults):
     # (Karpenter NodeClass amiSelector + amiFamily), not emitted as -var.
     windows = cluster_cfg.get("windows") or {}
     if windows.get("enabled"):
-        validate_windows(cluster_id, cluster_cfg)
+        validate_windows(cluster_id, cluster_cfg, defaults)
         pairs["enable_windows_support"] = "true"
     flags = [f'-var="{k}={v}"' for k, v in pairs.items()]
     print(" ".join(flags))
@@ -179,7 +193,7 @@ def main():
         # deploy.sh reads windows.ami_family directly; validate here so an
         # unknown value fails at config-read time, not at kubectl apply.
         if cmd == "windows.ami_family":
-            validate_windows(cluster_id, cluster_cfg)
+            validate_windows(cluster_id, cluster_cfg, defaults)
         default_val = sys.argv[3] if len(sys.argv) > 3 else None
         val = resolve(cluster_cfg, defaults, cmd)
         if val is None:

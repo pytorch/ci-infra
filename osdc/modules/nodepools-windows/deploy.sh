@@ -20,6 +20,9 @@ UPSTREAM_ROOT="${OSDC_UPSTREAM:-$(cd "$MODULE_DIR/../.." && pwd)}"
 source "$UPSTREAM_ROOT/scripts/mise-activate.sh"
 # shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/kubectl-apply.sh"
+# shellcheck source=/dev/null
+source "$UPSTREAM_ROOT/scripts/state-config.sh"
+: "${STATE_REGION:?state-config.sh did not export STATE_REGION}"
 
 CFG="$UPSTREAM_ROOT/scripts/cluster-config.py"
 
@@ -32,14 +35,25 @@ if [ -z "$AMI_ID" ]; then
   exit 1
 fi
 
-# Karpenter EC2NodeClass amiFamily (Windows2019 / Windows2022 / Windows2025),
-# set explicitly in clusters.yaml. cluster-config.py validates it against the
-# enum, so a bad/missing value fails here rather than deep in the kubectl apply.
+# Karpenter EC2NodeClass amiFamily (Windows2022), set explicitly in
+# clusters.yaml. cluster-config.py validates it against the supported family,
+# so a bad/missing value fails here rather than deep in the kubectl apply.
 AMI_FAMILY=$(uv run "$CFG" "$CLUSTER" windows.ami_family)
 
 # Windows nodes use their own IAM role (EC2_WINDOWS access entry so kube-proxy
 # can program Service/DNS rules); the shared node role is EC2_LINUX.
-ROLE_NAME="${CNAME}-windows-node-role"
+# Read it from the terraform state so the EC2NodeClass role: matches what the
+# eks module created (single source of truth, no hand-duplicated literal).
+BUCKET=$(uv run "$CFG" "$CLUSTER" state_bucket)
+cd "$UPSTREAM_ROOT/modules/eks/terraform"
+tofu init -reconfigure \
+  -backend-config="bucket=${BUCKET}" \
+  -backend-config="key=${CLUSTER}/base/terraform.tfstate" \
+  -backend-config="region=${STATE_REGION}" \
+  -backend-config="dynamodb_table=ciforge-terraform-locks" \
+  >/dev/null 2>&1
+ROLE_NAME=$(tofu output -raw windows_node_role_name)
+cd - >/dev/null
 
 echo "Deploying Windows NodePools (cpu+gpu) for ${CNAME} (AMI ${AMI_ID}, ${AMI_FAMILY})"
 
