@@ -2,6 +2,7 @@
 # RuntimeClass). deploy.sh substitutes __DISPATCHER_IMAGE__ / __AGENT_IMAGE__ /
 # __AWS_REGION__ / __BEDROCK_DEFAULT_MODEL_ID__ / __SIGV4_ROLE_ARN__ / __K8S_API_CIDR__ / __KUBE_DNS_IP__ /
 # __SANDBOXD_TOKEN_SHA256__ / __POSTRUN_IMAGE__ / __POSTRUN_ROLE_ARN__ / __CLUSTER_ID__ /
+# __MCP_GATEWAY_IMAGE__ /
 # __RUNS_BUCKET__ / __RUNS_BUCKET_REGION__
 # across this output at apply time (kustomize can read neither clusters.yaml, terraform
 # outputs, nor the cluster's own Service CIDR).
@@ -28,6 +29,8 @@ resources:
   - proxy-pdb.yaml
   - dispatcher.yaml
   - postrun.yaml
+  - mcp-gateway.yaml
+  - github-mcp-server.yaml
   - networkpolicy.yaml
 
 # Capability manifests (see dispatcher/manifest.py). The name hash suffix rolls the

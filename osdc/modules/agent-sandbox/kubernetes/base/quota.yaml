@@ -21,14 +21,16 @@
 #   git-proxies    3 (2 + 1 surge) x req 50m/64Mi/256Mi, lim 500m/256Mi/1Gi
 #   jwks-refresher 1 x req 50m/64Mi/100Mi, lim 200m/128Mi/100Mi
 #   postrun        2 (1 + 1 surge) x req 50m/128Mi/64Mi, lim 500m/384Mi/256Mi
+#   mcp-gateway    3 (2 + 1 surge) x req 50m/128Mi/64Mi, lim 1/512Mi/256Mi
+#   github-mcp     3 (2 + 1 surge) x req 50m/128Mi/64Mi, lim 1/512Mi/256Mi
 #
-#   pods                       60 + 4 + 3 + 3 + 1 + 2                     -> 73
-#   requests.cpu               360 + 0.8 + 0.3 + 0.15 + 0.05 + 0.1 = 361.4 -> 362
-#   limits.cpu                 360 + 2 + 1.5 + 1.5 + 0.2 + 1 = 366.2      -> 367
-#   requests.memory            660Gi + 1024 + 384 + 192 + 64 + 256 Mi     -> 662Gi
-#   limits.memory              660Gi + 4096 + 768 + 768 + 128 + 768 Mi    -> 667Gi
-#   requests.ephemeral-storage 1200Gi + 4Gi + 768Mi + 100Mi + 128Mi       -> 1205Gi
-#   limits.ephemeral-storage   1200Gi + 4Gi + 3Gi + 100Mi + 512Mi         -> 1208Gi
+#   pods                       60 + 4 + 3 + 3 + 1 + 2 + 3 + 3                     -> 79
+#   requests.cpu               360 + 0.8 + 0.3 + 0.15 + 0.05 + 0.1 + 0.15 + 0.15 = 361.7 -> 362
+#   limits.cpu                 360 + 2 + 1.5 + 1.5 + 0.2 + 1 + 3 + 3 = 372.2      -> 373
+#   requests.memory            660Gi + 1024 + 384 + 192 + 64 + 256 + 384 + 384 Mi -> 663Gi
+#   limits.memory              660Gi + 4096 + 768 + 768 + 128 + 768 + 1536 + 1536 Mi -> 670Gi
+#   requests.ephemeral-storage 1200Gi + 4Gi + 768Mi + 100Mi + 128Mi + 192Mi + 192Mi -> 1206Gi
+#   limits.ephemeral-storage   1200Gi + 4Gi + 3Gi + 100Mi + 512Mi + 768Mi + 768Mi -> 1210Gi
 #
 # A quota is a cap, not a cost: nodes follow the tasks actually running.
 # scripts/test_generate_sizes.py::test_quota_covers_the_ceiling recomputes this from the
@@ -43,10 +45,10 @@ metadata:
     osdc.io/module: agent-sandbox
 spec:
   hard:
-    pods: "73"
+    pods: "79"
     requests.cpu: "362"
-    requests.memory: "662Gi"
-    requests.ephemeral-storage: "1205Gi"
-    limits.cpu: "367"
-    limits.memory: "667Gi"
-    limits.ephemeral-storage: "1208Gi"
+    requests.memory: "663Gi"
+    requests.ephemeral-storage: "1206Gi"
+    limits.cpu: "373"
+    limits.memory: "670Gi"
+    limits.ephemeral-storage: "1210Gi"

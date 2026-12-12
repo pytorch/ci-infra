@@ -34,6 +34,7 @@ actually holds (see *Limitations*).
    │   • one task then exits; no credentials, no K8s token                   │
    │   • http ─────────► sigv4-proxy (signs Bedrock with IRSA)               │
    │   • http ─────────► git-proxy   (adds the GitHub token, private repos)  │
+   │   • http ─────────► mcp-gateway (adds a GitHub App token per grant)     │
    │        pinned to the ai-sandbox gVisor fleet                            │
    └───────────────────────────────────────────────────────────────────────┘
      the credential never shares a node / gVisor sandbox with agent code, and
@@ -53,8 +54,9 @@ action retries.
 - **Credential:** held by the proxy, never by a task. `aws-sigv4-proxy` signs AWS
   requests with a read-only IRSA role (terraform), pinned to Bedrock in this region
   with `--host`/`--name`; tasks send unsigned HTTP. Public repos are cloned directly and
-  anonymously; the one GitHub credential lives in `git-proxy`, for private repos only —
-  see *Private repositories* below.
+  anonymously; GitHub credentials live in `git-proxy` (a token, for private repos only —
+  see *Private repositories* below) and the MCP gateway (a GitHub App key, Secret
+  `mcp-gateway-github-app`).
 - **Privilege:** the dispatcher can create SandboxClaims in this namespace — no
   ClusterRole, no write on pods, no secrets. A claim can only name the pool and an
   expiry at most an hour after its creation (`admissionpolicy.yaml`), so the pod spec is
@@ -356,7 +358,7 @@ the `GITHUB_TOKEN` init-container work is the case this is waiting for.
 
 ## The images
 
-`deploy.sh` builds all three and pushes them to the in-cluster Harbor `osdc` project
+`deploy.sh` builds all four and pushes them to the in-cluster Harbor `osdc` project
 (public, so nodes pull anonymously via the `harbor:30002` mirror) — same pattern as
 `modules/zombie-cleanup`. Each tag is a content hash of its own directory, so an
 unchanged tree skips the build, a code change deploys a new immutable tag, and editing
@@ -380,6 +382,9 @@ one image does not re-roll another. Requires a local docker daemon.
 - `ci-agent-sandbox-postrun` (`postrun/`) — the post-run service (see *Run records*):
   one stdlib HTTP server and `python3-boto3`, also from apt, so the dispatcher image keeps
   no AWS SDK.
+- `ci-agent-sandbox-mcp-gateway` (`mcp-gateway/`) — the MCP gateway (`mcp-gateway.yaml`):
+  one stdlib HTTP server and `python3-jwt` and `python3-cryptography` from apt, to sign the
+  GitHub App's JWT.
 
 ## Deploy
 
@@ -1120,10 +1125,12 @@ Secret-backed data sources (ClickHouse, Grafana, CloudWatch) should be exposed a
 **vetted MCP servers** that hold the secrets and expose only specific tools — the
 same principle as the proxies, at a finer grain than a whole-host allowlist.
 
-The gateway for them is in `mcp-gateway/` and not deployed yet. A task reaches a service
-at `/<service>/mcp` on it, with the grant the dispatcher signed for it (its task id, pod IP,
-granted services and expiry) as `Authorization: Bearer`. It serves a request only if that
-grant's signature checks, the request comes from the grant's pod IP, the grant has not
+The gateway for them is `mcp-gateway/` (Deployment `mcp-gateway`), in front of GitHub's
+official MCP server (`github-mcp-server.yaml`: v2.3.0 pinned by digest, `--read-only`, and
+`--toolsets issues,pull_requests,repos`, the ceiling grants must fit in). A task reaches a
+service at `/<service>/mcp` on it, with the grant the dispatcher signed for it (its task id,
+pod IP, granted services and expiry) as `Authorization: Bearer`. It serves a request only if
+that grant's signature checks, the request comes from the grant's pod IP, the grant has not
 expired and it grants the service (403 otherwise, before the body is read). It replaces
 every header the task sent but the protocol's own with the service's credential and the
 grant's toolsets and tool exclusions, and forwards the call. `GET /<service>/check` tells a task, before its
@@ -1140,3 +1147,12 @@ contents, all read), shared by tasks granted the same, minted at the task's chec
 repository the App is not installed on fails the check with GitHub's reason) and replaced
 before it expires, so GitHub itself refuses writes, and reads of private repositories
 outside the grant; public repositories stay readable, as with any token.
+
+Both run two replicas behind a disruption budget. Gateway pods share nothing: each
+verifies grants with the `mcp-grant-key` Secret, so any pod serves any task as soon as it
+is up. NetworkPolicy lets task pods reach only the gateway's MCP port, and the gateway alone
+the GitHub server. Two Secrets: `mcp-grant-key` (the grant-signing key, minted by deploy.sh
+like `postrun-token`; the gateway also accepts a `previous-key` in it, so the key can rotate
+without failing running tasks) and `mcp-gateway-github-app` (created by hand per cluster;
+deploy.sh prints the command when it is missing, and the gateway still starts without it).
+Nothing gives tasks grants yet.

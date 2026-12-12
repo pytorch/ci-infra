@@ -69,6 +69,7 @@ fi
 IMAGE="harbor:30002/osdc/ci-agent-sandbox"
 DISPATCHER_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-dispatcher"
 POSTRUN_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-postrun"
+MCP_GATEWAY_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-mcp-gateway"
 _hash_dir() {
   find "$1" -type f ! -name 'test_*' ! -name 'conftest.py' ! -path '*/__pycache__/*' ! -path '*/testdata/*' \
     -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
@@ -76,6 +77,7 @@ _hash_dir() {
 TAG=$(_hash_dir "$MODULE_DIR/agent")
 DISPATCHER_TAG=$(_hash_dir "$MODULE_DIR/dispatcher")
 POSTRUN_TAG=$(_hash_dir "$MODULE_DIR/postrun")
+MCP_GATEWAY_TAG=$(_hash_dir "$MODULE_DIR/mcp-gateway")
 
 HARBOR_ADMIN_PW=$(kubectl get secret harbor-admin-password -n harbor-system \
   -o jsonpath='{.data.password}' | base64 -d)
@@ -133,6 +135,7 @@ build_and_push() {
 build_and_push ci-agent-sandbox "$TAG" "$MODULE_DIR/agent"
 build_and_push ci-agent-sandbox-dispatcher "$DISPATCHER_TAG" "$MODULE_DIR/dispatcher"
 build_and_push ci-agent-sandbox-postrun "$POSTRUN_TAG" "$MODULE_DIR/postrun"
+build_and_push ci-agent-sandbox-mcp-gateway "$MCP_GATEWAY_TAG" "$MODULE_DIR/mcp-gateway"
 
 # `wait` reaps the job so bash doesn't print "Terminated" into the deploy log.
 { kill "$PF_PID" && wait "$PF_PID"; } 2>/dev/null || true
@@ -140,6 +143,7 @@ PF_PID=""
 AGENT_IMAGE="${IMAGE}:${TAG}"
 DISPATCHER_IMAGE="${DISPATCHER_IMAGE_REPO}:${DISPATCHER_TAG}"
 POSTRUN_IMAGE="${POSTRUN_IMAGE_REPO}:${POSTRUN_TAG}"
+MCP_GATEWAY_IMAGE="${MCP_GATEWAY_IMAGE_REPO}:${MCP_GATEWAY_TAG}"
 
 # --- Read terraform outputs (the IRSA roles and the run-record bucket) ---
 echo "[agent-sandbox] Reading terraform outputs..."
@@ -250,6 +254,33 @@ if [[ -z "$(kubectl get secret postrun-token -n "$NAMESPACE" --ignore-not-found 
     | kubectl create secret generic postrun-token -n "$NAMESPACE" --from-file=token=/dev/stdin
 fi
 
+# --- The key MCP grants are signed with ---
+# The dispatcher signs each MCP-granted task's grant with it and the gateway verifies it
+# (mcp-gateway/gateway_grants.py); nothing else mounts it. Minted on the first deploy like
+# postrun-token, never replaced by accident. To rotate, in three steps, because the
+# dispatcher and gateway pods see a changed Secret at different times (up to a minute or
+# two): (1) add the new key as `previous-key`, so every gateway accepts it before anything
+# signs with it; (2) once mounted everywhere, swap them: the new key as `key`, the old as
+# `previous-key`; (3) after the longest task plus its grace (TASK_DEADLINE_S +
+# CLAIM_GRACE_S, about 36 minutes), when no grant signed with the old key can be live,
+# remove `previous-key`.
+if [[ -z "$(kubectl get secret mcp-grant-key -n "$NAMESPACE" --ignore-not-found -o name)" ]]; then
+  kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/base/namespace.yaml"
+  head -c 32 /dev/urandom | base64 | tr -d '\n' \
+    | kubectl create secret generic mcp-grant-key -n "$NAMESPACE" --from-file=key=/dev/stdin
+fi
+
+# --- The GitHub App for the MCP gateway's github service ---
+# Created out of band: it is a GitHub credential, which deploy.sh has no business minting.
+# The gateway mounts it optionally, so a cluster without it still deploys; tasks granted
+# github then fail their check with "GitHub App credential not configured".
+if ! kubectl get secret mcp-gateway-github-app -n "$NAMESPACE" >/dev/null 2>&1; then
+  echo "[agent-sandbox] WARNING: secret/mcp-gateway-github-app is missing; tasks granted the github"
+  echo "[agent-sandbox]          MCP service will fail their check. Create it with:"
+  echo "[agent-sandbox]            kubectl create secret generic mcp-gateway-github-app -n ${NAMESPACE} \\"
+  echo "[agent-sandbox]              --from-literal=app-id=<App ID> --from-file=private-key=<the App's .pem>"
+fi
+
 # Hash the rendered nginx template BEFORE applying, so the restart below can tell a real
 # config change from a no-op deploy.
 #
@@ -301,6 +332,7 @@ echo "[agent-sandbox] Applying base manifests (task image: ${AGENT_IMAGE}, dispa
     -e "s|__SANDBOXD_TOKEN_SHA256__|${SANDBOXD_TOKEN_SHA256}|g" \
     -e "s|__SIZES_SHA256__|${SIZES_SHA256}|g" \
     -e "s|__POSTRUN_IMAGE__|${POSTRUN_IMAGE}|g" \
+    -e "s|__MCP_GATEWAY_IMAGE__|${MCP_GATEWAY_IMAGE}|g" \
     -e "s|__POSTRUN_ROLE_ARN__|${POSTRUN_ROLE_ARN}|g" \
     -e "s|__CLUSTER_ID__|${CLUSTER}|g" \
     -e "s|__RUNS_BUCKET__|${RUNS_BUCKET}|g" \
@@ -503,6 +535,8 @@ kubectl rollout status deployment/sigv4-proxy -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/git-proxy -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/sandbox-dispatcher -n "$NAMESPACE" --timeout=10m
 kubectl rollout status deployment/sandbox-postrun -n "$NAMESPACE" --timeout=5m
+kubectl rollout status deployment/github-mcp-server -n "$NAMESPACE" --timeout=5m
+kubectl rollout status deployment/mcp-gateway -n "$NAMESPACE" --timeout=5m
 
 # The single warm pool + template from before sandbox sizes, replaced by one
 # sandbox-<size> pair per def. Only now: every dispatcher replica claims from the new

@@ -1,0 +1,137 @@
+# GitHub's official MCP server (github/github-mcp-server), behind the MCP gateway. It holds
+# no credential: the gateway sends a per-grant GitHub App token with each call, which is
+# how `http` mode works. Read-only three ways: --read-only here (it "will disable all tools
+# that are not read-only even if they were requested"), X-MCP-Readonly from the gateway,
+# and a token with read permissions only. --toolsets is the ceiling a manifest's grant must
+# fit in (dispatcher/manifest.py MCP_SERVICES["github"]). Lockdown mode stays off: it hides
+# public-repo content from users without push access, which is most issue reporters.
+#
+# v2.3.0 (released 2026-11-24), pinned by its multi-arch index digest, checked 2026-12-12.
+# Upgrading is a reviewed change of this line. Stateless, so two replicas and a budget.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: github-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: github-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: github-mcp-server
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: github-mcp-server
+  template:
+    metadata:
+      labels:
+        app: github-mcp-server
+        osdc.io/module: agent-sandbox
+    spec:
+      serviceAccountName: github-mcp-server
+      automountServiceAccountToken: false
+      nodeSelector:
+        role: base-infrastructure
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["ai-sandbox"]
+        # Replicas on different nodes, so one node going away leaves one serving. The
+        # pod-template-hash key lets a rollout's surge pod share a node with the old ones.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: github-mcp-server
+              matchLabelKeys:
+                - pod-template-hash
+      tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: server
+          image: ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6
+          args: ["http", "--read-only", "--toolsets", "issues,pull_requests,repos"]
+          ports:
+            - name: http
+              containerPort: 8082
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          securityContext:
+            # The image runs as root by default; it needs nothing from root.
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+              ephemeral-storage: "256Mi"
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: github-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: github-mcp-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: github-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: github-mcp-server
+spec:
+  type: ClusterIP
+  selector:
+    app: github-mcp-server
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8082
+      targetPort: http

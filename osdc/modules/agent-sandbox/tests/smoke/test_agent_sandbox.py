@@ -702,14 +702,24 @@ class TestAgentSandboxNetworkPolicies:
 
         pod_rules = [r for r in rules if any("podSelector" in t for t in r.get("to", []))]
         assert pod_rules, "task egress must allow the sigv4-proxy."
-        # Exactly the two credential-holding proxies, and an EQUALITY check rather than a
-        # subset one: this assertion exists to catch a third peer being added, so it has
-        # to fail when the set grows.
+        # Exactly the two credential-holding proxies and the MCP gateway, and an EQUALITY
+        # check rather than a subset one: this assertion exists to catch another peer being
+        # added, so it has to fail when the set grows.
         peers = {
             t["podSelector"]["matchLabels"]["app"] for r in pod_rules for t in r.get("to", []) if "podSelector" in t
         }
-        assert peers == {"sigv4-proxy", "git-proxy"}, (
-            f"task pods may reach only the sigv4 and git proxies; got {sorted(peers)}."
+        assert peers == {"sigv4-proxy", "git-proxy", "mcp-gateway"}, (
+            f"task pods may reach only the sigv4 and git proxies and the MCP gateway; got {sorted(peers)}."
+        )
+        # The gateway serves one port, MCP; a task reaches nothing else of it.
+        gateway_ports = {
+            (p.get("protocol", "TCP"), p["port"])
+            for r in pod_rules
+            if {"podSelector": {"matchLabels": {"app": "mcp-gateway"}}} in r.get("to", [])
+            for p in r.get("ports", [])
+        }
+        assert gateway_ports == {("TCP", 8080)}, (
+            f"task pods may reach the MCP gateway's MCP port (8080) only; got {sorted(gateway_ports)}."
         )
 
         # The clone path: NetworkPolicy can't name github.com, so this is the widest
