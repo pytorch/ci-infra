@@ -202,7 +202,7 @@ sandbox:
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
-  # mcp_services:            # optional: MCP services the task may use (claude-code)
+  # mcp_services:            # optional: MCP services the task may use (claude-code, pi)
   #   github:
   #     repos: [pytorch/pytorch]                # 1..16 repositories of ONE owner
   #     toolsets: [issues, pull_requests, repos] # within the service's ceiling
@@ -212,8 +212,8 @@ sandbox:
 with no credential in the pod. `github` is the only service; its toolsets must be within
 the ceiling its server is deployed with (`issues`, `pull_requests`, `repos`), and its
 repositories must share one owner, because a GitHub App token covers one installation. A
-grant is refused for a harness that does not configure MCP (claude-code does; pi does
-not yet, and `builtin` never will) rather than ignored.
+grant is refused for a harness that does not configure MCP (claude-code and pi do;
+`builtin` never will) rather than ignored.
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a
 reviewed commit on this repository's default branch plus a deploy, so a pull request
@@ -710,6 +710,16 @@ fails, so the harness reads the last reply's stop reason and reports a failed ca
 file of its own and gives pi that path, since pi would otherwise read a file whose name
 the value happens to be.
 
+A manifest granting `mcp_services` gives pi an `mcp.json` in its agent dir naming the
+gateway's URL for each service (no header or credential), and the harness drops
+`--no-mcp`. Each server has `direct` exposure and `autoEnableCodemode` is off, so every
+MCP call is a declared tool call the allowlist applies to; `codemode` and `tool_search`,
+which would reach MCP tools whatever the allowlist says, are always excluded. The final
+`--tools` adds `mcp__<service>__*` per granted service, so a manifest's
+`--exclude-tools mcp__github__search_issues` removes one tool. A checkout's
+`.pi/mcp.json` is not read: project trust is never granted (checked with pi 1.8.0's
+`pi mcp list`: "ignored because the project is not trusted").
+
 The dispatcher refuses the pi flags that would undo this (its deny-list in
 [docs/harness-denied-flags.md](docs/harness-denied-flags.md)), accepts `-e`/`--extension`
 and `--skill` only with a path under `/home/sandbox` (the manifest's trusted files), and
@@ -1142,5 +1152,4 @@ the task starts, and removes it when the task returns (`dispatcher/mcp_gateway.p
 registration the gateway refuses, or one no gateway pod accepts, fails the task with
 `errors.dispatch` before the agent runs; a failed re-send or removal is logged and the
 expiry collects it. The task learns its granted service names as `SANDBOX_MCP_SERVICES`,
-and claude-code configures MCP from them (see Agent harnesses); pi does not yet, so a pi
-manifest's grant is refused.
+and claude-code and pi configure MCP from them (see Agent harnesses).

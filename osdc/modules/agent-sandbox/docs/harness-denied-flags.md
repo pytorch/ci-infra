@@ -64,6 +64,11 @@ Rewritten, not refused: `--append-system-prompt`. pi would read a file when the 
 names one, so the harness takes the flag out, writes the last value to a file of its own
 and passes pi that path: the value is always text, whatever it says.
 
+No pi flag names an MCP config or turns MCP on: the harness passes `--no-mcp` unless the
+manifest grants `mcp_services`, and then writes the only `mcp.json` pi reads (in its agent
+dir, which `--agent-dir`, refused, would replace). A caller's `--no-mcp` only turns MCP
+off. `codemode` and `tool_search` are excluded whenever MCP is on.
+
 The names were checked against `pi --help` for the version the task image pins (1.8.0).
 Check them again when that version changes.
 
