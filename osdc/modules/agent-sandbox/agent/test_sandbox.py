@@ -914,6 +914,35 @@ class TestRunTask:
         assert (task, args, model) == ("Triage #1", ["--thinking", "low"], "m")
         assert 500 < limit <= 600 - sandbox.RESULT_MARGIN_S
 
+    def test_granted_mcp_services_are_checked_with_the_tasks_grant(self, monkeypatch):
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        checked = []
+        monkeypatch.setattr(sandbox.harness_common, "check_mcp", lambda s, t: checked.append((s, t)))
+        monkeypatch.setattr(sandbox.pi_harness, "run", lambda *a, **kw: {"report": "ok", "harness": {}, "errors": {}})
+        spec = {"repo": "o/r", "model": "m", "harness": "pi", "mcp_services": "github", "mcp_token": "v1.g.s"}
+        result = sandbox.run_task({**spec, "deadline": str(time.time() + 600)})
+        assert result["errors"] == {}
+        assert checked == [(("github",), "v1.g.s")]
+
+    def test_a_refused_mcp_check_stops_the_task_before_the_harness(self, monkeypatch):
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+
+        def refuse(services, token):
+            raise sandbox.harness_common.McpUnavailable("github: the GitHub App is not installed on a/b")
+
+        monkeypatch.setattr(sandbox.harness_common, "check_mcp", refuse)
+        monkeypatch.setattr(sandbox.pi_harness, "run", lambda *a, **kw: pytest.fail("the harness must not run"))
+        spec = {"repo": "o/r", "model": "m", "harness": "pi", "mcp_services": "github", "mcp_token": "v1.g.s"}
+        result = sandbox.run_task({**spec, "deadline": str(time.time() + 600)})
+        assert result["errors"] == {"mcp": "github: the GitHub App is not installed on a/b"}
+
+    def test_no_mcp_services_no_check(self, monkeypatch):
+        monkeypatch.setattr(sandbox, "clone_repo", lambda *a, **kw: 1)
+        monkeypatch.setattr(sandbox.harness_common, "check_mcp", lambda *a: pytest.fail("nothing to check"))
+        monkeypatch.setattr(sandbox.pi_harness, "run", lambda *a, **kw: {"report": "ok", "harness": {}, "errors": {}})
+        result = sandbox.run_task({"repo": "o/r", "model": "m", "harness": "pi", "deadline": str(time.time() + 600)})
+        assert result["errors"] == {}
+
     @pytest.mark.parametrize("harness", ["claude-code", "pi"])
     def test_task_file_is_the_task(self, monkeypatch, tmp_path, harness):
         (tmp_path / "prompt.md").write_text("Triage PR 1\n" + "x" * 1000)

@@ -29,6 +29,7 @@ import urllib.request
 
 import agent_loop
 import claude_harness
+import harness_common
 import pi_harness
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
@@ -699,6 +700,17 @@ def run_task(spec: dict) -> dict:
         if not model:
             result["errors"]["bedrock"] = "no model configured (set BEDROCK_DEFAULT_MODEL_ID or pass 'model')"
             return result
+
+        # The MCP services the manifest grants: each is checked with the gateway, with the
+        # task's signed grant, before any model runs, so a grant the service refuses stops
+        # the task here with the reason.
+        mcp_services = tuple(s for s in spec.get("mcp_services", "").split(",") if s)
+        if mcp_services:
+            try:
+                harness_common.check_mcp(mcp_services, spec.get("mcp_token", ""))
+            except harness_common.McpUnavailable as exc:
+                result["errors"]["mcp"] = str(exc)
+                return result
 
         harness_run = {"claude-code": claude_harness.run, "pi": pi_harness.run}.get(spec.get("harness", ""))
         if harness_run is not None:
