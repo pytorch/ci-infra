@@ -1414,6 +1414,76 @@ jobs:
               ["--tools", "Read", "--max-turns", "5", "--allowedTools", "Read(//workspace/inputs/**)", "--json-schema", sys.argv[1]]))' "$SCHEMA")"
           run_task_file osdc-integration-test-pi pi "$(python3 -c 'import json, sys; print(json.dumps(
               ["--tools", "", "--result-schema", sys.argv[1]]))' "$SCHEMA")"
+      # The MCP gateway's GitHub service: Claude Code, then pi, read a fixed, closed
+      # pytorch/pytorch issue with mcp__github__issue_read. The task pod holds no GitHub credential, only
+      # the grant the dispatcher signed for it; the gateway verifies it, mints a read-only
+      # GitHub App token for pytorch/pytorch and forwards the call to github-mcp-server.
+      # Needs the mcp-gateway-github-app Secret on the cluster.
+      - name: Read an issue through the MCP gateway (claude-code)
+        id: mcp-github
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-mcp-github
+          repo: pytorch/pytorch
+          ref: main
+          task: Use the GitHub MCP tools to read pytorch/pytorch issue 1 and reply with its exact title, nothing else.
+          harness-args: >-
+            --max-turns 5 --allowedTools mcp__github__issue_read
+      - name: Read an issue through the MCP gateway (pi)
+        id: mcp-github-pi
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-mcp-github-pi
+          repo: pytorch/pytorch
+          ref: main
+          task: Use the GitHub MCP tools to read pytorch/pytorch issue 1 and reply with its exact title, nothing else.
+      - name: The issue was read through the gateway (both harnesses)
+        shell: bash
+        env:
+          CC_CONCLUSION: ${{ steps.mcp-github.outputs.conclusion }}
+          CC_EXECUTION_FILE: ${{ steps.mcp-github.outputs.execution_file }}
+          CC_REPORT: ${{ steps.mcp-github.outputs.report }}
+          CC_RESULT_FILE: ${{ steps.mcp-github.outputs.result-file }}
+          PI_CONCLUSION: ${{ steps.mcp-github-pi.outputs.conclusion }}
+          PI_EXECUTION_FILE: ${{ steps.mcp-github-pi.outputs.execution_file }}
+          PI_REPORT: ${{ steps.mcp-github-pi.outputs.report }}
+          PI_RESULT_FILE: ${{ steps.mcp-github-pi.outputs.result-file }}
+        run: |
+          set -uo pipefail
+          # A model can know issue 1's title, so each run must show the read itself: a
+          # non-error mcp__github__issue_read result in its execution_file (pi's is in the
+          # same format), and the title in its report.
+          check_run() {
+            local harness=$1 conclusion=$2 execution=$3 report=$4 result=$5
+            if [ "$conclusion" != "success" ]; then
+              echo "FAIL ($harness): the MCP task concluded '$conclusion'"
+              cat "$result" 2>/dev/null
+              return 1
+            fi
+            python3 - "$execution" <<'EOF' || { echo "FAIL ($harness): no successful mcp__github__issue_read in the run"; return 1; }
+          import json, sys
+          messages = json.load(open(sys.argv[1]))
+          def blocks(kind):
+              for m in messages:
+                  content = (m.get("message") or {}).get("content")
+                  for b in content if isinstance(content, list) else []:
+                      if isinstance(b, dict) and b.get("type") == kind:
+                          yield b
+          calls = {b["id"] for b in blocks("tool_use") if b.get("name") == "mcp__github__issue_read"}
+          done = [b for b in blocks("tool_result") if b.get("tool_use_id") in calls and not b.get("is_error")]
+          assert done, f"issue_read calls: {len(calls)}, successful: 0"
+          print(f"issue_read: {len(done)} successful of {len(calls)}")
+          EOF
+            if ! grep -qF "Matrix multiplication operator" <<<"$report"; then
+              echo "FAIL ($harness): the report does not carry issue 1's title: '$report'"
+              return 1
+            fi
+            echo "PASS ($harness): read a GitHub issue through the MCP gateway, with no credential in the pod"
+          }
+          failed=0
+          check_run claude-code "$CC_CONCLUSION" "$CC_EXECUTION_FILE" "$CC_REPORT" "$CC_RESULT_FILE" || failed=1
+          check_run pi "$PI_CONCLUSION" "$PI_EXECUTION_FILE" "$PI_REPORT" "$PI_RESULT_FILE" || failed=1
+          exit "$failed"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is
