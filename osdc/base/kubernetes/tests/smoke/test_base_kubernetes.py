@@ -71,9 +71,15 @@ class TestBaseDaemonSets:
         assert_daemonset_healthy(all_daemonsets, all_nodes, NAMESPACE, "node-performance-tuning", allow_zero=True)
 
     def test_nodelocaldns_daemonset(self, all_daemonsets, all_nodes, resolve_config):
-        """NodeLocal DNSCache DaemonSet runs on every node."""
+        """NodeLocal DNSCache DaemonSet runs on every Linux node."""
         if not resolve_config("nodelocaldns.enabled", True):
             pytest.skip("nodelocaldns.enabled is false on this cluster")
+        # NLD is IPv6-only; non-IPv6 clusters are auto-skipped unless force-enabled.
+        if (
+            resolve_config("base.ip_family", "ipv6") != "ipv6"
+            and resolve_config("nodelocaldns.enabled", False) is not True
+        ):
+            pytest.skip("NLD is IPv6-only and not force-enabled on this non-IPv6 cluster")
         assert_daemonset_healthy(all_daemonsets, all_nodes, NAMESPACE, "node-local-dns")
 
 
@@ -89,6 +95,12 @@ class TestNodeLocalDNSServices:
     def _skip_if_nld_disabled(self, resolve_config):
         if not resolve_config("nodelocaldns.enabled", True):
             pytest.skip("nodelocaldns.enabled is false on this cluster")
+        # NLD is IPv6-only; non-IPv6 clusters are auto-skipped unless force-enabled.
+        if (
+            resolve_config("base.ip_family", "ipv6") != "ipv6"
+            and resolve_config("nodelocaldns.enabled", False) is not True
+        ):
+            pytest.skip("NLD is IPv6-only and not force-enabled on this non-IPv6 cluster")
 
     def test_nodelocaldns_metrics_service_headless(self, all_services):
         """NLD metrics service is headless (clusterIP: None) for PodMonitor discovery."""
