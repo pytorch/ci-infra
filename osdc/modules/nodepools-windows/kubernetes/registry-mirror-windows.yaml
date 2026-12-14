@@ -1,0 +1,174 @@
+# Windows Registry Mirror Configuration
+# Points Windows containerd's registry mirrors at Harbor, mirroring the Linux
+# base/kubernetes/registry-mirror-config.yaml. Windows needs its own version:
+#  - containerd v2 on Windows uses the `io.containerd.cri.v1.images` plugin name
+#    and a Windows path for `config_path` (the 2.x default is a Linux
+#    colon-separated list that is invalid on Windows — containerd#12808).
+#  - Newly added certs.d/<registry>/ subdirs are NOT picked up while containerd
+#    is running, so containerd must be restarted once after writing them.
+# Runs only on Windows nodes (os=windows taint tolerated), so other clusters and
+# Linux nodes are unaffected.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: registry-mirror-windows-script
+  namespace: kube-system
+  labels:
+    osdc.io/module: nodepools-windows
+data:
+  configure.ps1: |
+    $ErrorActionPreference = 'Stop'
+    $cfg    = 'C:\Program Files\containerd\config.toml'
+    $certsd = 'C:\ProgramData\containerd\certs.d'
+    $marker = 'C:\ProgramData\containerd\.registry-mirror-configured'
+    $nodeip = $env:NODE_IP
+    $port   = $env:HARBOR_PORT
+    $hosts  = 'C:\Windows\System32\drivers\etc\hosts'
+    $regs = @{
+      'docker.io'         = 'dockerhub-cache'
+      'mcr.microsoft.com' = 'mcr-cache'
+      'ghcr.io'           = 'ghcr-cache'
+      'nvcr.io'           = 'nvcr-cache'
+      'quay.io'           = 'quay-cache'
+      'registry.k8s.io'   = 'k8s-cache'
+      'public.ecr.aws'    = 'ecr-public-cache'
+    }
+    $desired = "config_path = '" + $certsd + "'"
+
+    # Fully-mirrored = config_path set to $certsd AND every registry hosts.toml
+    # present AND harbor resolvable. Used both to gate the done-marker and to
+    # detect drift, so a partial/failed config never looks "done".
+    function Test-Configured {
+      if (((Get-Content $cfg -Raw) -notmatch [regex]::Escape($desired))) { return $false }
+      foreach ($reg in $regs.Keys) {
+        if (-not (Test-Path (Join-Path $certsd "$reg\hosts.toml"))) { return $false }
+      }
+      if (-not (Select-String -Path $hosts -Pattern ' harbor' -Quiet)) { return $false }
+      return $true
+    }
+
+    # Skip only when a prior run finished AND the node still matches; otherwise
+    # (first run, or drift) reconfigure from scratch.
+    if ((Test-Path $marker) -and (Test-Configured)) { Write-Output 'registry mirror already configured; skipping'; exit 0 }
+    if (Test-Path $marker) { Write-Output 'config drift detected; reconfiguring'; Remove-Item $marker -Force }
+
+    # 1. Enable certs.d/hosts.toml by setting config_path. Never assume success:
+    #    set it, or confirm it already equals $certsd, else fail loudly so the
+    #    done-marker is never written over a broken/unrecognized config.
+    $c = Get-Content $cfg -Raw
+    if ($c -match [regex]::Escape($desired)) {
+      Write-Output 'config_path already set to certs.d'
+    } elseif ($c -match "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''") {
+      $c = $c -replace "(?s)(\[plugins\.'io\.containerd\.cri\.v1\.images'\.registry\]\s*\r?\n\s*config_path = )''", ('${1}' + "'" + $certsd + "'")
+      # Atomic replace: write temp then Move-Item (same volume = atomic rename),
+      # with a .bak kept. An interrupted Set-Content leaves containerd with a
+      # truncated primary config and a broken recovery path.
+      $tmp = "$cfg.tmp"
+      $bak = "$cfg.bak"
+      Set-Content -Path $tmp -Value $c -NoNewline
+      Copy-Item -Path $cfg -Destination $bak -Force
+      Move-Item -Path $tmp -Destination $cfg -Force
+      Write-Output "set config_path = $certsd"
+    } else {
+      throw "registry-mirror: no empty config_path stanza under io.containerd.cri.v1.images.registry and current value is not '$certsd' in $cfg; refusing to continue"
+    }
+
+    # 2. Resolve `harbor` to this node's IP (NodePort listener is on the node IP).
+    if (-not (Select-String -Path $hosts -Pattern ' harbor' -Quiet)) { Add-Content $hosts "$nodeip harbor" }
+
+    # 3. Per-registry hosts.toml (mirror first -> Harbor, upstream fallback).
+    foreach ($reg in $regs.Keys) {
+      $d = Join-Path $certsd $reg
+      New-Item -ItemType Directory -Force -Path $d | Out-Null
+      $toml = @"
+    server = "https://$reg"
+
+    [host."http://harbor:$port/v2/$($regs[$reg])"]
+      capabilities = ["pull", "resolve"]
+      skip_verify = true
+      override_path = true
+
+    [host."https://$reg"]
+      capabilities = ["pull", "resolve"]
+    "@
+      Set-Content -Path (Join-Path $d 'hosts.toml') -Value $toml
+    }
+
+    # 4. Restart containerd so all new certs.d/<registry> subdirs are loaded.
+    Write-Output 'restarting containerd...'
+    Restart-Service containerd
+
+    # 5. Verify before marking done — write the marker only when the node is
+    #    fully configured, so a partial/failed config re-runs on the next pod
+    #    start instead of being masked by a stale done-marker.
+    if (-not (Test-Configured)) { throw 'registry-mirror: post-config verification failed (config_path or a hosts.toml is missing)' }
+    New-Item -ItemType File -Force -Path $marker | Out-Null
+    Write-Output 'registry mirror configured'
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: registry-mirror-windows
+  namespace: kube-system
+  labels:
+    app: registry-mirror-windows
+    osdc.io/module: nodepools-windows
+spec:
+  selector:
+    matchLabels:
+      app: registry-mirror-windows
+  template:
+    metadata:
+      labels:
+        app: registry-mirror-windows
+    spec:
+      hostNetwork: true
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: "NT AUTHORITY\\SYSTEM"
+      nodeSelector:
+        kubernetes.io/os: windows
+      tolerations:
+        - key: kubernetes.io/os
+          operator: Equal
+          value: windows
+          effect: NoSchedule
+      initContainers:
+        - name: configure
+          # Pinned by digest to Server 2022 build 10.0.20348.6016.
+          # These are HostProcess containers (hostProcess: true), so the base
+          # image is not used for OS-version compatibility; the pin locks a
+          # known-good servercore binary environment. Bump it alongside the
+          # directx device plugin's build selector
+          # (directx-device-plugin-wddm.yaml) and windows.ami_family.
+          image: mcr.microsoft.com/windows/servercore:ltsc2022@sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+          # Reference the ConfigMap via the HostProcess sandbox mount point, not a
+          # host-absolute C:\ path (a HostProcess container's volumes live under
+          # $env:CONTAINER_SANDBOX_MOUNT_POINT, not the host's C:\).
+          command:
+            - powershell
+            - -NoProfile
+            - -ExecutionPolicy
+            - Bypass
+            - -Command
+            - '& "$env:CONTAINER_SANDBOX_MOUNT_POINT\scripts\configure.ps1"'
+          env:
+            - name: HARBOR_PORT
+              value: "30002"
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          volumeMounts:
+            - name: scripts
+              mountPath: scripts
+              readOnly: true
+      containers:
+        - name: sleep
+          image: mcr.microsoft.com/windows/servercore:ltsc2022@sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+          command: ["powershell", "-NoProfile", "-Command", "Start-Sleep -Seconds 2147483"]
+      volumes:
+        - name: scripts
+          configMap:
+            name: registry-mirror-windows-script

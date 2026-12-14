@@ -52,6 +52,14 @@ output "node_instance_role_arn" {
   value = module.eks.node_instance_role_arn
 }
 
+output "windows_node_role_arn" {
+  value = module.eks.windows_node_role_arn
+}
+
+output "windows_node_role_name" {
+  value = module.eks.windows_node_role_name
+}
+
 # Harbor
 output "harbor_s3_bucket" {
   value = module.harbor.s3_bucket_name

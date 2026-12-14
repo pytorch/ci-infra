@@ -284,7 +284,12 @@ spec:
       tolerations:
         - operator: Exists
 
-      # NO nodeSelector - must run on every node in the cluster
+      # Linux-only: this writes containerd mirror config, which is Linux-specific.
+      # Windows nodes can't run it, so it is kept off them by the nodeSelector
+      # below; they get their own mirror config from
+      # modules/nodepools-windows/kubernetes/registry-mirror-windows.yaml.
+      nodeSelector:
+        kubernetes.io/os: linux
 
       serviceAccountName: registry-mirror-config
 

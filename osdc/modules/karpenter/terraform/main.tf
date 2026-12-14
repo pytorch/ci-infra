@@ -35,8 +35,10 @@ locals {
   oidc_provider_arn      = data.terraform_remote_state.base.outputs.oidc_provider_arn
   oidc_provider          = data.terraform_remote_state.base.outputs.oidc_provider
   node_instance_role_arn = data.terraform_remote_state.base.outputs.node_instance_role_arn
-  cluster_sg_id          = data.terraform_remote_state.base.outputs.cluster_security_group_id
-  private_subnet_ids     = data.terraform_remote_state.base.outputs.private_subnet_ids
+  # Empty on non-Windows clusters and on older base states without the output.
+  windows_node_role_arn = try(data.terraform_remote_state.base.outputs.windows_node_role_arn, "")
+  cluster_sg_id         = data.terraform_remote_state.base.outputs.cluster_security_group_id
+  private_subnet_ids    = data.terraform_remote_state.base.outputs.private_subnet_ids
 
   tags = {
     Cluster = var.cluster_name
@@ -313,6 +315,39 @@ resource "aws_iam_policy" "karpenter_controller" {
 resource "aws_iam_role_policy_attachment" "karpenter_controller" {
   role       = aws_iam_role.karpenter_controller.name
   policy_arn = aws_iam_policy.karpenter_controller.arn
+}
+
+# Windows node role: Karpenter must be able to PassRole it when provisioning
+# Windows nodes. Attached as a separate policy only on clusters that have a
+# Windows node role, so every other cluster's controller policy is unchanged.
+resource "aws_iam_policy" "karpenter_windows_passrole" {
+  count = local.windows_node_role_arn == "" ? 0 : 1
+
+  name        = "${var.cluster_name}-karpenter-windows-passrole"
+  description = "Allow Karpenter to pass the Windows node role to EC2"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "iam:PassRole"
+      Resource = local.windows_node_role_arn
+      Condition = {
+        StringEquals = {
+          "iam:PassedToService" = "ec2.amazonaws.com"
+        }
+      }
+    }]
+  })
+
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "karpenter_windows_passrole" {
+  count = local.windows_node_role_arn == "" ? 0 : 1
+
+  role       = aws_iam_role.karpenter_controller.name
+  policy_arn = aws_iam_policy.karpenter_windows_passrole[0].arn
 }
 
 # --- SQS Queue for Spot Interruption Handling ---

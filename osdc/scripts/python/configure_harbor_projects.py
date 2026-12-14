@@ -71,6 +71,12 @@ REGISTRIES = [
         "type": "docker-registry",
         "project_name": "quay-cache",
     },
+    {
+        "name": "mcr",
+        "url": "https://mcr.microsoft.com",
+        "type": "docker-registry",
+        "project_name": "mcr-cache",
+    },
 ]
 
 # aws-ecr, not docker-registry: ECR tokens expire every 12h and only this

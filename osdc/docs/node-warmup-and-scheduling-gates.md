@@ -8,6 +8,8 @@ The cluster is end-to-end IPv6-only for pod networking (EKS `ip_family = "ipv6"`
 
 The system guarantees that every runner node has patched runner-container-hooks, containerd registry mirrors, and optimized CPU/GPU settings before any workflow job is dispatched to it.
 
+> **Scope.** This document describes the Linux IPv6 clusters. The Windows GPU/CPU pools (the `nodepools-windows` module) are separate: Windows nodes are tainted `kubernetes.io/os=windows:NoSchedule`, don't run the Linux DaemonSets below, and get their containerd mirror config from `modules/nodepools-windows/kubernetes/registry-mirror-windows.yaml`.
+
 ## Full Startup Timeline
 
 ```
@@ -15,12 +17,12 @@ Node provisioned by Karpenter
 │
 ├─ DaemonSets schedule immediately (tolerate all taints):
 │  ├─ nodelocaldns             → per-node CoreDNS cache (system-node-critical priority)
-│  │                            (ALL nodes; image lazy-pulled via Harbor proxy cache —
+│  │                            (all Linux nodes; image lazy-pulled via Harbor proxy cache —
 │  │                             ~30-60s ImagePullBackOff race on fresh nodes until
 │  │                             registry-mirror-config writes containerd hosts.toml)
 │  ├─ runner-hooks-warmer      → downloads patched runner-container-hooks
 │  │                            (only on node-fleet=c7i-runner — the dedicated runner pool)
-│  ├─ registry-mirror-config   → configures containerd to pull through Harbor (ALL nodes)
+│  ├─ registry-mirror-config   → configures containerd to pull through Harbor (all Linux nodes)
 │  └─ node-performance-tuning  → CPU governor, kubelet tuning, GPU persistence
 │                                (only on workload-type ∈ [github-runner, buildkit])
 │
@@ -100,7 +102,7 @@ These DaemonSets also run on new nodes but do not block runner scheduling:
 
 **File**: `base/kubernetes/nodelocaldns/` (deployed via `base/kubernetes/nodelocaldns/deploy.sh`, invoked from the `deploy-base` just recipe — last step, after `image-cache-janitor`)
 
-Per-node CoreDNS cache running as a DaemonSet on **every** node. Reduces cluster-wide DNS load and lowers per-pod resolution latency. Pod spec uses `priorityClassName: system-node-critical` so it lands early and won't be evicted under kubelet pressure. Resource footprint is `25m` CPU / `100Mi` memory requests, no limits (memory limit risks OOMKill → orphan iptables → cluster-wide DNS degradation).
+Per-node CoreDNS cache running as a DaemonSet on **every Linux** node. Reduces cluster-wide DNS load and lowers per-pod resolution latency. Pod spec uses `priorityClassName: system-node-critical` so it lands early and won't be evicted under kubelet pressure. Resource footprint is `25m` CPU / `100Mi` memory requests, no limits (memory limit risks OOMKill → orphan iptables → cluster-wide DNS degradation).
 
 **Why no startup taint blocks workloads on NLD readiness**: NLD operates in iptables-mode. The kubelet's `--cluster-dns` value is **unchanged** — pods continue resolving via the kube-dns Service ClusterIP. NLD installs NOTRACK iptables rules on a dummy `nodelocaldns` interface that binds both `fd00::10` (IPv6 ULA) and the kube-dns Service ClusterIP. While the NLD pod is not yet ready (or fails), DNS queries fall through gracefully to cluster CoreDNS via the unchanged kube-dns Service Endpoints. There is no scheduling deadlock to protect against, so no startup taint is needed.
 
@@ -122,11 +124,11 @@ Exposes `nvidia.com/gpu` resources to the Kubernetes scheduler. Without this Dae
 
 **File**: `base/kubernetes/registry-mirror-config.yaml`
 
-Configures containerd's `certs.d/` on every node to route image pulls through Harbor's proxy cache at `harbor:30002`. Covers six registries: docker.io, ghcr.io, public.ecr.aws, nvcr.io, registry.k8s.io, quay.io. Uses a marker file for idempotency. If Harbor is unavailable, containerd falls through to upstream registries automatically.
+Configures containerd's `certs.d/` on every Linux node to route image pulls through Harbor's proxy cache at `harbor:30002`. Covers six registries: docker.io, ghcr.io, public.ecr.aws, nvcr.io, registry.k8s.io, quay.io. Uses a marker file for idempotency. If Harbor is unavailable, containerd falls through to upstream registries automatically.
 
 **Also writes `<NODE_IP> harbor` to /etc/hosts** — this is what makes the `harbor:30002` hostname in `certs.d/` resolvable from each node. Under IPv6-only kube-proxy, NodePort listeners on `[::]:30002` are NOT reachable via `::1` or `localhost`; only the node's own primary IP is routable. `NODE_IP` is supplied via the Downward API (`status.hostIP`). The DaemonSet rewrites /etc/hosts via a tmpfile + `cat > /etc/hosts` (preserves the kubelet bind-mount inode that `sed -i` and rename(2) editors cannot swap). The /etc/hosts write and the `certs.d/` config are equally load-bearing — modifying one without the other will break image pulls.
 
-Runs on ALL nodes (no nodeSelector, tolerates everything).
+Runs on all Linux nodes (`nodeSelector: kubernetes.io/os: linux`; tolerates everything). Windows nodes get their own mirror config from `modules/nodepools-windows/kubernetes/registry-mirror-windows.yaml`.
 
 ### Node Performance Tuning
 
@@ -144,9 +146,9 @@ Runs on nodes with `workload-type` in `[github-runner, buildkit]`.
 
 **File**: `base/kubernetes/algif-mitigation.yaml`
 
-Writes `/etc/modprobe.d/disable-algif.conf` (`install algif_aead /bin/false`) and defensively `modprobe -r algif_aead` on every node. Mitigates CVE-2026-31431 ("Copy Fail" — Linux kernel `algif_aead` LPE that crosses container boundaries via the shared page cache). Privileged init container `nsenter`'s into PID 1's namespaces to operate on the host kernel.
+Writes `/etc/modprobe.d/disable-algif.conf` (`install algif_aead /bin/false`) and defensively `modprobe -r algif_aead` on every Linux node. Mitigates CVE-2026-31431 ("Copy Fail" — Linux kernel `algif_aead` LPE that crosses container boundaries via the shared page cache). Privileged init container `nsenter`'s into PID 1's namespaces to operate on the host kernel.
 
-Runs on ALL nodes (no nodeSelector, tolerates everything). Idempotent via `/var/lib/algif-mitigation/.configured` marker.
+Runs on all Linux nodes (`nodeSelector: kubernetes.io/os: linux`; tolerates everything). Idempotent via `/var/lib/algif-mitigation/.configured` marker.
 
 **TODO — REMOVE this DaemonSet** once all nodes are running an AL2023 AMI with kernel 6.12.85+. Watch https://explore.alas.aws.amazon.com/CVE-2026-31431.html and the AMI pinnings tagged with the same TODO marker (`clusters.yaml`, `modules/nodepools/scripts/python/generate_nodepools.py`, `modules/buildkit/scripts/python/generate_buildkit.py`).
 
@@ -154,7 +156,7 @@ Runs on ALL nodes (no nodeSelector, tolerates everything). Idempotent via `/var/
 
 **File**: `base/kubernetes/dirtyfrag-mitigation.yaml`
 
-Sibling DaemonSet to `algif-mitigation`, same shape (privileged `nsenter` into PID 1's namespaces, modprobe.d blacklist, marker file at `/var/lib/dirtyfrag-mitigation/.configured`, runs on EVERY node). Writes `/etc/modprobe.d/disable-dirtyfrag.conf` blacklisting three modules — `esp4`, `esp6`, `rxrpc` — then defensively `modprobe -r`'s any that have already loaded, then drops the page cache (`echo 3 > /proc/sys/vm/drop_caches`) to evict DirtyFrag-poisoned pages of read-only files. Mitigates two related Linux kernel write-LPEs in the IPv4/IPv6 datagram zero-copy path (xfrm-ESP and RxRPC variants) — both cross container boundaries via the shared page cache.
+Sibling DaemonSet to `algif-mitigation`, same shape (privileged `nsenter` into PID 1's namespaces, modprobe.d blacklist, marker file at `/var/lib/dirtyfrag-mitigation/.configured`, runs on every Linux node). Writes `/etc/modprobe.d/disable-dirtyfrag.conf` blacklisting three modules — `esp4`, `esp6`, `rxrpc` — then defensively `modprobe -r`'s any that have already loaded, then drops the page cache (`echo 3 > /proc/sys/vm/drop_caches`) to evict DirtyFrag-poisoned pages of read-only files. Mitigates two related Linux kernel write-LPEs in the IPv4/IPv6 datagram zero-copy path (xfrm-ESP and RxRPC variants) — both cross container boundaries via the shared page cache.
 
 **TODO — REMOVE this DaemonSet** once all nodes are running an AL2023 AMI with kernel 6.1.170+ or 6.12.83+ (separate kernel-version gate from algif-mitigation's 6.12.85+). Watch AWS Security Bulletin 2026-027-AWS, ALAS2023-2026-1694, and ALAS2023-2026-1695.
 
