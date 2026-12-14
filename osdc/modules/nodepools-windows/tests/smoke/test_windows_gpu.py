@@ -17,9 +17,7 @@ KUBE_SYSTEM = "kube-system"
 # Cold start is ~8-10 min (Windows boot) plus multi-GB image pulls before the
 # device plugin registers the directx resource, so the waits are generous.
 PROVISION_TIMEOUT = 1200  # 20 min for Karpenter + Windows cold start
-JOB_TIMEOUT = 1800  # 30 min for the CUDA job after the node is ready; first-time
-# Harbor proxy-cache pull of a multi-GB Windows image can
-# exceed 15 min on a cold cluster
+JOB_TIMEOUT = 900  # 15 min for the CUDA job after the node is ready
 POLL_INTERVAL = 15
 
 
