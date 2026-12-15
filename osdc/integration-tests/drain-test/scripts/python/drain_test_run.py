@@ -30,6 +30,7 @@ from threading import Event
 from uuid import uuid4
 
 from drain_test_checks import (
+    CAPACITY_METRIC,
     advertised_capacity,
     held_probe_number,
     listener_pods,
@@ -69,8 +70,9 @@ OBSERVE_TIMEOUT = 120
 # Listener metrics scrape uses a bounded wait even when no controller deadline
 # is active, so cleanup/restore paths cannot hang on the thread pool.
 CAPACITY_TIMEOUT = 2 * 60
-WAKEUP_INTERVAL = 15
-WAKEUP_ATTEMPTS = 8
+# Allow up to 10 seconds for limits and leave time for the two listener requests.
+HELD_DIAGNOSTIC_LIMITS_TIMEOUT = 10
+HELD_DIAGNOSTIC_TIMEOUT = 40
 # Match the unchanged operational recipes in osdc/justfile.
 REFRESH_TAINT_KEY = "deploy.osdc.io/refresh-pending"
 REFRESH_TAINT_VALUE = "true"
@@ -358,11 +360,10 @@ class DrainTest:
         self.placements: dict[int, dict] = {}
         self.released_probes: set[int] = set()
         self.pending_held_release: str | None = None
+        self.last_unassigned_held_jobs: tuple[list[int], float] | None = None
         self.drain: subprocess.Popen | None = None
         self.desired: dict[str, int] = {}
         self.probe_ids: dict[str, set[int]] = {}
-        self.assigned_phases: set[str] = set()
-        self.wakeup_intents: dict[tuple[str, int], dict[str, str]] = {}
         self.cleanup_deadline: float | None = None
         self.deadline: float | None = None
         self.recovery_attempts = 0
@@ -677,7 +678,7 @@ class DrainTest:
         return self.api(f"actions/runs/{self.run_id}/jobs?per_page=100")["jobs"]
 
     def probes(self, phase: str, count: int) -> list[dict]:
-        """Pin the original jobs; wakeup runs must never replace the acceptance probes."""
+        """Pin the original probe job IDs across polls."""
         jobs = probe_jobs(self.jobs(), phase, count)
         ids = {job.get("id") for job in jobs}
         if len(ids) != count or any(type(job_id) is not int or job_id <= 0 for job_id in ids):
@@ -685,90 +686,7 @@ class DrainTest:
         expected = self.probe_ids.setdefault(phase, ids)
         if ids != expected:
             raise RuntimeError(f"Original {phase} probe jobs changed: {expected} -> {ids}")
-        if any(job.get("runner_id") for job in jobs):
-            self.assigned_phases.add(phase)
         return jobs
-
-    def wakeup(self, phase: str, attempt: int, deadline: float) -> None:
-        """New same-scale-set traffic works around ARC #4715 without rerunning old jobs."""
-        if self.draining or not self.canary_cleanup_needed or self.pr is None or self.run_id is None:
-            raise RuntimeError("Waking probes requires an active canary outside drain")
-
-        def request(endpoint, payload=None, method="GET"):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("ARC #4715 wakeup deadline exceeded")
-            return self.api(endpoint, payload, method, timeout=min(30, remaining))
-
-        head = request(f"git/ref/heads/{self.branch}")["object"]["sha"]
-        intent = self.wakeup_intents.setdefault((phase, attempt), {"parent": head})
-        if intent.get("commit") == head:
-            # A previous PATCH may have succeeded even though its response timed out.
-            log.info("ARC #4715 wakeup %s/%s already applied: %s", phase, attempt, head)
-            return
-        if head != intent["parent"]:
-            raise RuntimeError("Canary branch changed during an unresolved wakeup")
-        if "tree" not in intent:
-            tree = request(f"git/commits/{head}")["tree"]["sha"]
-            intent["tree"] = request(
-                "git/trees",
-                {
-                    "base_tree": tree,
-                    "tree": [
-                        {
-                            "path": ".osdc-drain-wakeup",
-                            "mode": "100644",
-                            "type": "blob",
-                            "content": f"{self.run_key}:{phase}:{attempt}\n",
-                        }
-                    ],
-                },
-                "POST",
-            )["sha"]
-        if "commit" not in intent:
-            intent["commit"] = request(
-                "git/commits",
-                {"message": f"ARC #4715 wakeup {phase} {attempt}", "tree": intent["tree"], "parents": [head]},
-                "POST",
-            )["sha"]
-        # Persist the exact target before PATCH. Retries read HEAD and reuse it,
-        # rather than making a new commit for an ambiguously successful write.
-        request(f"git/refs/heads/{self.branch}", {"sha": intent["commit"], "force": False}, "PATCH")
-
-    def wait_with_wakeup(self, description: str, phase: str, check, timeout: float) -> None:
-        """Send bounded, spaced traffic until original probes receive an assignment."""
-        deadline = time.monotonic() + self.remaining(timeout)
-        attempt = 0
-        pending_attempt = None
-        next_wakeup = time.monotonic()
-
-        def poll():
-            nonlocal attempt, pending_attempt, next_wakeup
-            if self.draining:
-                raise RuntimeError("ARC #4715 wakeup is forbidden during drain")
-            if check():
-                return True
-            if phase in self.assigned_phases:
-                return False
-            if time.monotonic() >= deadline:
-                return False
-            if pending_attempt is not None or (attempt < WAKEUP_ATTEMPTS and time.monotonic() >= next_wakeup):
-                items = self.scale_sets()
-                require_limits(runner_limits(items), self.desired)
-                target = self.check_probe(items)
-                if self.capacities({target}).get(target, 0) <= 0:
-                    raise ValueError(f"Waiting for positive advertised capacity on {target}")
-                if pending_attempt is None:
-                    attempt += 1
-                    pending_attempt = attempt
-                log.info("ARC #4715 workaround: %s wakeup %s/%s", phase, pending_attempt, WAKEUP_ATTEMPTS)
-                self.wakeup(phase, pending_attempt, deadline)
-                pending_attempt = None
-                next_wakeup = time.monotonic() + WAKEUP_INTERVAL
-            return False
-
-        self.wait_for(description, poll, timeout, poll=5)
-        log.info("ARC #4715 workaround: %s completed", phase)
 
     def inflight_ready(self) -> bool:
         jobs = self.probes("inflight", 1)
@@ -826,8 +744,6 @@ class DrainTest:
         original_ids = self.probe_ids.get("held")
         if not original_ids or any(job["id"] not in original_ids for job in held_jobs):
             raise RuntimeError("Original held probe jobs changed or their job IDs were not recorded")
-        if any(job.get("runner_id") for job in held_jobs):
-            self.assigned_phases.add("held")
         visible_numbers = {held_probe_number(job) for job in held_jobs}
         expected = {1, 2, 3}
         unreleased = expected - self.released_probes
@@ -836,6 +752,10 @@ class DrainTest:
             raise RuntimeError(f"Expected one original held job for each unreleased probe number; missing {missing}")
         if not visible_numbers.issubset(expected):
             raise RuntimeError(f"Unexpected held probe numbers: {visible_numbers - expected}")
+        self.last_unassigned_held_jobs = (
+            sorted(job["id"] for job in held_jobs if not job.get("runner_id")),
+            time.monotonic(),
+        )
         snapshot = None
         for job in held_jobs:
             number = held_probe_number(job)
@@ -902,6 +822,38 @@ class DrainTest:
             "All original held jobs succeeded with verified placements; stale UID baseline: %s", self.refresh_nodes
         )
         return True
+
+    def log_held_timeout(self, scale_set: str) -> None:
+        """Log the last job snapshot and read available signals within the main-flow budget."""
+
+        def read_sample(read, deadline):
+            try:
+                with self.deadline_scope(deadline):
+                    return read(), time.monotonic()
+            except Exception as exc:
+                return f"unavailable ({str(exc) or type(exc).__name__})", None
+
+        started = time.monotonic()
+        limits = read_sample(lambda: runner_limits(self.scale_sets()), started + HELD_DIAGNOSTIC_LIMITS_TIMEOUT)
+        capacity = read_sample(lambda: self.capacities({scale_set})[scale_set], started + HELD_DIAGNOSTIC_TIMEOUT)
+        now = time.monotonic()
+
+        def describe(sample):
+            value, sampled_at = sample
+            return value if sampled_at is None else f"{value} (sampled {now - sampled_at:.1f}s ago)"
+
+        jobs = self.last_unassigned_held_jobs or ("unavailable (no GitHub job snapshot)", None)
+        log.warning(
+            "Held-job wait timed out after undrain: scale_set=%s, original_held_job_ids=%s, "
+            "last_unassigned_job_ids=%s, actual_runner_limits=%s, expected_runner_limits=%s, %s=%s",
+            scale_set,
+            sorted(self.probe_ids.get("held", ())),
+            describe(jobs),
+            describe(limits),
+            self.desired,
+            CAPACITY_METRIC,
+            describe(capacity),
+        )
 
     def held_ready(self) -> bool:
         jobs = self.probes("held", 3)
@@ -1087,7 +1039,7 @@ class DrainTest:
             self.resume()
             items = self.scale_sets()
         require_limits(runner_limits(items), self.desired)
-        self.check_probe(items)
+        probe_scale_set_name = self.check_probe(items)
         # Establish metric availability before mutating anything.
         self.wait_for("listener metrics available", lambda: bool(self.capacities()), self.args.drain_timeout)
         self.create_pr()
@@ -1133,9 +1085,11 @@ class DrainTest:
         self.observe_held()
         self.taint_runner_nodes()
         self.resume()
-        self.wait_with_wakeup(
-            "held jobs succeed after undrain", "held", self.advance_held_probes, self.args.finish_timeout
-        )
+        try:
+            self.wait_for("held jobs succeed after undrain", self.advance_held_probes, self.args.finish_timeout, poll=5)
+        except TimeoutError:
+            self.log_held_timeout(probe_scale_set_name)
+            raise
         self.verify_refresh_taints()
 
     def stop_drain(self) -> None:
