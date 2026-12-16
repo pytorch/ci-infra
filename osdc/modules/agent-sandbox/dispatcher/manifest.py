@@ -76,7 +76,7 @@ MCP_SERVICES = {"github": frozenset({"issues", "pull_requests", "repos"})}
 MCP_ACCESS = frozenset({"read"})
 # Harnesses that configure MCP from a grant. A grant for any other is refused rather than
 # ignored; builtin never gets MCP.
-MCP_HARNESSES: frozenset[str] = frozenset()
+MCP_HARNESSES: frozenset[str] = frozenset({"claude-code"})
 # Repositories one grant may list (its token is minted for them): a short, reviewable list
 # that keeps each grant's token request and cache entry small. Policy, not GitHub's limit
 # (500); the same bound as MAX_TRUSTED_FILES.

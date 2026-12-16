@@ -101,3 +101,13 @@ def check_mcp(services: tuple[str, ...], token: str) -> None:
             raise McpUnavailable(reason if reason.startswith(f"{service}: ") else f"{service}: {reason}") from None
         except (urllib.error.URLError, OSError) as exc:
             raise McpUnavailable(f"{service}: the MCP gateway is unreachable ({getattr(exc, 'reason', exc)})") from None
+
+
+def mcp_url(service: str) -> str:
+    """Where a task reaches a granted MCP service, through the gateway."""
+    return f"{MCP_GATEWAY_URL}/{service}/mcp"
+
+
+def mcp_headers(token: str) -> dict[str, str]:
+    """The one header a harness's MCP config sends the gateway: the task's signed grant."""
+    return {"Authorization": f"Bearer {token}"}

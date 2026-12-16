@@ -56,8 +56,8 @@ in `agent/`, then run the binary's `--version` in the image.
 
 ## 4. Write the harness module
 
-`agent/<name>_harness.py` with `run(task, args, model, time_limit_s, task_path=None) ->
-dict`, and one line in `agent/sandbox.py`'s harness table so `run_task` calls it. Copy it
+`agent/<name>_harness.py` with `run(task, args, model, time_limit_s, task_path=None, mcp_services=(), mcp_token="")
+-> dict`, and one line in `agent/sandbox.py`'s harness table so `run_task` calls it. Copy it
 into the image in `agent/Dockerfile`. It must:
 
 - **Take a task file as a file**: with `task_path` (a `/run` `task_file`), the prompt is
@@ -99,6 +99,15 @@ into the image in `agent/Dockerfile`. It must:
   before the manifest's and caller's args, where a trailing value flag or `--` cannot
   hide them. List the harness's flags that take one value in `SINGLE_VALUE_FLAGS`
   (`dispatcher/harness.py`), so a caller cannot replace a value the manifest sets.
+- **Give the task exactly its granted MCP services**, if the binary speaks MCP: with
+  `mcp_services` (from `SANDBOX_MCP_SERVICES`), write a config naming one http server per
+  service at `harness_common.mcp_url(service)`, with `harness_common.mcp_headers(token)`
+  (the task's signed grant, `SANDBOX_MCP_TOKEN`) as its only header, outside the
+  checkout, and make it the only config the binary reads (claude-code's `--mcp-config`
+  with `--strict-mcp-config`); without, configure none. Then add the harness to
+  `MCP_HARNESSES` in `dispatcher/manifest.py`, which refuses a grant for any other, and
+  refuse the flags that would add a server or replace the harness's config (claude-code's
+  `--mcp-config` and `--strict-mcp-config`).
 
 Tests in `agent/test_<name>_harness.py` against a fake binary that records its argv, cwd,
 env and stdin and prints events, as `test_claude_harness.py` and `test_pi_harness.py` do.
