@@ -332,13 +332,13 @@ def test_the_integration_test_is_admitted_by_its_manifest():
 def test_every_canary_call_to_run_carries_a_token():
     """With REQUIRE_AUTH on, a canary step that posts to /run without a token gets a 401
     and fails the job; the step asserting the 401 uses /status, so no /run call is exempt.
-    Each call is read up to its body (`-d`), where its headers end."""
+    Each call is read up to its body (`-d`, or `-F` for a multipart one), where its headers end."""
     template = MODULE.parent.parent / "integration-tests" / "workflows" / "integration-test.yaml.tpl"
     lines = template.read_text().split("\n")
     calls = [i for i, line in enumerate(lines) if '"$SANDBOX/run"' in line]
     assert calls, "found no /run call in the canary"
     for i in calls:
-        end = next(j for j in range(i, len(lines)) if " -d " in lines[j] or lines[j].strip().startswith("-d "))
+        end = next(j for j in range(i, len(lines)) if lines[j].strip().startswith(("-d ", "-F ")) or " -d " in lines[j])
         call = "\n".join(lines[i - 1 : end + 1])
         assert "Authorization: Bearer" in call, f"canary /run call at line {i + 1} sends no token"
         assert "$MANIFEST" in call, f"canary /run call at line {i + 1} names no manifest"

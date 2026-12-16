@@ -1350,6 +1350,70 @@ jobs:
             exit 1
           fi
           echo "PASS: the dispatcher refused --approve for pi: $(cat "$BODY")"
+      # task_file: the prompt is an input file, for one larger than the 64 KiB /run body
+      # (Auto PR Triage's). The file is padded past that limit with a token on its last line,
+      # so the right answer proves the task came from the file, whole. Each harness gets it
+      # its own way: Claude Code on stdin, pi as an attached @file.
+      #
+      # Sent with curl, as the multipart request the action's `task-file` builds (the JSON
+      # as `request`, the file as `file`), not through the action: the action is used at
+      # @main, so a step through it could only pass once its `task-file` input is on main,
+      # which needs this step to pass first. sandbox_client's unit tests cover the input.
+      - name: Write a task file larger than the request body allows
+        id: task-file
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          {
+            echo "This task is padded past 64 KiB. Its last line holds a token: return that token, exactly as written."
+            for _ in $(seq 1 1400); do echo "This line is padding for the size check; ignore it."; done
+            echo "The token is: $TOKEN"
+          } > agent-sandbox-task.md
+          SIZE=$(wc -c < agent-sandbox-task.md)
+          if [ "$SIZE" -le 65536 ]; then
+            echo "FAIL: the task file is $SIZE bytes, not past the 64 KiB body limit"
+            exit 1
+          fi
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+      - name: Both harnesses read the whole task file
+        shell: bash
+        env:
+          TOKEN: ${{ steps.task-file.outputs.token }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/token.sh"
+          # run_task_file <manifest> <harness> <harness_args as a JSON list>
+          run_task_file() {
+            local MANIFEST=$1 harness=$2 args=$3 out
+            out="$RUNNER_TEMP/$harness-task-file.json"
+            python3 -c 'import json, sys; json.dump({"manifest": sys.argv[1], "repo": "pytorch/pytorch", "ref": "main",
+                "task_file": "agent-sandbox-task.md", "harness_args": json.loads(sys.argv[2])}, open(sys.argv[3], "w"))' \
+              "$MANIFEST" "$args" "$RUNNER_TEMP/$MANIFEST.json"
+            curl -fsS -m 900 -X POST "$SANDBOX/run" \
+              -H "Authorization: Bearer $(oidc_token)" \
+              -F "request=<$RUNNER_TEMP/$MANIFEST.json;type=application/json" \
+              -F "file=@agent-sandbox-task.md" > "$out" \
+              || { echo "FAIL: the $harness task-file request failed"; cat "$out" || true; exit 1; }
+            # As the action concludes: any error but the two warning kinds fails the run.
+            python3 - "$out" "$TOKEN" "$harness" <<'EOF'
+          import json, sys
+          envelope, token, harness = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+          result = envelope.get("result") or {}
+          errors = {f"dispatcher.{k}": v for k, v in (envelope.get("errors") or {}).items()}
+          errors.update({f"task.{k}": v for k, v in (result.get("errors") or {}).items()})
+          fatal = {k: v for k, v in errors.items() if k not in {"dispatcher.effects", "dispatcher.outputs", "task.effects"}}
+          assert not fatal, f"FAIL: the {harness} task-file task reported errors: {fatal}"
+          got = str((result.get("structured_output") or {}).get("token", "")).strip()
+          assert got == token, f"FAIL: {harness} returned {got!r}, not the token on the task file's last line ({token!r})"
+          print(f"PASS: {harness} took its task from a file past the 64 KiB body limit, whole")
+          EOF
+          }
+          SCHEMA='{"type":"object","required":["token"],"properties":{"token":{"type":"string"}}}'
+          run_task_file osdc-integration-test-claude-code claude-code "$(python3 -c 'import json, sys; print(json.dumps(
+              ["--tools", "Read", "--max-turns", "5", "--allowedTools", "Read(//workspace/inputs/**)", "--json-schema", sys.argv[1]]))' "$SCHEMA")"
+          run_task_file osdc-integration-test-pi pi "$(python3 -c 'import json, sys; print(json.dumps(
+              ["--tools", "", "--result-schema", sys.argv[1]]))' "$SCHEMA")"
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is
