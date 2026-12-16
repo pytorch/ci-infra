@@ -31,9 +31,9 @@ ADD --checksum=sha256:1e08503dbdf3c2cb0d706d32f3408277388d1c76ef108673e8fe42c1b3
     https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/linux-x64/claude \
     /usr/local/bin/claude
 
-COPY sandbox.py agent_loop.py claude_harness.py task.py /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/sandbox.py /usr/local/bin/agent_loop.py /usr/local/bin/claude_harness.py \
-    /usr/local/bin/task.py
+COPY sandbox.py agent_loop.py harness_common.py claude_harness.py task.py /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/sandbox.py /usr/local/bin/agent_loop.py /usr/local/bin/harness_common.py \
+    /usr/local/bin/claude_harness.py /usr/local/bin/task.py
 
 # task.py imports sandbox.py from the same directory.
 ENV PYTHONPATH=/usr/local/bin

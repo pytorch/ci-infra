@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import threading
+
+import harness_common
 
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 RUN_DIR = os.environ.get("SANDBOX_RUN_DIR", "/workspace/run")
@@ -27,14 +28,6 @@ REGION = os.environ.get("AWS_REGION", "us-east-1")
 
 EXECUTION_FILE = "execution.json"
 STRUCTURED_OUTPUT_FILE = "structured_output.json"
-# The final text and the structured output in the task result, each measured as the JSON
-# task.py prints (escapes included). The full run is in execution.json; this keeps the
-# result line well under sandboxd's 1 MiB stdout cap.
-MAX_REPORT_BYTES = 256 * 1024
-MAX_STRUCTURED_OUTPUT_BYTES = 256 * 1024
-TRUNCATED = "\n[cut: the report is longer than the task result allows; the full text is in execution.json]"
-MAX_STDERR_BYTES = 8 * 1024
-KILL_GRACE_S = 10
 
 
 def build_command(task: str, args: list[str]) -> list[str]:
@@ -80,25 +73,6 @@ def harness_env(base: dict[str, str], model: str) -> dict[str, str]:
     return env
 
 
-def _json_size(value) -> int:
-    return len(json.dumps(value))
-
-
-def _bounded_report(text: str) -> tuple[str, bool]:
-    if _json_size(text) <= MAX_REPORT_BYTES:
-        return text, False
-    # Cut by bisection on the printed size: an escape can be up to 12 bytes per character.
-    budget = MAX_REPORT_BYTES - _json_size(TRUNCATED)
-    lo, hi = 0, len(text)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if _json_size(text[:mid]) <= budget:
-            lo = mid
-        else:
-            hi = mid - 1
-    return text[:lo] + TRUNCATED, True
-
-
 def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
     """Run Claude Code once and return the task-result fields. Never raises for a failed
     run: a non-zero exit, an error result or the deadline come back in errors.harness."""
@@ -117,7 +91,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
     def read_stderr(stream):
         for chunk in iter(lambda: stream.read(4096), b""):
             stderr_tail.extend(chunk)
-            del stderr_tail[:-MAX_STDERR_BYTES]
+            del stderr_tail[: -harness_common.MAX_STDERR_BYTES]
 
     # Its own process group, so stopping it at the deadline stops whatever it started too.
     proc = subprocess.Popen(
@@ -135,23 +109,9 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
     ]
     for reader in readers:
         reader.start()
-    timed_out = False
-    try:
-        proc.wait(timeout=max(0.0, time_limit_s))
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        for sig, grace in ((signal.SIGTERM, KILL_GRACE_S), (signal.SIGKILL, None)):
-            try:
-                os.killpg(proc.pid, sig)
-            except ProcessLookupError:
-                break
-            try:
-                proc.wait(timeout=grace)
-                break
-            except subprocess.TimeoutExpired:
-                continue
+    timed_out = harness_common.wait_or_stop(proc, time_limit_s)
     for reader in readers:
-        reader.join(timeout=KILL_GRACE_S)
+        reader.join(timeout=harness_common.KILL_GRACE_S)
 
     os.makedirs(OUTPUTS_DIR, exist_ok=True)
     with open(os.path.join(OUTPUTS_DIR, EXECUTION_FILE), "w") as f:
@@ -165,7 +125,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
     }
     if final is not None:
         text = final.get("result")
-        report, cut = _bounded_report(text if isinstance(text, str) else "")
+        report, cut = harness_common.bounded_report(text if isinstance(text, str) else "")
         result["report"] = report
         if cut:
             result["report_truncated"] = True
@@ -176,7 +136,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float) -> dict:
         if structured is not None:
             with open(os.path.join(OUTPUTS_DIR, STRUCTURED_OUTPUT_FILE), "w") as f:
                 json.dump(structured, f)
-            if _json_size(structured) <= MAX_STRUCTURED_OUTPUT_BYTES:
+            if harness_common.json_size(structured) <= harness_common.MAX_STRUCTURED_OUTPUT_BYTES:
                 result["structured_output"] = structured
             else:
                 result["structured_output_omitted"] = f"too large for the task result; see {STRUCTURED_OUTPUT_FILE}"
