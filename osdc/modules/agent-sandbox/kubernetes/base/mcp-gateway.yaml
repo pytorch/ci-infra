@@ -1,0 +1,156 @@
+# The MCP gateway (mcp-gateway/gateway.py): the only way a task reaches an MCP service.
+# Task pods call it on :8080 (/<service>/mcp) with the grant the dispatcher signed for them.
+# It holds the services' credentials (the GitHub App key), so it runs on the base nodes,
+# never the ai-sandbox fleet.
+#
+# Two replicas that share nothing: each verifies a task's grant with the mcp-grant-key
+# Secret, so any pod serves any task the moment it is up. ClientIP affinity keeps a task's
+# calls on one pod so its call cap, counted per pod, holds.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-gateway
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-gateway
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: mcp-gateway
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: mcp-gateway
+  template:
+    metadata:
+      labels:
+        app: mcp-gateway
+        osdc.io/module: agent-sandbox
+    spec:
+      serviceAccountName: mcp-gateway
+      automountServiceAccountToken: false
+      nodeSelector:
+        role: base-infrastructure
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["ai-sandbox"]
+        # Replicas on different nodes, so one node going away leaves one serving. The
+        # pod-template-hash key lets a rollout's surge pod share a node with the old ones.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: mcp-gateway
+              matchLabelKeys:
+                - pod-template-hash
+      tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: gateway
+          image: __MCP_GATEWAY_IMAGE__
+          ports:
+            - name: mcp
+              containerPort: 8080
+          env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: GRANT_KEY_DIR
+              value: /var/run/secrets/mcp-grant
+            - name: GITHUB_APP_DIR
+              value: /var/run/secrets/github-app
+            - name: GITHUB_MCP_URL
+              value: http://github-mcp-server.ai-sandbox.svc.cluster.local:8082/
+          volumeMounts:
+            - name: mcp-grant-key
+              mountPath: /var/run/secrets/mcp-grant
+              readOnly: true
+            - name: github-app
+              mountPath: /var/run/secrets/github-app
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: mcp
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+              ephemeral-storage: "256Mi"
+      volumes:
+        # Made by deploy.sh; `key`, and `previous-key` while a rotation's old grants live.
+        - name: mcp-grant-key
+          secret:
+            secretName: mcp-grant-key
+        # Created by hand per cluster (deploy.sh prints the command). Optional, so a cluster
+        # without the GitHub App still deploys: a task granted github then fails its check
+        # with "GitHub App credential not configured".
+        - name: github-app
+          secret:
+            secretName: mcp-gateway-github-app
+            optional: true
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mcp-gateway
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: mcp-gateway
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-gateway
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: mcp-gateway
+spec:
+  type: ClusterIP
+  # Each pod counts a task's calls on its own, so a task's calls all go to one pod for the
+  # 300-call cap to hold (a task is one pod IP; the gateway closes every connection).
+  sessionAffinity: ClientIP
+  selector:
+    app: mcp-gateway
+  ports:
+    - name: mcp
+      protocol: TCP
+      port: 8080
+      targetPort: mcp
