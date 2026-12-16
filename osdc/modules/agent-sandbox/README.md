@@ -621,7 +621,12 @@ refuses, with 403, the flags the harness's deny-list names (`--dangerously-skip-
 `--settings`, `--model` and others; the list and the reasons are in
 [docs/harness-denied-flags.md](docs/harness-denied-flags.md)). That list guards against
 mistakes; what a task must not do, such as run shell commands, its manifest denies in its
-own `harness_args`. `harness_args` for a `builtin` manifest is refused with 403 too. From
+own `harness_args`. A caller may not set again a flag the manifest already sets and that
+takes one value (pi's `--tools`, `--append-system-prompt`, `--result-schema`, `--thinking`;
+Claude Code's `--tools`, `--max-turns`, `--effort` and the like): that is refused with 403
+rather than letting the caller's value silently replace the manifest's. Flags that only add
+a restriction (`--exclude-tools`, `--disallowedTools`) add up instead, so a caller can
+always narrow. `harness_args` for a `builtin` manifest is refused with 403 too. From
 the action, pass them as `harness-args`: it splits them as a shell would (a
 backslash-newline joins lines; `#` is not a comment).
 
@@ -678,7 +683,7 @@ defaults, which include bash. A run that offered or used a tool outside the allo
 fails.
 
 `--result-schema <JSON, or a path under /home/sandbox>` is the harness's own flag, never
-passed to pi (the last one wins). With it, pi loads `submit-result.ts` (copied from
+passed to pi (the last one wins; a caller may not set it when the manifest does). With it, pi loads `submit-result.ts` (copied from
 pytorch), whose `submit_result` tool validates the answer against the schema and returns
 errors to the model for a retry. The answer is taken from pi's own record of the last
 `submit_result` call it accepted, never from the file the extension writes (a model with a
@@ -696,6 +701,11 @@ last reply, and `harness` has the turns, tokens and cost. pi exits 0 when a mode
 fails, and when the final reply hits the model's output token limit, so the harness reads
 the last reply's stop reason and reports either in `errors.harness` (a cut-off reply's
 partial text stays in `report`, as pi's text mode prints it).
+
+`--append-system-prompt <text>` is passed as text: the harness writes every one, in order
+and joined by a blank line as pi joins repeated ones (they come from the manifest or the
+caller, never both: see `SINGLE_VALUE_FLAGS`), to a file of its own and gives pi that path, since pi would otherwise read a
+file whose name the value happens to be.
 
 The dispatcher refuses the pi flags that would undo this (its deny-list in
 [docs/harness-denied-flags.md](docs/harness-denied-flags.md)), accepts `-e`/`--extension`

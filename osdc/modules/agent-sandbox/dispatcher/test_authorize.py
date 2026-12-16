@@ -399,6 +399,12 @@ def test_a_caller_flag_pi_refuses_is_denied():
         authorize_fn(claims(), request(harness_args=("--approve",)), {**MANIFESTS, m.name: m})
 
 
+def test_a_caller_cannot_override_a_flag_the_manifest_set():
+    m = dataclasses.replace(MANIFESTS["ciforge-experiments"], harness="pi", harness_args=("--tools", ""))
+    with pytest.raises(Denied, match="--tools"):
+        authorize_fn(claims(), request(harness_args=("--tools", "bash")), {**MANIFESTS, m.name: m})
+
+
 def test_harness_args_for_a_builtin_manifest_are_denied():
     with pytest.raises(Denied, match="harness"):
         authorize_fn(claims(), request(harness_args=("--effort", "high")), MANIFESTS)
