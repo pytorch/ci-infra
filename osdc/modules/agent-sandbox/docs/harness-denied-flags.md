@@ -2,9 +2,9 @@
 
 Callers pass their own harness flags (`harness_args`). We let almost all of them
 through, but refuse a short list per harness (`DENIED_FLAGS` in `dispatcher/harness.py`)
-that makes no sense in the sandbox. Only `claude-code` takes flags today; a new harness
-gets its own list. This list catches mistakes. What a task must not do is up to its
-manifest (below).
+that makes no sense in the sandbox. `claude-code` and `pi` take flags; a new harness gets
+its own list. This list catches mistakes. What a task must not do is up to its manifest
+(below).
 
 ## claude-code
 
@@ -30,19 +30,54 @@ Allowed on purpose: `--tools`, `--allowedTools`, `--disallowedTools`, `--max-tur
 The names were checked against `claude --help` for the version the task image pins
 (2.1.280). Check them again when that version changes.
 
+## pi
+
+| Flag | Why it is refused |
+|------|-------------------|
+| `--provider`, `--model`, `--models`, `--api-key`, `--list-models` | The manifest picks the model, and pi reaches it only through the sigv4 proxy. |
+| `--mode`, `--print`, `-p`, `--export` | The sandbox sets the mode; reading the result depends on pi's JSON events. |
+| `--continue`, `-c`, `--resume`, `-r`, `--session`, `--session-id`, `--fork`, `--session-dir` | Every task starts a new session that is not saved (`--no-session`). |
+| `--agent-dir` | pi's config directory is the harness's own; another one could add settings, models or a provider elsewhere. |
+| `--approve`, `-a` | Trusts the project's own `.pi/` files, which `--no-approve` keeps out. |
+| `--prompt-template`, `--theme` | Load files the harness did not name. |
+| `--system-prompt`, `--append-system-prompt` | pi reads a file when the value names one, so either could put a checkout or input file into pi's instructions. |
+
+Two more rules for pi:
+
+- `-e`/`--extension` and `--skill` load code and instructions, so they take only a path
+  under `/home/sandbox`, where the manifest's trusted files from the default branch land:
+  not the checkout, not the input files, not `builtin:<name>`, nothing with `..`.
+- An argument starting with `@` is refused: pi attaches that file to the prompt. One with
+  `@` further in (a JSON value, say) is fine.
+- A bare `--` is refused: pi reads everything after it as the prompt.
+
+Allowed on purpose: `--thinking`, `--tools`/`-t`, `--exclude-tools`/`-xt` (the harness
+turns them into one allowlist; README, *Agent harnesses*), the harness's own
+`--result-schema`, and the flags that only narrow, such as `--no-tools`.
+
+The names were checked against `pi --help` for the version the task image pins (1.8.0).
+Check them again when that version changes.
+
 ## Arguments the manifest sets
 
 A manifest can set harness arguments of its own (`sandbox.harness_args`). They go before
 the caller's and follow the same rules. The caller cannot undo a deny: Claude Code adds up
 every `--disallowedTools`, and a denied tool stays denied whatever `--allowedTools` or
-`--tools` say.
+`--tools` say; the pi harness keeps every `--exclude-tools` and passes them all to pi,
+which applies them after `--tools`.
 
 Shell is not on the list above, so a caller could allow it. A shell can reach every
 repository git-proxy serves, private ones included (README, Limitations). Until git-proxy
-checks who is asking, a claude-code manifest should deny it:
+checks who is asking, a manifest should deny it:
 
 ```yaml
 sandbox:
   harness: claude-code
   harness_args: [--disallowedTools, Bash]
+```
+
+```yaml
+sandbox:
+  harness: pi
+  harness_args: [--exclude-tools, bash]
 ```

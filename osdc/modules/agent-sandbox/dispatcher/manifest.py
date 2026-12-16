@@ -63,8 +63,8 @@ DEFAULT_DEADLINE_S = 900
 # The sandbox size (defs/<size>.yaml) a manifest's tasks run on unless it names another.
 DEFAULT_SIZE = "l-x86iavx512-6-11"
 MAX_DEADLINE_S = 2100
-# The agent harness a task runs (sandbox.harness): the built-in loop or Claude Code.
-HARNESSES = frozenset({"builtin", "claude-code"})
+# The agent harness a task runs (sandbox.harness): the built-in loop, Claude Code or pi.
+HARNESSES = frozenset({"builtin", "claude-code", "pi"})
 TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
 MAX_TRUSTED_FILES = 16
 # The triggers a delegating manifest may admit: events only someone with write access to
