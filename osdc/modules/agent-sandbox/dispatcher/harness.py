@@ -37,6 +37,10 @@ DENIED_FLAGS = {
             "--print",
             "--output-format",
             "--input-format",
+            # Replaces Claude's default prompt with the caller's text, next to which a
+            # manifest's --append-system-prompt would then sit. --system-prompt-file, from a
+            # trusted path, stays for a manifest that needs its own.
+            "--system-prompt",
         }
     ),
     "pi": frozenset(
@@ -75,7 +79,6 @@ SINGLE_VALUE_FLAGS = {
     "claude-code": (
         frozenset({"--tools"}),
         frozenset({"--append-system-prompt"}),
-        frozenset({"--system-prompt"}),
         frozenset({"--json-schema"}),
         frozenset({"--max-turns"}),
         frozenset({"--effort"}),

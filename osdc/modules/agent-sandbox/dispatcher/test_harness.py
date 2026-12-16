@@ -205,8 +205,8 @@ def test_claude_code_prompt_files_only_from_trusted_paths(flag):
                 harness.check_denied("claude-code", args)
 
 
-def test_claude_code_inline_prompts_are_unchanged():
-    harness.check_denied("claude-code", ("--append-system-prompt", "/workspace/repo/AGENTS.md", "--system-prompt", "x"))
+def test_claude_code_inline_addendum_is_unchanged():
+    harness.check_denied("claude-code", ("--append-system-prompt", "/workspace/repo/AGENTS.md"))
 
 
 # --- A caller cannot override the manifest -----------------------------------------------

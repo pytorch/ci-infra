@@ -202,7 +202,26 @@ sandbox:
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
+  # mcp_services:            # optional: MCP services the task may use (no harness yet)
+  #   github:
+  #     repos: [pytorch/pytorch]                # 1..16 repositories of ONE owner
+  #     toolsets: [issues, pull_requests, repos] # within the service's ceiling
+  #     access: read                            # optional: read (the default, and the only one for now)
+  #     exclude_tools: [search_issues]          # optional: tools the service must neither offer nor run
 ```
+
+`sandbox.mcp_services` grants MCP services, which tasks reach through the MCP gateway
+with no credential in the pod. `github` is the only service; its toolsets must be within
+the ceiling its server is deployed with (`issues`, `pull_requests`, `repos`), and its
+repositories must share one owner, because a GitHub App token covers one installation.
+`access` is what the service's credential may do with the granted toolsets: `read`, the
+default and the only value accepted until write access has a design of its own.
+`exclude_tools` removes tools of the granted toolsets (tools only: the `repos` toolset also
+serves files as `repo://` resources, which it does not cover): the gateway sends them to the
+server on every call, which then neither lists nor runs them, so even a task with a shell
+cannot call one. A
+grant is refused for a harness that does not configure MCP yet (none do so far, and
+`builtin` never will) rather than ignored.
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a
 reviewed commit on this repository's default branch plus a deploy, so a pull request

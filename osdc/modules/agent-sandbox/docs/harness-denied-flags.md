@@ -20,6 +20,7 @@ its own list. This list catches mistakes. What a task must not do is up to its m
 | `--agents`, `--agent` | An agent definition can set its own permission mode, hooks and MCP servers, and this list does not look inside it. pytorch's review uses the built-in `Agent` tool, which needs neither; refused until a caller needs custom agents. |
 | `--model`, `--fallback-model` | The manifest picks the model. |
 | `-p`, `--print`, `--output-format`, `--input-format` | The sandbox sets these. Reading the result (`execution.json`, `structured_output.json`) depends on them. |
+| `--system-prompt` | Replaces Claude's default prompt with the caller's text, and a manifest's `--append-system-prompt` would sit next to it. A manifest that needs its own prompt uses `--system-prompt-file` (below). |
 
 A flag is refused in both forms, `--flag value` and `--flag=value`, with HTTP 403.
 
@@ -27,7 +28,7 @@ A flag is refused in both forms, `--flag value` and `--flag=value`, with HTTP 40
 Claude's system prompt, so they take only a path under `/home/sandbox`, where the
 manifest's trusted files from the default branch land: a file from the checkout or the
 input files there would put text from the pull request where the trusted rules go. The
-text forms, `--system-prompt` and `--append-system-prompt`, are not files and are allowed.
+text form `--append-system-prompt` is not a file and is allowed.
 
 Allowed on purpose: `--tools`, `--allowedTools`, `--disallowedTools`, `--max-turns`,
 `--effort`, `--add-dir`, `--append-system-prompt`, `--json-schema`,
@@ -84,7 +85,7 @@ manifest's `--tools ""` would become the caller's `--tools bash`. Claude Code's 
 adds up instead, so a caller's would widen the manifest's list. The dispatcher refuses such a request
 with 403 instead (`SINGLE_VALUE_FLAGS` in `dispatcher/harness.py`): pi's `--tools`/`-t`,
 `--append-system-prompt`, `--result-schema` and `--thinking`; Claude Code's `--tools`,
-`--append-system-prompt`, `--system-prompt`, `--json-schema`, `--max-turns`, `--effort` and
+`--append-system-prompt`, `--json-schema`, `--max-turns`, `--effort` and
 `--permission-mode`. A caller sets these only when the manifest leaves them open. The list
 covers the flags it names, no others: check it with the deny-lists above whenever the pinned
 `claude` or `pi` version changes, since a one-value flag missing from it can still be
