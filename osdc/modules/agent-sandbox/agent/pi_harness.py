@@ -3,8 +3,9 @@
 pi (github.com/earendil-works/pi) runs with every source of configuration off but the ones
 this harness names, from /workspace, so nothing in the checkout or the input files can
 configure it. It reaches Bedrock through the sigv4 proxy: a models.json in a config
-directory of its own points the amazon-bedrock provider at the proxy, and pi signs with
-placeholder keys the proxy replaces, so the pod holds no AWS credential.
+directory of its own points the amazon-bedrock provider at the proxy (and adds the Bedrock
+models pi's catalog lacks, EXTRA_MODELS), and pi signs with placeholder keys the proxy
+replaces, so the pod holds no AWS credential.
 
 The tool allowlist is the last --tools among the manifest's and the caller's args (the
 defaults without one), less every tool any --exclude-tools names; both take names or
@@ -291,12 +292,58 @@ def harness_env(base: dict[str, str], config_dir: str) -> dict[str, str]:
     return env
 
 
+def _astra_6_3(profile: str, region_label: str, price: float) -> dict:
+    """GPT-6.3 Astra on one Bedrock inference profile: pi 1.8.0's gpt-6.2-astra Bedrock entry
+    with 6.3's thinking levels (pi 1.10.0's openai gpt-6.3-astra: effort none and minimal
+    are rejected, so off and minimal are hidden and pi clamps them up). `price` scales the
+    Marketplace list price, which is 10% higher on a us. profile than a global. one."""
+    return {
+        "id": f"{profile}.openai.gpt-6.3-astra",
+        "name": f"GPT-6.3 Astra ({region_label})",
+        "api": "bedrock-converse-stream",
+        "reasoning": True,
+        "input": ["text", "image"],
+        "cost": {
+            "input": round(8 * price, 4),
+            "output": round(40 * price, 4),
+            "cacheRead": round(0.4 * price, 4),
+            "cacheWrite": round(10 * price, 4),
+            "tiers": [
+                {
+                    "inputTokensAbove": 272000,
+                    "input": round(16 * price, 4),
+                    "output": round(60 * price, 4),
+                    "cacheRead": round(0.8 * price, 4),
+                    "cacheWrite": round(20 * price, 4),
+                }
+            ],
+        },
+        "contextWindow": 1050000,
+        "maxTokens": 128000,
+        "compat": {"supportsStrictMode": True},
+        "thinkingLevelMap": {"off": None, "minimal": None, "xhigh": "xhigh"},
+        "inputLimits": {
+            "images": {
+                "maxPerMessage": 20,
+                "resize": {"maxWidth": 2000, "maxHeight": 2000, "maxBytes": 4718592, "jpegQuality": 80},
+            }
+        },
+    }
+
+
+# Bedrock models the pinned pi's catalog lacks. A models entry adds to the provider's
+# built-in models (an entry with the same id would replace one), so drop an entry once a pi
+# upgrade lists it for amazon-bedrock: `pi --list-models <id>` in the task image.
+EXTRA_MODELS = (_astra_6_3("us", "US", 1.1), _astra_6_3("global", "Global", 1.0))
+
+
 def write_config(config_dir: str) -> None:
-    """models.json: the amazon-bedrock provider at the proxy. pi keeps its built-in models
-    for a provider entry that sets only baseUrl, and sends ConverseStream there over
-    HTTP/1.1 (AWS_BEDROCK_FORCE_HTTP1)."""
+    """models.json: the amazon-bedrock provider at the proxy, with EXTRA_MODELS. pi keeps
+    its built-in models beside them, and sends ConverseStream to the proxy over HTTP/1.1
+    (AWS_BEDROCK_FORCE_HTTP1)."""
+    provider = {"baseUrl": f"http://{SIGV4_PROXY}", "models": list(EXTRA_MODELS)}
     with open(os.path.join(config_dir, "models.json"), "w") as f:
-        json.dump({"providers": {"amazon-bedrock": {"baseUrl": f"http://{SIGV4_PROXY}"}}}, f)
+        json.dump({"providers": {"amazon-bedrock": provider}}, f)
 
 
 def write_mcp_config(config_dir: str, services: tuple[str, ...], token: str) -> None:
