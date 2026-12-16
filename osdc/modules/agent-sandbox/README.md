@@ -1130,3 +1130,13 @@ grant's toolsets and tool exclusions, and forwards the call. `GET /<service>/che
 harness runs, whether the service's credential can be had for its grant. Each call is
 logged with its task, and a task stops at 300 calls. A request carries one JSON-RPC
 message (400 otherwise), so a batch cannot pass many calls as one.
+
+For `github`, the credential is a GitHub App's installation token (Secret
+`mcp-gateway-github-app`: `app-id` and `private-key`, mounted only by the gateway). The
+App has read access to metadata, contents, issues and pull requests, and nothing else.
+Each grant gets a token limited to its repositories and to what its toolsets need at its
+`access` (metadata, plus `issues` → issues, `pull_requests` → pull requests, `repos` →
+contents, all read), shared by tasks granted the same, minted at the task's check (a
+repository the App is not installed on fails the check with GitHub's reason) and replaced
+before it expires, so GitHub itself refuses writes, and reads of private repositories
+outside the grant; public repositories stay readable, as with any token.
