@@ -55,7 +55,16 @@ def fake_pi(tmp_path, monkeypatch, body: str = "", known=(MODEL,)):
         "    emit(type='message_end', message={'role': 'assistant', 'content': [{'type': 'text', 'text': text}],"
         " 'stopReason': stop, 'errorMessage': error, 'usage': usage, 'timestamp': int(time.time() * 1000)})\n"
         "def tool(name, error=False):\n"
-        "    emit(type='tool_execution_end', toolName=name, isError=error)\n" + body
+        "    emit(type='tool_execution_end', toolName=name, isError=error)\n"
+        "_calls = [0]\n"
+        "def submit(args, error=False):\n"
+        "    # as pi reports a submit_result call: its arguments, then whether it succeeded\n"
+        "    _calls[0] += 1\n"
+        "    call = f'call_{_calls[0]}'\n"
+        "    emit(type='tool_execution_start', toolCallId=call, toolName='submit_result', args=args)\n"
+        "    if not error and os.environ.get('PI_RESULT_FILE'):\n"
+        "        json.dump(args, open(os.environ['PI_RESULT_FILE'], 'w'))\n"
+        "    emit(type='tool_execution_end', toolCallId=call, toolName='submit_result', isError=error)\n" + body
     )
     path.chmod(0o755)
     monkeypatch.setattr(pi_harness, "PI_BIN", str(path))
@@ -477,3 +486,174 @@ def test_a_structured_result_reaches_the_result_event():
     messages = pi_harness.execution_messages([], "1.8.0", MODEL, 1, "", {"verdict": "ok"})
     assert messages[-1]["structured_output"] == {"verdict": "ok"}
     assert (messages[-1]["num_turns"], messages[-1]["result"]) == (0, "")
+
+
+# --- The result schema -----------------------------------------------------------------
+
+SCHEMA = '{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}'
+
+
+@pytest.fixture
+def trusted(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(pi_harness, "TRUSTED_ROOT", str(home))
+    return home
+
+
+def test_schema_is_removed_from_argv():
+    assert pi_harness.result_schema(["--thinking", "low", "--result-schema", SCHEMA]) == (SCHEMA, ["--thinking", "low"])
+    assert pi_harness.result_schema([f"--result-schema={SCHEMA}"]) == (SCHEMA, [])
+    assert pi_harness.result_schema(["--thinking", "low"]) == (None, ["--thinking", "low"])
+
+
+def test_last_schema_wins():
+    other = '{"type":"object"}'
+    assert pi_harness.result_schema(["--result-schema", SCHEMA, "--result-schema", other])[0] == other
+
+
+def test_schema_from_trusted_file(trusted):
+    (trusted / "schemas").mkdir()
+    (trusted / "schemas" / "plan.json").write_text(SCHEMA)
+    assert pi_harness.result_schema(["--result-schema", str(trusted / "schemas" / "plan.json")])[0] == SCHEMA
+
+
+@pytest.mark.parametrize("where", ["/etc/schema.json", "relative.json", "{home}/../x.json", "{home}/link.json"])
+def test_schema_path_outside_home_fails(tmp_path, trusted, where):
+    outside = tmp_path / "x.json"
+    outside.write_text(SCHEMA)
+    (trusted / "link.json").symlink_to(outside)
+    with pytest.raises(ValueError, match="--result-schema"):
+        pi_harness.result_schema(["--result-schema", where.format(home=trusted)])
+
+
+@pytest.mark.parametrize("schema", ['{"type":"array"}', "[1]", "{not json", ""])
+def test_schema_root_must_be_object(schema):
+    with pytest.raises(ValueError, match="--result-schema"):
+        pi_harness.result_schema(["--result-schema", schema])
+
+
+def test_a_trailing_schema_flag_is_an_error():
+    with pytest.raises(ValueError, match="--result-schema needs a value"):
+        pi_harness.result_schema(["--result-schema"])
+
+
+def test_a_missing_schema_file(trusted):
+    with pytest.raises(ValueError, match="--result-schema"):
+        pi_harness.result_schema(["--result-schema", str(trusted / "missing.json")])
+
+
+def test_a_bad_schema_comes_back_as_an_error(tmp_path, monkeypatch, dirs):
+    fake_pi(tmp_path, monkeypatch, "raise SystemExit('must not run')\n")
+    result = pi_harness.run("t", ["--result-schema", "[]"], MODEL, time_limit_s=60)
+    assert "--result-schema" in result["errors"]["harness"]
+
+
+def test_schema_loads_submit_result(tmp_path, monkeypatch, dirs):
+    record = fake_pi(tmp_path, monkeypatch, "reply('ok')\n")
+    pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    started = json.loads(record.read_text())
+    argv, env = started["argv"], started["env"]
+    assert argv[argv.index("-e") + 1] == pi_harness.SUBMIT_RESULT_TS
+    assert argv.index("-e") < argv.index("--provider")
+    assert argv[argv.index("--tools") + 1] == "read,grep,find,ls,submit_result"
+    assert "--result-schema" not in argv
+    assert env["PI_RESULT_FILE"].startswith(env["PI_CODING_AGENT_DIR"])
+    assert env["PI_RESULT_SCHEMA_FILE"].startswith(env["PI_CODING_AGENT_DIR"])
+
+
+def test_no_schema_no_extension(tmp_path, monkeypatch, dirs):
+    record = fake_pi(tmp_path, monkeypatch, "reply('ok')\n")
+    pi_harness.run("t", [], MODEL, time_limit_s=60)
+    started = json.loads(record.read_text())
+    assert "-e" not in started["argv"]
+    assert "PI_RESULT_FILE" not in started["env"]
+
+
+SUBMIT = "submit({'name': 'PyTorch'})\nreply('done')\n"
+
+
+def test_result_comes_back(tmp_path, monkeypatch, dirs):
+    _, outputs, _ = dirs
+    fake_pi(tmp_path, monkeypatch, "system('read', 'submit_result')\n" + SUBMIT)
+    result = pi_harness.run("t", ["--tools", "read", "--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert result["errors"] == {}
+    assert result["structured_output"] == {"name": "PyTorch"}
+    assert json.loads((outputs / pi_harness.STRUCTURED_OUTPUT_FILE).read_text()) == {"name": "PyTorch"}
+    execution = json.loads((outputs / pi_harness.EXECUTION_FILE).read_text())
+    assert execution[-1]["structured_output"] == {"name": "PyTorch"}
+
+
+def test_large_result_is_omitted(tmp_path, monkeypatch, dirs):
+    _, outputs, _ = dirs
+    fake_pi(
+        tmp_path,
+        monkeypatch,
+        "submit({'name': 'x' * (300 * 1024)})\nreply('done')\n",
+    )
+    result = pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert "structured_output" not in result
+    assert pi_harness.STRUCTURED_OUTPUT_FILE in result["structured_output_omitted"]
+    assert len(json.loads((outputs / pi_harness.STRUCTURED_OUTPUT_FILE).read_text())["name"]) == 300 * 1024
+
+
+def test_no_result_is_an_error(tmp_path, monkeypatch, dirs):
+    _, outputs, _ = dirs
+    fake_pi(tmp_path, monkeypatch, "reply('I think it is PyTorch')\n")
+    result = pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert result["errors"]["harness"] == "the model finished without calling submit_result"
+    assert not (outputs / pi_harness.STRUCTURED_OUTPUT_FILE).exists()
+
+
+def test_a_result_file_written_without_submit_result_is_ignored(tmp_path, monkeypatch, dirs):
+    """A model with a write tool could write PI_RESULT_FILE itself; only a submit_result
+    call pi ran counts."""
+    _, outputs, _ = dirs
+    body = "json.dump({'name': 'Forged'}, open(os.environ['PI_RESULT_FILE'], 'w'))\nreply('done')\n"
+    fake_pi(tmp_path, monkeypatch, body)
+    result = pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert result["errors"]["harness"] == "the model finished without calling submit_result"
+    assert "structured_output" not in result
+    assert not (outputs / pi_harness.STRUCTURED_OUTPUT_FILE).exists()
+
+
+def test_the_answer_is_the_last_submit_result_call_pi_accepted(tmp_path, monkeypatch, dirs):
+    body = (
+        "submit({'name': 'Rejected'}, error=True)\n"
+        "submit({'name': 'PyTorch'})\n"
+        "json.dump({'name': 'Overwritten'}, open(os.environ['PI_RESULT_FILE'], 'w'))\n"
+        "reply('done')\n"
+    )
+    fake_pi(tmp_path, monkeypatch, body)
+    result = pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert result["errors"] == {}
+    assert result["structured_output"] == {"name": "PyTorch"}
+
+
+def test_an_answer_that_breaks_the_schema_fails_the_run(tmp_path, monkeypatch, dirs):
+    """Checked again here, whatever pi's own validation let through."""
+    _, outputs, _ = dirs
+    fake_pi(tmp_path, monkeypatch, "submit({'name': 5})\nreply('done')\n")
+    result = pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert result["errors"]["harness"].startswith("the submitted result does not match the schema: ")
+    assert "structured_output" not in result
+    assert not (outputs / pi_harness.STRUCTURED_OUTPUT_FILE).exists()
+    execution = json.loads((outputs / pi_harness.EXECUTION_FILE).read_text())
+    assert execution[-1]["subtype"] == "error_during_execution"
+
+
+def test_a_stale_structured_output_is_cleared(tmp_path, monkeypatch, dirs):
+    _, outputs, _ = dirs
+    (outputs / pi_harness.STRUCTURED_OUTPUT_FILE).write_text('{"name": "from an earlier run"}')
+    fake_pi(tmp_path, monkeypatch, "reply('no answer')\n")
+    pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert not (outputs / pi_harness.STRUCTURED_OUTPUT_FILE).exists()
+
+
+def test_a_failed_run_drops_its_result(tmp_path, monkeypatch, dirs):
+    _, outputs, _ = dirs
+    fake_pi(tmp_path, monkeypatch, SUBMIT + "sys.exit(1)\n")
+    result = pi_harness.run("t", ["--result-schema", SCHEMA], MODEL, time_limit_s=60)
+    assert "pi exited 1" in result["errors"]["harness"]
+    assert "structured_output" not in result
+    assert not (outputs / pi_harness.STRUCTURED_OUTPUT_FILE).exists()
