@@ -204,7 +204,7 @@ sandbox:
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
-  # mcp_services:            # optional: MCP services the task may use (claude-code)
+  # mcp_services:            # optional: MCP services the task may use (claude-code, pi)
   #   github:
   #     repos: [pytorch/pytorch]                # 1..16 repositories of ONE owner
   #     toolsets: [issues, pull_requests, repos] # within the service's ceiling
@@ -222,8 +222,8 @@ default and the only value accepted until write access has a design of its own.
 serves files as `repo://` resources, which it does not cover): the gateway sends them to the
 server on every call, which then neither lists nor runs them, so even a task with a shell
 cannot call one. A
-grant is refused for a harness that does not configure MCP (claude-code does; pi does
-not yet, and `builtin` never will) rather than ignored.
+grant is refused for a harness that does not configure MCP (claude-code and pi do;
+`builtin` never will) rather than ignored.
 
 **The manifest is the trust anchor, not the client.** A manifest changes only through a
 reviewed commit on this repository's default branch plus a deploy, so a pull request
@@ -740,6 +740,22 @@ and joined by a blank line as pi joins repeated ones (they come from the manifes
 caller, never both: see `SINGLE_VALUE_FLAGS`), to a file of its own and gives pi that path, since pi would otherwise read a
 file whose name the value happens to be.
 
+A manifest granting `mcp_services` gives pi an `mcp.json` in its agent dir naming the
+gateway's URL for each service (its one header the task's signed grant), and the harness
+drops `--no-mcp` and loads pi's built-in MCP back with `-e builtin:mcp` (the isolating
+`--no-extensions` turns it off along with every other extension). Each server has `direct` exposure and `autoEnableCodemode` is off, so every
+MCP call is a declared tool call the allowlist applies to; `codemode` and `tool_search`,
+which would reach MCP tools whatever the allowlist says, and the resource tools
+(`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`), which read by
+URI around any `mcp__` exclusion, are always excluded. The final `--tools` adds
+`mcp__<service>__*` per granted service, so a manifest's
+`--exclude-tools mcp__github__search_issues` removes one tool. Such an exclusion only
+shapes what pi offers the model: a task with a shell could call the gateway with its grant
+itself. The grant's `exclude_tools` holds either way, since the gateway sends it to the
+server on every call (see `sandbox.mcp_services`). A checkout's
+`.pi/mcp.json` is not read: project trust is never granted (checked with pi 1.8.0's
+`pi mcp list`: "ignored because the project is not trusted").
+
 The dispatcher refuses the pi flags that would undo this (its deny-list in
 [docs/harness-denied-flags.md](docs/harness-denied-flags.md)), accepts `-e`/`--extension`
 and `--skill` only with a path under `/home/sandbox` (the manifest's trusted files), and
@@ -1180,5 +1196,5 @@ it as `SANDBOX_MCP_TOKEN`, beside the service names in `SANDBOX_MCP_SERVICES`. T
 no service credential: it opens nothing but the gateway, only from the task's own pod IP,
 until it expires. Before the harness runs, the task checks each granted service with the
 gateway (`GET /<service>/check`); a refusal, or a gateway it cannot reach, stops the task
-with `errors.mcp` and the reason, before any model runs. claude-code sends the grant from
-its MCP config (see Agent harnesses); pi does not yet, so a pi manifest's grant is refused.
+with `errors.mcp` and the reason, before any model runs. claude-code and pi send the grant
+from their MCP config (see Agent harnesses).

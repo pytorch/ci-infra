@@ -71,6 +71,16 @@ TOOL_FLAGS = frozenset({"--tools", "-t"})
 EXCLUDE_FLAGS = frozenset({"--exclude-tools", "-xt"})
 # Every source of extensions, skills, templates, themes, context files, MCP servers and
 # sessions is off; pi loads only what the harness passes it.
+# pi tools that reach MCP servers around the allowlist; never offered alongside a granted
+# service. codemode and tool_search call MCP tools whatever the allowlist says, and the
+# resource tools read a server's resources by URI, which no mcp__ exclusion matches.
+MCP_INDIRECT_TOOLS = (
+    "codemode",
+    "tool_search",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+)
 ISOLATION = (
     "--no-approve",
     "--no-extensions",
@@ -104,7 +114,9 @@ def _matches(tool: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(tool, p) for p in patterns)
 
 
-def effective_tools(args: list[str], schema: bool) -> tuple[list[str], list[str], list[str]]:
+def effective_tools(
+    args: list[str], schema: bool, mcp_services: tuple[str, ...] = ()
+) -> tuple[list[str], list[str], list[str]]:
     """(the tool allowlist, every exclusion, `args` without any tool flag). The last
     --tools/-t wins, the defaults without one; every tool an --exclude-tools/-xt names, from
     any of them, is excluded, and entries it matches are dropped from the allowlist;
@@ -132,9 +144,16 @@ def effective_tools(args: list[str], schema: bool) -> tuple[list[str], list[str]
         else:
             rest.append(args[i])
         i += 1
+    if mcp_services:
+        # pi's docs/mcp.md: "codemode calls do not depend on the active tool set", and
+        # the resource tools come with any server that offers resources (github's do).
+        excluded.extend(t for t in MCP_INDIRECT_TOOLS if t not in excluded)
     allowed = [t for t in (list(DEFAULT_TOOLS) if tools is None else tools) if not _matches(t, excluded)]
     if schema:
         allowed.append("submit_result")
+    # Each granted service's tools, by pattern, so the allowlist names them explicitly;
+    # an exclusion like mcp__github__search_issues still removes one.
+    allowed.extend(f"mcp__{s}__*" for s in mcp_services)
     return allowed, excluded, rest
 
 
@@ -222,6 +241,7 @@ def build_command(
     tools: list[str],
     extensions: tuple[str, ...] = (),
     excluded: list[str] = (),
+    mcp: bool = False,
 ) -> list[str]:
     """pi in JSON mode with every source of configuration off but the harness's own
     `extensions`, on the manifest's model, the one --tools and, with exclusions, the one
@@ -232,7 +252,11 @@ def build_command(
         PI_BIN,
         "--mode",
         "json",
-        *ISOLATION,
+        # With a grant, MCP stays on for the harness's own mcp.json only (project trust is
+        # never granted, so a checkout's .pi/mcp.json is not read). --no-extensions also
+        # turns off pi's built-in MCP, so it is loaded back explicitly, alone.
+        *(f for f in ISOLATION if not (mcp and f == "--no-mcp")),
+        *(("-e", "builtin:mcp") if mcp else ()),
         *(arg for path in extensions for arg in ("-e", path)),
         "--provider",
         "amazon-bedrock",
@@ -273,6 +297,24 @@ def write_config(config_dir: str) -> None:
     HTTP/1.1 (AWS_BEDROCK_FORCE_HTTP1)."""
     with open(os.path.join(config_dir, "models.json"), "w") as f:
         json.dump({"providers": {"amazon-bedrock": {"baseUrl": f"http://{SIGV4_PROXY}"}}}, f)
+
+
+def write_mcp_config(config_dir: str, services: tuple[str, ...], token: str) -> None:
+    """mcp.json in PI_CODING_AGENT_DIR: one http server per granted service at the gateway,
+    with the task's signed grant as its one header. `direct` exposure keeps every MCP call a declared tool
+    call, so the allowlist and exclusions apply to it; autoEnableCodemode off keeps pi
+    from turning codemode on when a server connects."""
+    servers = {
+        s: {
+            "type": "http",
+            "url": harness_common.mcp_url(s),
+            "headers": harness_common.mcp_headers(token),
+            "exposure": "direct",
+        }
+        for s in services
+    }
+    with open(os.path.join(config_dir, "mcp.json"), "w") as f:
+        json.dump({"autoEnableCodemode": False, "mcpServers": servers}, f)
 
 
 def model_known(model: str, env: dict[str, str]) -> bool:
@@ -489,15 +531,25 @@ def summarize(events: list[dict]) -> dict:
     }
 
 
-def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: str | None = None) -> dict:
+def run(
+    task: str,
+    args: list[str],
+    model: str,
+    time_limit_s: float,
+    task_path: str | None = None,
+    mcp_services: tuple[str, ...] = (),
+    mcp_token: str = "",
+) -> dict:
     """Run pi once and return the task-result fields. Never raises for a failed run: bad
     args, an unknown model, a non-zero exit, a failed model call, a tool outside the
     allowlist or the deadline come back in errors.harness. OSError when pi cannot start.
-    With `task_path` the prompt is that file, attached as it is."""
+    With `task_path` the prompt is that file, attached as it is. With `mcp_services`, pi
+    gets the gateway's URL for each, with the task's grant (`mcp_token`), and their tools
+    in its allowlist."""
     result: dict = {"report": "", "harness": {}, "errors": {}}
     try:
         schema, rest = result_schema(args)
-        tools, excluded, rest = effective_tools(rest, schema=schema is not None)
+        tools, excluded, rest = effective_tools(rest, schema=schema is not None, mcp_services=mcp_services)
     except ValueError as exc:
         result["errors"]["harness"] = str(exc)
         return result
@@ -518,6 +570,8 @@ def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: 
         if not known:
             result["errors"]["harness"] = f"pi does not know the model amazon-bedrock/{model}"
             return result
+        if mcp_services:
+            write_mcp_config(config_dir, mcp_services, mcp_token)
         # A task from an input file is attached from there; otherwise from a file of the
         # harness's own, so the text is never an argument.
         prompt_path = task_path or os.path.join(config_dir, "task.md")
@@ -567,7 +621,7 @@ def run(task: str, args: list[str], model: str, time_limit_s: float, task_path: 
             # Its own process group, so stopping it at the deadline stops whatever it started
             # too. stdin closed: pi reads an open stdin as more prompt and waits on it.
             proc = subprocess.Popen(
-                build_command(prompt_path, rest, model, tools, extensions, excluded),
+                build_command(prompt_path, rest, model, tools, extensions, excluded, mcp=bool(mcp_services)),
                 cwd=WORK_DIR,
                 env=env,
                 stdin=subprocess.DEVNULL,
