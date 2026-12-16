@@ -705,7 +705,8 @@ pi --mode json --no-approve --no-extensions --no-skills --no-prompt-templates \
 
 pi reaches Bedrock through the sigv4 proxy: a `models.json` in a config directory of the
 harness's own (`PI_CODING_AGENT_DIR`, outside `/workspace` and the home directory) points
-the `amazon-bedrock` provider at the proxy, and pi signs with placeholder keys the proxy
+the `amazon-bedrock` provider at the proxy and defines the Bedrock models pi's catalog
+lacks (see [Adding a model](#adding-a-model)), and pi signs with placeholder keys the proxy
 replaces (`AWS_BEDROCK_SKIP_AUTH`, `AWS_BEDROCK_FORCE_HTTP1`). It runs offline, with
 telemetry and version checks off, and its stdin closed. The harness checks the manifest's
 model with `pi --list-models` first and stops the task if pi does not know it: pi would
@@ -1015,12 +1016,17 @@ Background: [Securing Amazon Bedrock cross-Region inference](https://aws.amazon.
    then the two checks above after the deploy.
 3. **Check the harness knows it.** Claude Code takes any Bedrock ID it is given. pi runs
    offline and knows only its built-in catalog: run `pi --list-models <id>` in the task
-   image with the harness's environment, and a model pi 1.8.0 does not list needs a
-   definition: a `models` list on the `amazon-bedrock` provider entry
-   `agent/pi_harness.py`'s `write_config` writes, in the shape of pytorch's
-   `.github/actions/pi-agent/models.json`. pi 1.8.0's catalog lists every model the
-   manifests here use, and `global.openai.gpt-6.1-sol`. Without a definition the pi harness
-   stops the task with `pi does not know the model` rather than let pi run another one.
+   image with the harness's environment, and a model pi 1.8.0 does not list for
+   `amazon-bedrock` needs a definition in `EXTRA_MODELS` (`agent/pi_harness.py`), which
+   `write_config` writes as the provider's `models` list, in the shape of pytorch's
+   `.github/actions/pi-agent/models.json`. A `models` entry adds to pi's built-in models,
+   so the rest stay known. pi 1.8.0's catalog lists every model the manifests here use,
+   `global.openai.gpt-6.1-sol` and `gpt-6-luna`; `EXTRA_MODELS` adds `gpt-6.3-astra` (`us.`
+   and `global.`), which pi lists only for its `openai` providers, from 1.10.0. Check a
+   pi release's `amazon-bedrock` catalog, not its changelog, before dropping an entry: the
+   model must be in `dist/providers/data/amazon-bedrock.json` of `@earendil-works/pi-ai`.
+   Without a definition the pi harness stops the task with `pi does not know the model`
+   rather than let pi run another one.
 4. **Subscribe once, if Bedrock asks.** Some third-party models need a one-time AWS
    Marketplace subscription in the account before the first invoke; the first call fails
    with an access error naming it until then.

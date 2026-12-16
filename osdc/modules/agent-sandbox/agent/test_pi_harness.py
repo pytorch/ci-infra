@@ -233,9 +233,49 @@ def test_env_routes_bedrock_through_the_proxy(tmp_path, monkeypatch):
     }.items():
         assert env[key] == value
     pi_harness.write_config(str(tmp_path))
-    assert json.loads((tmp_path / "models.json").read_text()) == {
-        "providers": {"amazon-bedrock": {"baseUrl": "http://proxy:8080"}}
-    }
+    bedrock = json.loads((tmp_path / "models.json").read_text())["providers"]["amazon-bedrock"]
+    assert bedrock["baseUrl"] == "http://proxy:8080"
+
+
+def test_config_defines_gpt_6_3_astra(tmp_path):
+    # pi 1.8.0's amazon-bedrock catalog stops at gpt-6.2-astra (pi 1.10.0 adds 6.3 to its
+    # openai providers only), so the harness defines both profiles. A models entry adds to
+    # the provider's built-in models, so luna and the rest stay known.
+    pi_harness.write_config(str(tmp_path))
+    bedrock = json.loads((tmp_path / "models.json").read_text())["providers"]["amazon-bedrock"]
+    models = {m["id"]: m for m in bedrock["models"]}
+    assert set(models) == {"us.openai.gpt-6.3-astra", "global.openai.gpt-6.3-astra"}
+    for model in models.values():
+        # Each entry has what pi requires to load it, on the Bedrock API the proxy signs for.
+        assert model["api"] == "bedrock-converse-stream"
+        assert {"input", "output", "cacheRead", "cacheWrite"} <= set(model["cost"])
+        # 6.3 rejects reasoning effort none and minimal: hidden, so pi clamps --thinking off up.
+        assert model["thinkingLevelMap"]["off"] is None
+        assert model["thinkingLevelMap"]["minimal"] is None
+        assert "baseUrl" not in model  # the provider's, the proxy
+    # Bedrock list prices: a us. profile costs 10% more than a global. one.
+    assert models["global.openai.gpt-6.3-astra"]["cost"]["input"] == 8
+    assert models["us.openai.gpt-6.3-astra"]["cost"]["input"] == 8.8
+
+
+def test_a_run_on_gpt_6_3_astra_reads_its_definition(tmp_path, monkeypatch, dirs):
+    # The models.json pi reads during the run (its agent dir is gone after) defines the model
+    # the manifest picked, and pi is started on it.
+    astra = "us.openai.gpt-6.3-astra"
+    copy = tmp_path / "copied-models.json"
+    record = fake_pi(
+        tmp_path,
+        monkeypatch,
+        f"open({str(copy)!r}, 'w').write(open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')).read())\n"
+        "reply('ok')\n",
+        known=(astra,),
+    )
+    result = pi_harness.run("t", [], astra, time_limit_s=60)
+    assert result["errors"] == {}
+    argv = json.loads(record.read_text())["argv"]
+    assert argv[argv.index("--model") + 1] == astra
+    models = json.loads(copy.read_text())["providers"]["amazon-bedrock"]["models"]
+    assert astra in {m["id"] for m in models}
 
 
 def test_env_is_offline(tmp_path):
