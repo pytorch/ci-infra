@@ -336,7 +336,11 @@ one image does not re-roll another. Requires a local docker daemon.
 
 - `ci-agent-sandbox` (`agent/`) — the untrusted task: `task.py` runs one task and exits,
   `sandbox.py` is the clone + Bedrock library, and the pod runs `sandboxd` (copied in
-  from the pinned upstream image) to start it. Holds nothing.
+  from the pinned upstream image) to start it. Holds nothing. It also carries the agent
+  harnesses' programs, each pinned: Claude Code by checksum, and pi from the lockfile in
+  `agent/pi/` (copied from pytorch, `agent/pi/SOURCE.md`) with no package install
+  scripts, plus the Node.js, ripgrep and fd it runs on, by checksum. The tag hashes every
+  file in `agent/` but tests, so a lockfile change rebuilds it.
 - `ci-agent-sandbox-dispatcher` (`dispatcher/`) — the trusted side: the HTTP surface,
   the claims and the `sandboxd` call. The task image is stdlib-only; this one is not, and the separate-image
   split is what keeps that from mattering. It installs `python3-jwt` and
