@@ -422,3 +422,47 @@ def test_abandon_drops_only_a_task_that_has_not_finished():
     tasks.abandon("missing")
     assert running not in tasks._TASKS
     assert done in tasks._TASKS
+
+
+# --- task_file: an input file as the task -------------------------------------------------
+
+
+def test_task_file_names_an_input(server, pod_files, fake_k8s):  # noqa: F811
+    prompt = b"# Triage PR 1\n" + b"x" * (100 * 1024)
+    result = post(server, multipart_body({"task_file": "prompt.md"}, [("prompt.md", prompt)]))
+    assert result["result"]["report"] == "ok"
+    assert ("write", "fd00::42", "inputs/prompt.md", prompt) in pod_files
+    env = fake_k8s["executions"][-1]["env"]
+    assert env["SANDBOX_TASK_FILE"] == "prompt.md"
+    assert env["SANDBOX_TASK"] == ""
+
+
+def test_without_task_file_the_env_names_none(server, pod_files, fake_k8s):  # noqa: F811
+    post(server, multipart_body({"task": "t"}, [("a.txt", b"x")]))
+    assert fake_k8s["executions"][-1]["env"]["SANDBOX_TASK_FILE"] == ""
+
+
+def test_task_and_task_file_is_400(server, pod_files):  # noqa: F811
+    code, error = refused(server, multipart_body({"task": "t", "task_file": "p.md"}, [("p.md", b"x")]))
+    assert (code, error) == (400, "send 'task' or 'task_file', not both")
+    assert pod_files == []
+
+
+def test_task_file_without_that_input_is_400(server, pod_files):  # noqa: F811
+    code, error = refused(server, multipart_body({"task_file": "p.md"}, [("other.md", b"x")]))
+    assert code == 400
+    assert "'task_file' names p.md, which is not an input file of this request" in error
+    assert pod_files == []
+
+
+def test_empty_task_file_is_400(server, pod_files):  # noqa: F811
+    code, error = refused(server, multipart_body({"task_file": "p.md"}, [("p.md", b"")]))
+    assert (code, error) == (400, "'task_file' p.md is empty")
+    assert pod_files == []
+
+
+@pytest.mark.parametrize("name", ["../p.md", ".hidden", "a/b", 7, ""])
+def test_task_file_name_is_checked(server, pod_files, name):  # noqa: F811
+    code, _ = refused(server, multipart_body({"task_file": name}, [("p.md", b"x")]))
+    assert code == 400
+    assert pod_files == []

@@ -184,6 +184,8 @@ def task_env(grant, deadline: int) -> dict[str, str]:
         "SANDBOX_BASE": grant.base,
         "SANDBOX_EFFECTS": effects_env(grant),
         "SANDBOX_TASK": grant.task,
+        # An input file to read the task from instead (/run `task_file`), or empty.
+        "SANDBOX_TASK_FILE": grant.task_file,
         "SANDBOX_MODEL": grant.model,
         # Empty rather than "0" when there is no review, so task.py's "skip the empty ones"
         # rule drops it and the agent sees no `pr` key at all — the same shape a
