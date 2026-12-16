@@ -29,11 +29,11 @@ Defs live in `modules/arc-runners/defs/` (CPU runners + A100 GPU + release defs)
 | `os` | Yes | Operating system | `l` = Linux, `w` = Windows, `m` = MacOS  |
 | `b` (prefix) | No | Bare-metal / dedicated instance (gets the full node — no bin-packing) | `b` = bare-metal, omitted = shared (multiple runners per node) |
 | `arch` | Yes | CPU architecture | `x86` = x86_64, `arm64` = AArch64 |
-| `vendor` | Yes | ISA family / generation, **not silicon vendor** (for ARM, this is the Graviton generation). The letter encodes the ISA convention used historically by the runner class — the underlying NodePool may run on a different vendor's silicon (e.g. `i`-named AVX-512 runners commonly run on AMD c7a/r7a; `a`-named runners may run on Intel m6i). | `i` = Intel-style ISA (AVX-512 / AMX runner classes; may run on AMD silicon supporting the same ISA), `a` = AMD-style ISA (m6a/m7a-style classes; may also run on Intel), `g2` = Graviton 2, `g3` = Graviton 3, `g4` = Graviton 4 |
+| `vendor` | Yes | ISA family / generation, **not silicon vendor** (for AWS ARM, this is the Graviton generation; `grace` marks NVIDIA Grace). The letter encodes the ISA convention used historically by the runner class — the underlying NodePool may run on a different vendor's silicon (e.g. `i`-named AVX-512 runners commonly run on AMD c7a/r7a; `a`-named runners may run on Intel m6i). | `i` = Intel-style ISA (AVX-512 / AMX runner classes; may run on AMD silicon supporting the same ISA), `a` = AMD-style ISA (m6a/m7a-style classes; may also run on Intel), `g2` = Graviton 2, `g3` = Graviton 3, `g4` = Graviton 4, `grace` = NVIDIA Grace |
 | `features` | Yes (x86 only) | CPU instruction set extensions — tells the workflow what SIMD/AI instructions are available | `avx2` = AVX2, `avx512` = AVX-512, `amx` = Intel AMX (Advanced Matrix Extensions) |
 | `vcpu` | Yes | Number of vCPUs allocated to the runner | Integer (e.g. `2`, `8`, `16`, `48`, `94`) |
 | `memory` | Yes | Memory in GiB allocated to the runner | Integer (e.g. `4`, `16`, `64`, `192`, `768`) |
-| `gpu_type` | No | GPU model (omitted for CPU-only runners) | `t4` = NVIDIA T4, `a10g` = NVIDIA A10G, `l4` = NVIDIA L4, `a100` = NVIDIA A100 40GB, `h100` = NVIDIA H100, `b200` = NVIDIA B200 |
+| `gpu_type` | No | GPU model (omitted for CPU-only runners) | `t4` = NVIDIA T4, `a10g` = NVIDIA A10G, `l4` = NVIDIA L4, `a100` = NVIDIA A100 40GB, `h100` = NVIDIA H100, `b200` = NVIDIA B200, `gb300` = NVIDIA GB300 |
 | `gpu_count` | No | Number of GPUs (omitted when count is 1) | Integer (e.g. `4`, `8`) |
 
 ## Examples
@@ -44,6 +44,7 @@ Defs live in `modules/arc-runners/defs/` (CPU runners + A100 GPU + release defs)
 | `mt-l-x86iavx512-8-16` | Meta, Linux, x86 Intel AVX-512, 8 vCPU, 16 GiB |
 | `mt-l-arm64g3-16-62` | Meta, Linux, ARM64 Graviton 3, 16 vCPU, 62 GiB |
 | `nv-l-x86aavx2-48-192-a10g-4` | NVIDIA, Linux, x86 AMD AVX2, 48 vCPU, 192 GiB, 4x A10G GPUs |
+| `nv-l-arm64grace-16-200-gb300` | NVIDIA, Linux, ARM64 NVIDIA Grace, 16 vCPU, 200 GiB, 1x GB300 GPU |
 | `c-mt-l-x86iavx512-8-16` | **Canary**, Meta, Linux, x86 Intel AVX-512, 8 vCPU, 16 GiB |
 | `mt-rel-l-arm64g3-44-340` | Meta, **Release**, Linux, ARM64 Graviton 3, 44 vCPU, 340 GiB |
 | `mt-rel-l-x86iavx512-44-340` | Meta, **Release**, Linux, x86 Intel AVX-512, 44 vCPU, 340 GiB |
