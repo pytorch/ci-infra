@@ -1,0 +1,84 @@
+[
+  {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "01a266b6-55ed-7203-beea-c8aabf5de84f",
+    "model": "us.anthropic.claude-haiku-5-5",
+    "claude_code_version": "pi 1.8.0",
+    "tools": [
+      "read"
+    ]
+  },
+  {
+    "type": "assistant",
+    "uuid": "1765483557309",
+    "timestamp": "2025-12-11T20:05:57Z",
+    "message": {
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "Read the README."
+        },
+        {
+          "type": "tool_use",
+          "id": "call_1",
+          "name": "read",
+          "input": {
+            "path": "repo/README.md"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "user",
+    "timestamp": "2025-12-11T20:05:57Z",
+    "message": {
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1",
+          "is_error": false,
+          "content": [
+            {
+              "type": "text",
+              "text": "# PyTorch\n"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "assistant",
+    "uuid": "1765483558309",
+    "timestamp": "2025-12-11T20:05:58Z",
+    "message": {
+      "content": [
+        {
+          "type": "text",
+          "text": "PyTorch"
+        }
+      ]
+    }
+  },
+  {
+    "type": "result",
+    "subtype": "success",
+    "result": "PyTorch",
+    "structured_output": null,
+    "duration_ms": 4200,
+    "num_turns": 2,
+    "total_cost_usd": 0.003,
+    "usage": {
+      "input_tokens": 2500,
+      "output_tokens": 45,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0
+    },
+    "modelUsage": {
+      "us.anthropic.claude-haiku-5-5": {}
+    },
+    "permission_denials": []
+  }
+]

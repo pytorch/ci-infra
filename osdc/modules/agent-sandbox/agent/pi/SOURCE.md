@@ -10,3 +10,20 @@ Copied unchanged from pytorch/pytorch `.github/actions/pi-agent/` at
 To move pi, take both files from a newer pytorch commit (or run
 `npm install --package-lock-only --ignore-scripts` with the new version) and update the
 commit above.
+
+## The execution file
+
+pytorch's pi-agent also has `claude-execution.jq`, which turns pi's event stream into
+claude-code-action's execution-file shape. It is not copied: `pi_harness.execution_messages`
+is a field-for-field Python port of it at the commit above. pytorch's action is a bash
+script that already uses jq throughout, so a jq filter fits there. The harness is Python and
+already parses every event, so the port keeps jq out of the task image and a subprocess out
+of every run, and a last line cut off at the deadline cannot cost the file.
+
+`agent/testdata/pi-execution.json` is that filter's output for `agent/testdata/pi-events.jsonl`,
+and `test_pi_harness.py` checks the port against it. If pytorch changes the filter, port the
+change and regenerate the file from `agent/`:
+
+    jq -s --arg version 1.8.0 --arg model us.anthropic.claude-haiku-5-5 --argjson duration_ms 4200 \
+      --arg error "" --slurpfile results /dev/null -f claude-execution.jq \
+      testdata/pi-events.jsonl > testdata/pi-execution.json
