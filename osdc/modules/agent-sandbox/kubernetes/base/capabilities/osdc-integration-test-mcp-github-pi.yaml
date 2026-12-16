@@ -1,0 +1,27 @@
+# osdc-integration-test-mcp-github for pi: `test-agent-sandbox` in
+# osdc/integration-tests/workflows/integration-test.yaml.tpl has pi read the same fixed
+# pytorch/pytorch issue through mcp__github__issue_read, so pi's own MCP wiring (its
+# built-in MCP loaded back past --no-extensions, mcp.json with the signed grant) is proven
+# end to end too. pi gets no built-in tools, only the MCP ones its grant adds, and never
+# bash. Same client as osdc-integration-test; the model is the dispatcher's default. Needs
+# the mcp-gateway-github-app Secret on the cluster.
+name: osdc-integration-test-mcp-github-pi
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch-canary
+      repository_id: "398371105"
+      repository_owner_id: "21003710"
+  triggers: [pull_request]
+  workflows: [.github/workflows/integration-test.yaml]
+sandbox:
+  repos: [pytorch/pytorch]
+  harness: pi
+  # No built-in tools by default (a caller may not set --tools again: the dispatcher refuses
+  # a one-value flag the manifest sets), and bash denied in a way no caller argument can
+  # undo, since exclusions add up: docs/harness-denied-flags.md.
+  harness_args: [--tools, "", --exclude-tools, bash]
+  mcp_services:
+    github:
+      repos: [pytorch/pytorch]
+      toolsets: [issues]

@@ -424,7 +424,7 @@ model IDs work in all three prod regions: us-east-1, us-east-2 and us-west-2 off
 
 ### Before a cluster's first deploy
 
-Two things live outside the deploy and must exist first, or the merge-queue deploy fails:
+Three things live outside the deploy and must exist first, or the merge-queue deploy fails:
 
 1. **The cluster's own gVisor AMI**: `just build-agent-sandbox-ami <cluster>`. The fleet
    selects it by the `Cluster` tag the build records, so clusters sharing a region (all
@@ -433,9 +433,12 @@ Two things live outside the deploy and must exist first, or the merge-queue depl
 2. **The git-proxy credential**, `secret/git-proxy-credentials` in `ai-sandbox` (see
    [Private repositories](#private-repositories-the-git-credential-proxy)). Without it
    git-proxy never starts and `deploy.sh` times out waiting for its rollout.
+3. **The MCP gateway's GitHub App**, `secret/mcp-gateway-github-app` in `ai-sandbox`
+   (`app-id` and `private-key`; see [MCP services](#mcp-services)). Without it the gateway
+   still starts, but the MCP integration test fails on the cluster.
 
-The Bedrock IRSA role, the images (built and pushed to the cluster's Harbor) and the
-sandboxd token are created by `just deploy-module`.
+The Bedrock IRSA role, the images (built and pushed to the cluster's Harbor), the
+sandboxd token and the MCP grant-signing key (`mcp-grant-key`) are created by `just deploy-module`.
 
 ## How a task runs
 
@@ -1072,6 +1075,11 @@ Last, a task file past the 64 KiB body limit, with a token on its last line, is 
 `/run` as `task_file` (with curl, as the multipart request the action's `task-file` builds,
 since the canary uses the action at `main`) to Claude Code (on stdin) and to pi (as an
 attached file); each must return that token.
+Tasks under `osdc-integration-test-mcp-github` and `osdc-integration-test-mcp-github-pi`
+(`mcp_services.github` for `pytorch/pytorch`, toolset `issues`) have Claude Code and pi
+each read issue 1 through the MCP gateway; the check requires, for each, a successful
+`mcp__github__issue_read` in `execution_file` and the issue's title in the report. It runs on every cluster that deploys this module, so each
+needs the `mcp-gateway-github-app` Secret.
 
 ## Limitations (accepted for now, prod included — read before trusting it)
 
