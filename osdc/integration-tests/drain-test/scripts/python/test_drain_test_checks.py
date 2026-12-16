@@ -292,6 +292,23 @@ def test_missing_probe_is_not_a_pass():
         probe_jobs([], "held", 3)
 
 
+def test_partial_probe_match_reports_visible_jobs():
+    jobs = [{"name": "drain-held (1)"}, {"name": "build"}]
+    with pytest.raises(ValueError, match="Expected 3 held jobs, matched 1") as exc:
+        probe_jobs(jobs, "held", 3)
+    assert "prefix 'drain-held' among 2 visible jobs" in str(exc.value)
+    assert "['drain-held (1)', 'build']" in str(exc.value)
+
+
+def test_missing_inflight_probe_limits_visible_name_sample():
+    jobs = [{"name": f"build-{i}"} for i in range(6)]
+    with pytest.raises(ValueError, match="Expected 1 inflight job, matched 0") as exc:
+        probe_jobs(jobs, "inflight", 1)
+    assert "prefix 'drain-inflight' among 6 visible jobs" in str(exc.value)
+    assert "build-4" in str(exc.value)
+    assert "build-5" not in str(exc.value)
+
+
 @pytest.mark.parametrize(
     "jobs",
     [
