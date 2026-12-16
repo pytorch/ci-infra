@@ -131,10 +131,14 @@ def test_a_task_sticks_to_one_gateway_pod():
 
 
 def test_the_grant_key_is_mounted_only_where_grants_are_signed_or_verified():
-    """REQ-002: the gateway verifies grants with it (the dispatcher, which signs them,
-    mounts it too once it does)."""
+    """REQ-002: the dispatcher signs grants with it and the gateway verifies them."""
     mounting = sorted(f.name for f in BASE.glob("*.yaml") if "mcp-grant-key" in f.read_text())
-    assert mounting == ["mcp-gateway.yaml"]
+    assert mounting == ["dispatcher.yaml", "mcp-gateway.yaml"]
+    # Optional for the dispatcher: without the Secret only MCP-granted tasks fail (with
+    # errors.dispatch), not every task the dispatcher would no longer start to run.
+    dispatcher = one("dispatcher.yaml", "Deployment", "sandbox-dispatcher")
+    (key,) = [v for v in dispatcher["spec"]["template"]["spec"]["volumes"] if v["name"] == "mcp-grant-key"]
+    assert key["secret"] == {"secretName": "mcp-grant-key", "optional": True}
     gateway = one("mcp-gateway.yaml", "Deployment", "mcp-gateway")
     (volume,) = [v for v in gateway["spec"]["template"]["spec"]["volumes"] if v["name"] == "mcp-grant-key"]
     assert volume["secret"] == {"secretName": "mcp-grant-key"}

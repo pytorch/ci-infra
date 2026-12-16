@@ -161,7 +161,7 @@ def effects_env(grant) -> str:
     )
 
 
-def task_env(grant, deadline: int) -> dict[str, str]:
+def task_env(grant, deadline: int, mcp_token: str = "") -> dict[str, str]:
     """Every per-task input task.py reads, from the Grant alone — never the request body.
 
     One place, so nothing that starts the task can forget an input.
@@ -173,7 +173,8 @@ def task_env(grant, deadline: int) -> dict[str, str]:
     nothing a caller sends can route a fetch the manifest did not grant.
 
     `deadline` is epoch seconds when the task will be stopped; the agent loop ends early
-    enough to report before it.
+    enough to report before it. `mcp_token` is the task's signed MCP grant (mcp_grant.py),
+    empty without `mcp_services`.
     """
     return {
         # Only for a repo that needs a credential — see PRIVATE_REPOS. A public clone goes
@@ -199,6 +200,11 @@ def task_env(grant, deadline: int) -> dict[str, str]:
         # Empty for the built-in agent, so task.py drops both like the other empties.
         "SANDBOX_HARNESS": "" if grant.harness == "builtin" else grant.harness,
         "SANDBOX_HARNESS_ARGS": json.dumps(list(grant.harness_args)) if grant.harness_args else "",
+        # The MCP services the task may use through the gateway, by name, and the grant it
+        # presents there: no service credential, and useless from any other pod. Both
+        # empty without `mcp_services`.
+        "SANDBOX_MCP_SERVICES": ",".join(s.name for s in grant.mcp_services),
+        "SANDBOX_MCP_TOKEN": mcp_token,
     }
 
 

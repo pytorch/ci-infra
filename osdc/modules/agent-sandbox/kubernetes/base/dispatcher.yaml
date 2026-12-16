@@ -97,6 +97,9 @@ spec:
               value: "http://sandbox-postrun.ai-sandbox.svc.cluster.local:8080"
             - name: POSTRUN_TOKEN_FILE
               value: /var/run/secrets/postrun/token
+            # The key MCP-granted tasks' grants are signed with (mcp_grant.py).
+            - name: MCP_GRANT_KEY_FILE
+              value: /var/run/secrets/mcp-grant/key
             - name: SANDBOXD_TOKEN_FILE
               value: /var/run/secrets/sandboxd/token
             # Also this replica's memory guard: it holds up to 40 MiB of a task's files
@@ -137,6 +140,9 @@ spec:
             - name: postrun-token
               mountPath: /var/run/secrets/postrun
               readOnly: true
+            - name: mcp-grant-key
+              mountPath: /var/run/secrets/mcp-grant
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /healthz
@@ -175,6 +181,12 @@ spec:
         - name: postrun-token
           secret:
             secretName: postrun-token
+        # Optional: without it only MCP-granted tasks fail (errors.dispatch, mcp_grant.py),
+        # not every task. deploy.sh makes it before the dispatcher rolls out.
+        - name: mcp-grant-key
+          secret:
+            secretName: mcp-grant-key
+            optional: true
 
 ---
 # Kept named sandbox-agent: it is the address arc-runners and the canary already use

@@ -1150,9 +1150,23 @@ outside the grant; public repositories stay readable, as with any token.
 
 Both run two replicas behind a disruption budget. Gateway pods share nothing: each
 verifies grants with the `mcp-grant-key` Secret, so any pod serves any task as soon as it
-is up. NetworkPolicy lets task pods reach only the gateway's MCP port, and the gateway alone
-the GitHub server. Two Secrets: `mcp-grant-key` (the grant-signing key, minted by deploy.sh
-like `postrun-token`; the gateway also accepts a `previous-key` in it, so the key can rotate
-without failing running tasks) and `mcp-gateway-github-app` (created by hand per cluster;
-deploy.sh prints the command when it is missing, and the gateway still starts without it).
-Nothing gives tasks grants yet.
+is up, and ClientIP affinity on `mcp-gateway` keeps a task's calls on one pod, so its
+300-call cap, counted per pod, holds. Each pod caps its connections (256, 32 per address)
+and gives a request 60 s to arrive in full. NetworkPolicy lets task pods reach only the
+gateway's MCP port, and the gateway alone the GitHub server. Two Secrets: `mcp-grant-key`
+(the grant-signing key, minted by deploy.sh like `postrun-token` and mounted only by the
+dispatcher and the gateway; the gateway also accepts a `previous-key` in it, so the key can
+rotate without failing running tasks, in the three steps deploy.sh describes) and
+`mcp-gateway-github-app` (created by hand per
+cluster; deploy.sh prints the command when it is missing, and the gateway still starts
+without it).
+
+For a task whose grant has `mcp_services`, the dispatcher signs its grant once the sandbox
+is ready: its task id, pod IP, services (each with its repos, toolsets, access and tool exclusions) and an
+expiry of the task deadline plus the claim grace (`dispatcher/mcp_grant.py`). The task gets
+it as `SANDBOX_MCP_TOKEN`, beside the service names in `SANDBOX_MCP_SERVICES`. The grant is
+no service credential: it opens nothing but the gateway, only from the task's own pod IP,
+until it expires. Before the harness runs, the task checks each granted service with the
+gateway (`GET /<service>/check`); a refusal, or a gateway it cannot reach, stops the task
+with `errors.mcp` and the reason, before any model runs. No harness passes the grant on
+yet.

@@ -11,6 +11,7 @@ dispatcher carried, against the same behaviour, which is what makes the split re
 as a move rather than a rewrite.
 """
 
+import base64
 import dataclasses
 import datetime
 import importlib.util
@@ -33,6 +34,7 @@ import http_api
 import jwt
 import kube
 import manifest
+import mcp_grant
 import oidc
 import pytest
 import sandboxd
@@ -436,6 +438,8 @@ class TestGitProxy:
             "SANDBOX_TRUSTED_FILES",  # repository paths from the manifest, no content
             "SANDBOX_HARNESS",  # the manifest's harness name
             "SANDBOX_HARNESS_ARGS",  # the caller's harness arguments, checked by harness.py
+            "SANDBOX_MCP_SERVICES",  # granted MCP service NAMES; the gateway holds the credentials
+            "SANDBOX_MCP_TOKEN",  # the signed MCP grant: opens only the gateway, only from this pod
             "SANDBOX_REPO",
             "SANDBOX_REF",
             "SANDBOX_TASK",
@@ -515,6 +519,47 @@ class TestPullRequestReview:
         task with, which is the only path production uses."""
         _post(f"{server}/run", {"pr": 42})
         assert fake_k8s["executions"][-1]["env"]["SANDBOX_PR"] == "42"
+
+
+GITHUB_GRANT = (manifest.McpService("github", ("pytorch/pytorch",), ("issues",)),)
+
+
+@pytest.fixture
+def grant_key(tmp_path, monkeypatch):
+    (tmp_path / "key").write_text("k" * 44)
+    monkeypatch.setattr(mcp_grant, "KEY_FILE", str(tmp_path / "key"))
+
+
+def _grant_doc(token):
+    """The signed grant's payload (dispatcher/test_mcp_grant.py checks its signature)."""
+    _, payload, _ = token.split(".")
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+class TestMcpGrant:
+    def test_a_granted_task_gets_a_grant_for_its_pod_and_deadline(self, grant_key, fake_k8s):
+        grant = dataclasses.replace(a_grant(), mcp_services=GITHUB_GRANT, deadline_s=600)
+        started = time.time()
+        _, errors, _ = tasks._run_to_completion("abc123abc123", grant)
+        assert errors == {}
+        env = fake_k8s["executions"][0]["env"]
+        assert env["SANDBOX_MCP_SERVICES"] == "github"
+        doc = _grant_doc(env["SANDBOX_MCP_TOKEN"])
+        assert (doc["task_id"], doc["pod_ip"], list(doc["services"])) == ("abc123abc123", "fd00::42", ["github"])
+        assert abs(doc["expires_at"] - (started + 600 + kube.CLAIM_GRACE_S)) <= 3
+
+    def test_no_grant_key_fails_the_task_before_it_runs(self, tmp_path, monkeypatch, fake_k8s):
+        monkeypatch.setattr(mcp_grant, "KEY_FILE", str(tmp_path / "missing"))
+        grant = dataclasses.replace(a_grant(), mcp_services=GITHUB_GRANT)
+        result, errors, _ = tasks._run_to_completion("abc123abc123", grant)
+        assert result == {}
+        assert errors["dispatch"].startswith("MCP grant: no MCP grant key")
+        assert fake_k8s["executions"] == []
+
+    def test_no_mcp_services_no_grant(self, fake_k8s):
+        tasks._run_to_completion("abc123abc123", a_grant())
+        env = fake_k8s["executions"][0]["env"]
+        assert (env["SANDBOX_MCP_SERVICES"], env["SANDBOX_MCP_TOKEN"]) == ("", "")
 
 
 class TestRunToCompletion:

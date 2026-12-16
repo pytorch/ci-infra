@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import effects
 import handoff
 import kube
+import mcp_grant
 import outputs
 import sandboxd
 import sandboxd_files
@@ -98,6 +99,16 @@ def _run_to_completion(
             else:
                 time.sleep(POLL_INTERVAL_S)
 
+        # The grant the task presents to the MCP gateway, bound to this pod's IP now that
+        # it is known, and good until the claim's own end (mcp_grant.py).
+        mcp_token = ""
+        if grant.mcp_services:
+            expires_at = int(time.time() + (deadline - time.monotonic())) + kube.CLAIM_GRACE_S
+            try:
+                mcp_token = mcp_grant.sign(task_id, pod_ip, grant.mcp_services, expires_at)
+            except mcp_grant.GrantError as exc:
+                return {}, {"dispatch": f"MCP grant: {exc}"}, []
+
         # Before the task starts, through sandboxd's file API: the task reads them as files,
         # never as env, so they are not bound by env limits or visible in the process list.
         for f in inputs:
@@ -112,7 +123,7 @@ def _run_to_completion(
             pod_ip,
             command=TASK_COMMAND,
             # Epoch seconds when sandboxd stops the task.
-            env=kube.task_env(grant, int(time.time()) + remaining),
+            env=kube.task_env(grant, int(time.time()) + remaining, mcp_token),
             cwd=TASK_CWD,
             time_limit_s=remaining,
             stdout_limit=kube.MAX_RESULT_BYTES,

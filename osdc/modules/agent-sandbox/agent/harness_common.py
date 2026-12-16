@@ -11,6 +11,8 @@ import json
 import os
 import signal
 import subprocess
+import urllib.error
+import urllib.request
 
 # The final text and the structured output in the task result, each measured as the JSON
 # task.py prints (escapes included). The full run is in execution.json; this keeps the
@@ -63,3 +65,39 @@ def wait_or_stop(proc: subprocess.Popen, time_limit_s: float) -> bool:
         except subprocess.TimeoutExpired:
             continue
     return True
+
+
+# The MCP gateway (mcp-gateway/gateway.py): where a task reaches the MCP services its
+# manifest grants, presenting the grant the dispatcher signed for it (SANDBOX_MCP_TOKEN).
+MCP_GATEWAY_URL = os.environ.get("MCP_GATEWAY_URL", "http://mcp-gateway.ai-sandbox.svc.cluster.local:8080")
+MCP_CHECK_TIMEOUT_S = 30
+
+
+class McpUnavailable(Exception):
+    """A granted MCP service cannot be used; the message is the gateway's reason."""
+
+
+def check_mcp(services: tuple[str, ...], token: str) -> None:
+    """Ask the gateway whether each granted service can be used with the task's grant,
+    before any model runs. McpUnavailable with the reason when one cannot."""
+    if not token:
+        raise McpUnavailable("no MCP grant (SANDBOX_MCP_TOKEN) for the granted services")
+    # In-cluster: never through a proxy, whatever the environment says.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for service in services:
+        # An http URL this module builds, never one the task supplies.
+        request = urllib.request.Request(  # noqa: S310
+            f"{MCP_GATEWAY_URL}/{service}/check", headers={"Authorization": f"Bearer {token}"}
+        )
+        try:
+            with opener.open(request, timeout=MCP_CHECK_TIMEOUT_S):
+                pass
+        except urllib.error.HTTPError as exc:
+            try:
+                reason = json.loads(exc.read() or b"{}").get("error") or ""
+            except (ValueError, AttributeError):
+                reason = ""
+            reason = reason or f"the MCP gateway answered {exc.code}"
+            raise McpUnavailable(reason if reason.startswith(f"{service}: ") else f"{service}: {reason}") from None
+        except (urllib.error.URLError, OSError) as exc:
+            raise McpUnavailable(f"{service}: the MCP gateway is unreachable ({getattr(exc, 'reason', exc)})") from None

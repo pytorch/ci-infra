@@ -1,11 +1,16 @@
 """Tests for harness_common: the result limits and process handling every harness shares."""
 
 import json
+import socket
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import ClassVar
 
 import harness_common
+import pytest
 
 
 def test_a_short_report_is_kept_whole():
@@ -89,3 +94,66 @@ def test_a_process_that_exits_as_it_is_stopped_is_not_an_error(monkeypatch):
 
     monkeypatch.setattr(harness_common.os, "killpg", gone)
     assert harness_common.wait_or_stop(proc, 0) is True
+
+
+# --- The MCP check -----------------------------------------------------------------------
+
+
+class _FakeGateway(BaseHTTPRequestHandler):
+    seen: ClassVar[list] = []
+    answer: ClassVar[tuple] = (204, None)
+
+    def do_GET(self):
+        _FakeGateway.seen.append((self.path, self.headers.get("Authorization")))
+        code, doc = _FakeGateway.answer
+        body = json.dumps(doc).encode() if doc is not None else b""
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    _FakeGateway.seen, _FakeGateway.answer = [], (204, None)
+    server = HTTPServer(("127.0.0.1", 0), _FakeGateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(harness_common, "MCP_GATEWAY_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    yield _FakeGateway
+    server.shutdown()
+    server.server_close()
+
+
+def test_each_granted_service_is_checked_with_the_tasks_grant(gateway):
+    harness_common.check_mcp(("github", "grafana"), "v1.grant.sig")
+    assert gateway.seen == [("/github/check", "Bearer v1.grant.sig"), ("/grafana/check", "Bearer v1.grant.sig")]
+
+
+def test_a_refused_check_carries_the_gateways_reason(gateway):
+    gateway.answer = (422, {"error": "github: the GitHub App is not installed on a/b"})
+    with pytest.raises(harness_common.McpUnavailable, match=r"^github: the GitHub App is not installed on a/b$"):
+        harness_common.check_mcp(("github",), "v1.grant.sig")
+
+
+def test_a_refused_grant_names_the_service(gateway):
+    gateway.answer = (403, {"error": "no valid MCP grant for this address"})
+    with pytest.raises(harness_common.McpUnavailable, match=r"^github: no valid MCP grant for this address$"):
+        harness_common.check_mcp(("github",), "v1.grant.sig")
+
+
+def test_an_unreachable_gateway_is_unavailable(monkeypatch):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setattr(harness_common, "MCP_GATEWAY_URL", f"http://127.0.0.1:{port}")
+    with pytest.raises(harness_common.McpUnavailable, match="unreachable"):
+        harness_common.check_mcp(("github",), "v1.grant.sig")
+
+
+def test_no_grant_is_unavailable(gateway):
+    with pytest.raises(harness_common.McpUnavailable, match="no MCP grant"):
+        harness_common.check_mcp(("github",), "")
+    assert gateway.seen == []
