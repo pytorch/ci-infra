@@ -1,0 +1,19 @@
+# The pi harness in this module's integration test: `test-agent-sandbox` in
+# osdc/integration-tests/workflows/integration-test.yaml.tpl runs one task under it, so pi is
+# proven end to end in the task pod: it reads the checkout, reaches Bedrock through the sigv4
+# proxy, and returns a structured output through --result-schema. Same client as
+# osdc-integration-test; the model is the dispatcher's default.
+name: osdc-integration-test-pi
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch-canary
+      repository_id: "398371105"
+      repository_owner_id: "21003710"
+  triggers: [pull_request]
+  workflows: [.github/workflows/integration-test.yaml]
+sandbox:
+  repos: [pytorch/pytorch]
+  harness: pi
+  # No shell: it could reach every repository git-proxy serves (docs/harness-denied-flags.md).
+  harness_args: [--exclude-tools, bash]
