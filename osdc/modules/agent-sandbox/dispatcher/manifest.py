@@ -67,13 +67,22 @@ MAX_DEADLINE_S = 2100
 HARNESSES = frozenset({"builtin", "claude-code", "pi"})
 # MCP services a manifest may grant (sandbox.mcp_services), each with the toolsets its
 # server is deployed with: a grant may name only those (github: github-mcp-server.yaml's
-# --toolsets). They reach a task only through the MCP gateway (mcp-gateway/).
-MCP_SERVICES = {"github": frozenset({"issues", "pull_requests", "repos"})}
+# --toolsets). clickhouse has none: run_query takes any SQL, so what limits it is the
+# ClickHouse role each call runs with, for the databases its grant's tables name (below).
+# They reach a task only through the MCP gateway (mcp-gateway/).
+MCP_SERVICES = {"github": frozenset({"issues", "pull_requests", "repos"}), "clickhouse": frozenset()}
 # Each service's grant fields: (the keys its grant may carry, the keys it must). A field is
 # there only if something enforces it (docs/adding-an-mcp-service.md, step 4).
 MCP_GRANT_FIELDS = {
     "github": (frozenset({"repos", "toolsets", "access", "exclude_tools"}), frozenset({"repos", "toolsets"})),
+    "clickhouse": (frozenset({"access", "tables"}), frozenset({"tables"})),
 }
+# The databases a clickhouse grant may name, each as `<database>.*`: those of
+# clickhouse/grants.sql, which has one ClickHouse role per set of them (roles.sql). The
+# gateway sends a grant's tables to the server, which runs each call with that set's role,
+# so ClickHouse refuses every other table. Required: a grant reads nothing until it names
+# them. Single tables are not accepted.
+CLICKHOUSE_DATABASES = frozenset({"benchmark", "ci", "default", "infra_metrics", "materialized_views"})
 # The access a grant may ask for (sandbox.mcp_services.<name>.access), the default first.
 # Each service maps it to its own credential (github: the token's permissions for the
 # granted toolsets). Read only for now: write needs its own design (a server without
@@ -132,6 +141,8 @@ class McpService:
     # gateway on every call (github-mcp-server's X-MCP-Exclude-Tools), so a task with a
     # shell cannot call one directly either.
     exclude_tools: tuple[str, ...] = ()
+    # The databases a clickhouse grant reads, as `<database>.*` (CLICKHOUSE_DATABASES).
+    tables: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -273,8 +284,8 @@ def _mcp_services(value, where: str, harness: str) -> tuple[McpService, ...]:
     """sandbox.mcp_services: a mapping of service name to its grant, with the fields that
     service defines (MCP_GRANT_FIELDS). Every service known, its toolsets within its
     ceiling, its access one of MCP_ACCESS (read when omitted), its repos one owner's (a
-    GitHub App token covers one installation, that is one owner), and its exclude_tools,
-    when given, tool names."""
+    GitHub App token covers one installation, that is one owner), its exclude_tools,
+    when given, tool names, and its tables whole databases of CLICKHOUSE_DATABASES."""
     if not isinstance(value, dict) or not value:
         raise ManifestError(f"{where}: expected a mapping of service name to its grant")
     if harness not in MCP_HARNESSES:
@@ -308,7 +319,15 @@ def _mcp_services(value, where: str, harness: str) -> tuple[McpService, ...]:
             excluded = tuple(_string_list(region["exclude_tools"], f"{where}.{name}.exclude_tools", MCP_TOOL_RE))
             if len(excluded) > MAX_MCP_EXCLUDED_TOOLS:
                 raise ManifestError(f"{where}.{name}.exclude_tools: at most {MAX_MCP_EXCLUDED_TOOLS} tools")
-        services.append(McpService(name, tuple(repos), tuple(toolsets), access, excluded))
+        tables: list[str] = []
+        if "tables" in region:
+            tables = _string_list(region["tables"], f"{where}.{name}.tables")
+            unknown = sorted(t for t in tables if not (t.endswith(".*") and t[:-2] in CLICKHOUSE_DATABASES))
+            if unknown:
+                raise ManifestError(
+                    f"{where}.{name}.tables: {unknown} not among the granted databases {sorted(CLICKHOUSE_DATABASES)}"
+                )
+        services.append(McpService(name, tuple(repos), tuple(toolsets), access, excluded, tuple(tables)))
     return tuple(services)
 
 

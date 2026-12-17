@@ -663,3 +663,73 @@ def test_every_header_from_the_grant_names_a_grant_field():
         for value in headers.values():
             if isinstance(value, gateway.GrantField):
                 assert value in fields, value
+
+
+# --- ClickHouse: the SQL is logged ---------------------------------------------------------
+
+
+@pytest.fixture
+def clickhouse(start):
+    """A gateway serving clickhouse at /mcp on the fake upstream, beside the fixture's."""
+    upstream = start().upstream_port
+    mcp = gateway.server({"clickhouse": (f"http://[::1]:{upstream}/mcp", FakeCredentials())}, 0, host="::1")
+    threading.Thread(target=mcp.serve_forever, daemon=True).start()
+    yield Gateway(mcp.server_address[1], None, upstream)
+    mcp.shutdown()
+    mcp.server_close()
+
+
+CLICKHOUSE = {"clickhouse": {"access": "read", "tables": ["default.*", "ci.*"]}}
+
+
+def _query(clickhouse, query, headers=None):
+    body = {**CALL, "params": {"name": "run_query", "arguments": {"query": query}}}
+    return clickhouse.call("/clickhouse/mcp", body=body, token=grant(CLICKHOUSE), headers=headers)
+
+
+def test_a_clickhouse_call_carries_the_databases_its_grant_names(clickhouse):
+    """The server runs the call with the role for these databases; a task's own copy of the
+    header never reaches it."""
+    assert _query(clickhouse, "SELECT 1", headers={"X-ClickHouse-Tables": "misc.*"})[0] == 200
+    ((_, _, sent, _),) = Upstream.seen
+    assert [v for k, v in sent.items() if k.lower() == "x-clickhouse-tables"] == ["default.*,ci.*"]
+
+
+def _logged(capsys):
+    (line,) = [json.loads(x) for x in capsys.readouterr().out.splitlines() if '"service"' in x]
+    return line
+
+
+def test_a_clickhouse_query_is_logged_with_its_task(clickhouse, capsys):
+    """Every task queries as one ClickHouse user, so the gateway's line says whose query it was."""
+    capsys.readouterr()
+    assert _query(clickhouse, "SELECT 1")[0] == 200
+    line = _logged(capsys)
+    assert (line["task_id"], line["service"], line["tool"]) == (TASK, "clickhouse", "run_query")
+    assert (line["sql"], line["sql_truncated"]) == ("SELECT 1", False)
+    ((_, path, sent, _),) = Upstream.seen
+    assert path == "/mcp"
+    assert not {k.lower() for k in sent if k.lower().startswith("x-mcp-")}
+
+
+def test_a_long_query_is_cut_in_the_log(clickhouse, capsys):
+    capsys.readouterr()
+    query = "SELECT " + "x" * gateway.MAX_LOGGED_SQL
+    _query(clickhouse, query)
+    line = _logged(capsys)
+    assert line["sql"] == query[: gateway.MAX_LOGGED_SQL]
+    assert line["sql_truncated"] is True
+
+
+@pytest.mark.parametrize(
+    ("service", "tool", "arguments"),
+    [
+        ("github", "run_query", {"query": "SELECT 1"}),
+        ("clickhouse", "list_tables", {"database": "default"}),
+        ("clickhouse", "run_query", {"query": 1}),
+        ("clickhouse", "run_query", "SELECT 1"),
+    ],
+)
+def test_only_a_clickhouse_querys_sql_is_logged(service, tool, arguments):
+    body = json.dumps({**CALL, "params": {"name": tool, "arguments": arguments}}).encode()
+    assert gateway._sql(service, tool, body) == {}

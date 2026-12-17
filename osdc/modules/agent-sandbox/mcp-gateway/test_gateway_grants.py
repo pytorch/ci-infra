@@ -138,3 +138,35 @@ def test_another_services_grant_is_its_access_alone():
 @pytest.mark.parametrize("value", [{"access": "write"}, ["read"]])
 def test_another_services_grant_without_read_access_is_refused(value):
     assert verify(sign(doc(services={"demo": value})), [KEY], "2600:1f18::5", now=100) is None
+
+
+# --- ClickHouse's grant names the databases a task reads ---------------------------------
+
+
+def test_a_clickhouse_grant_carries_its_databases():
+    services = {"clickhouse": {"access": "read", "tables": ["default.*", "ci.*"]}}
+    grant = verify(sign(doc(services=services)), [KEY], "2600:1f18::5", now=100)
+    assert grant.services == {"clickhouse": ServiceGrant(tables=("default.*", "ci.*"))}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"access": "read"},
+        {"tables": []},
+        {"tables": "default.*"},
+        {"tables": [1]},
+        {"tables": ["ci.*"], "access": "write"},
+    ],
+)
+def test_a_clickhouse_grant_without_valid_tables_is_refused(value):
+    """A grant signed before tables existed, or one the dispatcher should never have
+    signed, opens nothing rather than reaching the server without its databases."""
+    assert verify(sign(doc(services={"clickhouse": value})), [KEY], "2600:1f18::5", now=100) is None
+
+
+def test_the_tables_format_is_the_dispatchers_to_check():
+    """The grant is signed, so its tables are what dispatcher/manifest.py accepted."""
+    services = {"clickhouse": {"tables": ["default.workflow_job"]}}
+    grant = verify(sign(doc(services=services)), [KEY], "2600:1f18::5", now=100)
+    assert grant.services == {"clickhouse": ServiceGrant(tables=("default.workflow_job",))}

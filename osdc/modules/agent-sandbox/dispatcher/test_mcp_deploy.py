@@ -83,11 +83,12 @@ def test_only_tasks_reach_the_gateway():
     assert [p["port"] for p in rule["ports"]] == [8080]
 
 
-def test_the_gateway_reaches_the_server_and_github_only():
+def test_the_gateway_reaches_the_servers_and_github_only():
     rules = policy("mcp-gateway-egress")["spec"]["egress"]
     text = yaml.safe_dump(rules)
     assert "github-mcp-server" in text
-    assert sorted({p["port"] for r in rules for p in r["ports"]}) == [53, 443, 8082]
+    assert "clickhouse-mcp-server" in text
+    assert sorted({p["port"] for r in rules for p in r["ports"]}) == [53, 443, 8082, 8083]
 
 
 def test_the_app_secret_is_optional_and_only_the_gateway_mounts_it():
@@ -295,3 +296,23 @@ def test_kustomize_and_deploy_include_the_clickhouse_server():
     assert "kubectl create secret generic clickhouse-mcp-token" in deploy
     assert "secret/clickhouse-mcp-server is missing" in deploy
     assert "rollout status deployment/clickhouse-mcp-server" in deploy
+
+
+def test_only_the_server_and_the_gateway_read_the_clickhouse_caller_token():
+    """No task pod can read the token the server requires."""
+    readers = sorted(
+        f.name
+        for f in BASE.glob("*.yaml")
+        if f.name != "kustomization.yaml"
+        and any(ref.get("name") == "clickhouse-mcp-token" for d in docs(f.name) for ref in _secret_refs(d))
+    )
+    assert readers == ["clickhouse-mcp-server.yaml", "mcp-gateway.yaml"]
+    gateway = one("mcp-gateway.yaml", "Deployment", "mcp-gateway")
+    (volume,) = [v for v in gateway["spec"]["template"]["spec"]["volumes"] if v["name"] == "clickhouse-mcp-token"]
+    assert volume["secret"] == {"secretName": "clickhouse-mcp-token", "optional": True}
+    env = {e["name"]: e["value"] for e in container(gateway)["env"]}
+    (mount,) = [m for m in container(gateway)["volumeMounts"] if m["name"] == "clickhouse-mcp-token"]
+    assert env["CLICKHOUSE_TOKEN_DIR"] == mount["mountPath"]
+    service = one("clickhouse-mcp-server.yaml", "Service", "clickhouse-mcp-server")
+    port = service["spec"]["ports"][0]["port"]
+    assert env["CLICKHOUSE_MCP_URL"] == f"http://clickhouse-mcp-server.ai-sandbox.svc.cluster.local:{port}/mcp"

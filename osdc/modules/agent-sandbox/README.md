@@ -210,10 +210,14 @@ sandbox:
   #     toolsets: [issues, pull_requests, repos] # within the service's ceiling
   #     access: read                            # optional: read (the default, and the only one for now)
   #     exclude_tools: [search_issues]          # optional: tools the service must neither offer nor run
+  #   clickhouse:
+  #     tables: [default.*, materialized_views.*] # whole databases of clickhouse/grants.sql
+  #     access: read                            # optional: read (the default)
 ```
 
 `sandbox.mcp_services` grants MCP services, which tasks reach through the MCP gateway
-with no credential in the pod. `github` is the only service; its toolsets must be within
+with no credential in the pod. The services are `github` and `clickhouse`. `repos`,
+`toolsets` and `exclude_tools` are GitHub's: its toolsets must be within
 the ceiling its server is deployed with (`issues`, `pull_requests`, `repos`), and its
 repositories must share one owner, because a GitHub App token covers one installation.
 `access` is what the service's credential may do with the granted toolsets: `read`, the
@@ -221,7 +225,9 @@ default and the only value accepted until write access has a design of its own.
 `exclude_tools` removes tools of the granted toolsets (tools only: the `repos` toolset also
 serves files as `repo://` resources, which it does not cover): the gateway sends them to the
 server on every call, which then neither lists nor runs them, so even a task with a shell
-cannot call one. A
+cannot call one. A `clickhouse` grant must name `tables`, whole databases of
+`clickhouse/grants.sql` as `<database>.*`; ClickHouse refuses every other table to the task
+([MCP services](#mcp-services)). A
 grant is refused for a harness that does not configure MCP (claude-code and pi do;
 `builtin` never will) rather than ignored.
 
@@ -1168,7 +1174,7 @@ needs the `mcp-gateway-github-app` Secret.
 
 ## MCP services
 
-Secret-backed data sources (GitHub now; ClickHouse, Grafana and CloudWatch next) are
+Secret-backed data sources (GitHub and ClickHouse now; Grafana and CloudWatch next) are
 exposed as **vetted MCP servers** behind one gateway, the only way a task reaches them,
 that holds their credentials (or, for a server that keeps its own, the token it requires
 of callers) while the servers expose only read-only tools — the same principle as the
@@ -1177,15 +1183,17 @@ proxies, at a finer grain than a whole-host allowlist. To add one, follow
 
 The gateway for them is `mcp-gateway/` (Deployment `mcp-gateway`), in front of GitHub's
 official MCP server (`github-mcp-server.yaml`: v2.3.0 pinned by digest, `--read-only`, and
-`--toolsets issues,pull_requests,repos`, the ceiling grants must fit in). A task reaches a
+`--toolsets issues,pull_requests,repos`, the ceiling grants must fit in) and ClickHouse's
+(`clickhouse-mcp-server.yaml`: 0.10.0 pinned by digest, writes off). A task reaches a
 service at `/<service>/mcp` on it, with the grant the dispatcher signed for it (its task id,
 pod IP, granted services and expiry) as `Authorization: Bearer`. It serves a request only if
 that grant's signature checks, the request comes from the grant's pod IP, the grant has not
 expired and it grants the service (403 otherwise, before the body is read). It replaces
-every header the task sent but the protocol's own with the service's credential and the
-grant's toolsets and tool exclusions, and forwards the call. `GET /<service>/check` tells a task, before its
+every header the task sent but the protocol's own with the service's credential and, for
+GitHub, the grant's toolsets and tool exclusions, for ClickHouse, its tables, and forwards the call. `GET /<service>/check` tells a task, before its
 harness runs, whether the service's credential can be had for its grant. Each call is
-logged with its task, and a task stops at 300 calls. A request carries one JSON-RPC
+logged with its task (a ClickHouse query with its SQL, cut to 4096 characters), and a task
+stops at 300 calls. A request carries one JSON-RPC
 message (400 otherwise), so a batch cannot pass many calls as one.
 
 For `github`, the credential is a GitHub App's installation token (Secret
@@ -1198,21 +1206,41 @@ repository the App is not installed on fails the check with GitHub's reason) and
 before it expires, so GitHub itself refuses writes, and reads of private repositories
 outside the grant; public repositories stay readable, as with any token.
 
-Both run two replicas behind a disruption budget. Gateway pods share nothing: each
+For `clickhouse`, the server queries HUD's ClickHouse as `agent_sandbox_mcp`, a user made by
+hand from [clickhouse/](clickhouse/README.md): `SELECT` on 50 reviewed tables, read-only,
+resource limits a query cannot change, and an hourly quota. Its host and password are in
+Secret `clickhouse-mcp-server`, read only by the server; the gateway
+sends the server's caller token (Secret `clickhouse-mcp-token`, minted by deploy.sh and
+read only by the two of them). A grant names the databases its task may read
+(`tables: [default.*, ci.*]`); the gateway sends them as `X-ClickHouse-Tables`, and the
+server runs each call with the user's ClickHouse role for exactly those databases
+(`clickhouse/roles.sql`), so ClickHouse refuses every other table, whatever SQL `run_query`
+is given. Its
+tools are `mcp__clickhouse__run_query`, `mcp__clickhouse__list_databases` and
+`mcp__clickhouse__list_tables`.
+
+The gateway and both servers run two replicas behind a disruption budget. Neither server keeps
+an MCP session between calls (GitHub's by design, ClickHouse's with
+`FASTMCP_STATELESS_HTTP=true`), so either replica serves any call, also after a restart.
+One exception: ClickHouse's `list_tables` page tokens live in the pod that issued them, so
+ClientIP affinity keeps a gateway pod on one server pod, and a listing that loses its pod
+restarts at page one.
+Gateway pods share nothing: each
 verifies grants with the `mcp-grant-key` Secret, so any pod serves any task as soon as it
 is up, and ClientIP affinity on `mcp-gateway` keeps a task's calls on one pod, so its
 300-call cap, counted per pod, holds. Each pod caps its connections (256, 32 per address)
 and gives a request 60 s to arrive in full. NetworkPolicy lets task pods reach only the
-gateway's MCP port, and the gateway alone the GitHub server. Two Secrets: `mcp-grant-key`
+gateway's MCP port, and the gateway alone the servers. The gateway's Secrets: `mcp-grant-key`
 (the grant-signing key, minted by deploy.sh like `postrun-token` and mounted only by the
 dispatcher and the gateway; the gateway also accepts a `previous-key` in it, so the key can
 rotate without failing running tasks, in the three steps deploy.sh describes) and
 `mcp-gateway-github-app` (created by hand per
 cluster; deploy.sh prints the command when it is missing, and the gateway still starts
-without it).
+without it), and `clickhouse-mcp-token` (minted by deploy.sh).
 
 For a task whose grant has `mcp_services`, the dispatcher signs its grant once the sandbox
-is ready: its task id, pod IP, services (each with its repos, toolsets, access and tool exclusions) and an
+is ready: its task id, pod IP, services (each with the fields its service defines: GitHub's
+repos, toolsets, access and tool exclusions, ClickHouse's access and tables) and an
 expiry of the task deadline plus the claim grace (`dispatcher/mcp_grant.py`). The task gets
 it as `SANDBOX_MCP_TOKEN`, beside the service names in `SANDBOX_MCP_SERVICES`. The grant is
 no service credential: it opens nothing but the gateway, only from the task's own pod IP,

@@ -39,13 +39,15 @@ TOOL_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 class ServiceGrant:
     """What one granted service may reach: the repositories its credential is minted for,
     the toolsets the gateway allows, and the access its credential carries for them. Only
-    GitHub's grant has repositories and toolsets; another service's is its access alone."""
+    GitHub's grant has repositories and toolsets, and ClickHouse's the databases its calls
+    read (sent as X-ClickHouse-Tables); another service's is its access alone."""
 
     repos: tuple[str, ...] = ()
     toolsets: tuple[str, ...] = ()
     access: str = "read"
     # Tools the service must not offer or run (sent as X-MCP-Exclude-Tools).
     exclude_tools: tuple[str, ...] = ()
+    tables: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,13 @@ def _access(name: str, value: dict) -> str:
 
 
 def _service(name: str, value) -> ServiceGrant:
+    if name == "clickhouse":
+        tables = value.get("tables") if isinstance(value, dict) else None
+        # Required, as the manifest requires it: without it the server has no role to run
+        # a call with. Their format is dispatcher/manifest.py's to check (the grant is signed).
+        if not (isinstance(tables, list) and tables) or not all(isinstance(t, str) for t in tables):
+            raise ValueError(f"{name}: tables must be a non-empty list of strings")
+        return ServiceGrant(access=_access(name, value), tables=tuple(tables))
     if name != "github":
         if not isinstance(value, dict):
             raise ValueError(f"{name}: a service's grant is a JSON object")

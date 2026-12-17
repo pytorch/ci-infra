@@ -1,13 +1,16 @@
 # Adding an MCP service
 
-An MCP service is how a sandbox task reads a credential-backed system (GitHub today;
-ClickHouse and Grafana next) without a credential in its pod. The task calls the MCP
+An MCP service is how a sandbox task reads a credential-backed system (GitHub and
+ClickHouse today; Grafana next) without a credential in its pod. The task calls the MCP
 gateway at `/<service>/mcp` with the grant the dispatcher signed for it; the gateway
 verifies the grant, attaches the service's credential and forwards the call to the
 service's MCP server, which runs read-only. This
 guide lists every step to add one, with the file to change and the rule each step keeps.
 GitHub is the worked example throughout: `kubernetes/base/github-mcp-server.yaml`,
-`mcp-gateway/github_app.py`, and the `github` entries below.
+`mcp-gateway/github_app.py`, and the `github` entries below. ClickHouse's
+(`kubernetes/base/clickhouse-mcp-server.yaml`, `mcp-gateway/clickhouse_token.py`, the
+`clickhouse` entries) is the example of a server that keeps its own
+credential.
 
 The rules all come from one contract: no service credential ever reaches a task pod (its
 signed grant opens only the gateway, only from its own IP);
@@ -52,7 +55,8 @@ reason) or `NotConfigured` (no credential on this cluster); `header(grant)` retu
 but the protocol's own, so a credential can only come from here.
 
 A server that keeps its upstream credential in its own Secret must still authenticate its
-caller: the gateway holds a random token in its Secret, `header()` returns `Bearer <token>`,
+caller: the gateway holds a random token in its Secret (ClickHouse's `clickhouse-mcp-token`,
+minted by deploy.sh), `header()` returns `Bearer <token>`,
 and the server requires the same token. Never run one with caller auth off: its pods hold a
 working credential, and NetworkPolicy here is best-effort only (`networkpolicy.yaml`).
 
@@ -73,12 +77,12 @@ refuses a grant with a field outside its service's, or missing one it requires, 
 `McpService` leaves a field the service does not define empty. A field that needs more
 than a list of strings (GitHub's `repos` as one owner's repositories) gets its check in
 `_mcp_services()`. The gateway (`_service()` in `mcp-gateway/gateway_grants.py`) reads
-GitHub's `repos`, `toolsets` and `exclude_tools` and only the `access` of any other
-service; a new field it must act on goes there too.
+GitHub's `repos`, `toolsets` and `exclude_tools`, ClickHouse's `tables`, and only the
+`access` of any other service; a new field it must act on goes there too.
 
 Each field must be enforced: by the credential (GitHub's token is minted for the grant's
 repositories), by a narrowing the server applies per request (GitHub's `X-MCP-Toolsets`
-and `X-MCP-Exclude-Tools`),
+and `X-MCP-Exclude-Tools`, ClickHouse's `X-ClickHouse-Tables`),
 or by the gateway. A field nothing enforces limits nothing. Tests in
 `dispatcher/test_manifest.py`: a grant loads, and an unknown field, a value outside the
 ceiling and an empty list are refused. Tie the ceiling to the server's flags with a test,

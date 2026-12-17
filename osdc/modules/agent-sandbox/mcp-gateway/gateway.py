@@ -9,16 +9,18 @@ the grant's pod IP, the grant has not expired, and it grants that service. A POS
 be one JSON-RPC message, or the answer is 400: a batch would pass many calls as one. For a
 granted call it drops every header the caller sent but a few protocol ones (the grant
 included), adds the service's credential and its headers from the grant (UPSTREAM_HEADERS),
-and forwards the call to the service's root.
+and forwards the call to the service's URL.
 
 `GET /<service>/check` answers whether the service's credential can be had for the grant
 (204, or the reason), so a task finds out before its harness runs. One listener, :8080,
 reachable from task pods only (NetworkPolicy mcp-gateway-ingress).
 
 Each call is logged as one JSON line (task, service, JSON-RPC method, tool, status,
-outcome, duration; never arguments or results), whatever happens to it, and a task past
-MCP_CALL_CAP calls gets 429, so one task cannot spend a credential's budget that every task
-shares.
+outcome, duration; never results, and no arguments but a ClickHouse query's SQL, LOGGED_SQL),
+whatever happens to it, and a task past
+MCP_CALL_CAP calls gets 429. The cap counts calls, not their cost: for ClickHouse, whose
+hourly quota every task shares (clickhouse/user.sql), one task's calls can still use up
+the quota.
 """
 
 from __future__ import annotations
@@ -32,8 +34,9 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
+import clickhouse_token
 import github_app
 from gateway_credentials import Credentials, NotConfigured, Refused
 from gateway_grants import Calls, Grant, ServiceGrant, verify
@@ -48,6 +51,14 @@ GRANT_KEY_DIR = os.environ.get("GRANT_KEY_DIR", "/var/run/secrets/mcp-grant")
 GRANT_KEY_FILES = ("key", "previous-key")
 MCP_CALL_CAP = int(os.environ.get("MCP_CALL_CAP", "300"))
 GITHUB_MCP_URL = os.environ.get("GITHUB_MCP_URL", "http://github-mcp-server.ai-sandbox.svc.cluster.local:8082/")
+CLICKHOUSE_MCP_URL = os.environ.get(
+    "CLICKHOUSE_MCP_URL", "http://clickhouse-mcp-server.ai-sandbox.svc.cluster.local:8083/mcp"
+)
+# The tool calls whose SQL is logged, by (service, tool): the argument that holds it.
+# Every task queries as the same ClickHouse user (clickhouse/user.sql), so this is the only
+# record of which task ran which query. Cut to MAX_LOGGED_SQL characters.
+LOGGED_SQL = {("clickhouse", "run_query"): "query"}
+MAX_LOGGED_SQL = 4096
 MAX_BODY_BYTES = 1024 * 1024
 UPSTREAM_TIMEOUT_S = 60
 CLIENT_TIMEOUT_S = 30
@@ -127,7 +138,22 @@ UPSTREAM_HEADERS: dict[str, dict[str, str]] = {
         "X-MCP-Exclude-Tools": GrantField("exclude_tools"),
         "X-MCP-Readonly": "true",
     },
+    # The databases the task may read; the server runs each call with their ClickHouse role.
+    "clickhouse": {"X-ClickHouse-Tables": GrantField("tables")},
 }
+
+
+def _sql(service: str, tool: str, body: bytes) -> dict[str, str | bool]:
+    """The call's SQL for the log when LOGGED_SQL names its tool, cut to MAX_LOGGED_SQL
+    characters; empty otherwise, or when the argument is not a string."""
+    argument = LOGGED_SQL.get((service, tool))
+    if argument is None:
+        return {}
+    arguments = json.loads(body).get("params", {}).get("arguments")
+    sql = arguments.get(argument) if isinstance(arguments, dict) else None
+    if not isinstance(sql, str):
+        return {}
+    return {"sql": sql[:MAX_LOGGED_SQL], "sql_truncated": len(sql) > MAX_LOGGED_SQL}
 
 
 class McpHandler(BaseHTTPRequestHandler):
@@ -232,6 +258,7 @@ class McpHandler(BaseHTTPRequestHandler):
         self._request_read()
         rpc = _rpc(body) if self.command == "POST" else (self.command, "")
         method, tool = rpc or ("", "")
+        sql = _sql(name, tool, body) if tool else {}
         # Set as the answer is decided, so the line below records the call whatever happens
         # after: the task hanging up, or an error nothing here expected.
         self.status, self.outcome = 0, "ok"
@@ -253,6 +280,7 @@ class McpHandler(BaseHTTPRequestHandler):
                 status=self.status,
                 outcome=self.outcome,
                 duration_ms=int((time.monotonic() - started) * 1000),
+                **sql,
             )
 
     def _check(self, task: Grant, name: str, grant: ServiceGrant) -> None:
@@ -379,7 +407,13 @@ def server(services: dict[str, tuple[str, Credentials]], port: int, host: str = 
 
 def service_table() -> dict[str, tuple[str, Credentials]]:
     """Each service's upstream URL and credentials."""
-    return {"github": (GITHUB_MCP_URL, github_app.GitHubApp())}
+    return {
+        "github": (GITHUB_MCP_URL, github_app.GitHubApp()),
+        "clickhouse": (
+            CLICKHOUSE_MCP_URL,
+            clickhouse_token.ClickHouseToken(health_url=urljoin(CLICKHOUSE_MCP_URL, "/health")),
+        ),
+    }
 
 
 def main() -> None:
