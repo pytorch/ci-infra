@@ -10,6 +10,7 @@
 # Placeholders (deploy.sh): __NAMESPACE__ __BUCKET__ __REGION__ __RCLONE_IMAGE__
 # __VFS_CACHE_MAX_SIZE__ __TAINT_REMOVER_IMAGE__ __RCLONE_MEMORY_LIMIT__ __GOMEMLIMIT__
 # __DS_NAME__ __GPU_OP__ __MULTI_GPU_COUNTS__ __BUFFER_SIZE__ __TCP_RMEM_MAX__
+# Optional blocks (deploy.sh keeps or strips): __SANDBOX_FLEET_*__ __RUNNER_FLEET_*__
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -51,6 +52,10 @@ spec:
       # STARTUP_TAINTS), so no node is left with a taint nothing removes. deploy.sh keeps
       # the node-fleet term only on clusters with that fleet, so elsewhere the pod template,
       # and the running mounts, are left as they were.
+      # Not on the c7i-runner fleet either: ARC runner pods never mount the cache (only job
+      # pods do, on the workflow fleets), and its nodepools skip the taint too. deploy.sh
+      # renders that term only once no live c7i-runner NodePool still carries the taint, so
+      # a deploy that applies hf-cache before nodepools never strands a tainted node.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -64,6 +69,11 @@ spec:
                     operator: NotIn
                     values: ["ai-sandbox"]
                   # __SANDBOX_FLEET_END__
+                  # __RUNNER_FLEET_BEGIN__
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["c7i-runner"]
+                  # __RUNNER_FLEET_END__
 
       # Schedule before the node-init.osdc.io/* taints clear, so the mount precedes
       # runner pods. operator:Exists avoids a deadlock from missing one.

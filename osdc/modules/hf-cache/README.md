@@ -13,6 +13,16 @@ cold node only pulls the models its jobs touch. Job pods (ARC kubernetes mode)
 get the path bind-mounted read-only via the gated `# BEGIN_HF_CACHE` block in
 `modules/arc-runners/templates/runner.yaml.tpl`.
 
+The mount, and the `node-init.osdc.io/hf-cache` startup taint that gates job pods until
+it is up, skip the fleets whose pods never read the cache: `ai-sandbox` and the
+`c7i-runner` fleet that hosts ARC runner pods. The two exclusion lists must match —
+`STARTUP_TAINTS` in `modules/nodepools/scripts/python/generate_nodepools.py` and the
+`node-fleet NotIn` terms in the mount template — or a node keeps a taint nothing removes;
+a unit test in `test_generate_nodepools.py` enforces it. Because this module deploys
+before `nodepools`, `deploy.sh` renders the `c7i-runner` exclusion only once no live
+`c7i-runner` NodePool still carries the taint (on an upgrade, the deploy after nodepools
+has rolled out).
+
 rclone's memory is **reserved** (`request == limit`) and **tiered by GPU count**
 (`karpenter.k8s.aws/instance-gpu-count`), since RSS scales with job concurrency:
 `deploy.sh` renders one DaemonSet per tier — 8-GPU → 4Gi, 4-GPU → 2Gi, 2-GPU → 1Gi,
@@ -45,7 +55,7 @@ follows symlinks, so the S3 layout is symlink-free and portable.
 | Component | What it does |
 |-----------|--------------|
 | `terraform/` | Per-cluster private bucket + read-only IRSA role (`hf-cache-mount` SA) |
-| `kubernetes/mount-daemonset.yaml.tpl` | rclone read-only FUSE mount → `/mnt/hf_cache` on every runner/workflow node (not the agent sandbox fleet, whose task pods never mount it) |
+| `kubernetes/mount-daemonset.yaml.tpl` | rclone read-only FUSE mount → `/mnt/hf_cache` on every workflow node — not the agent sandbox fleet (task pods never mount it) nor the `c7i-runner` fleet (ARC runner pods never mount it; only job pods do) |
 | `deploy.sh` | Annotates the SA with the role and rolls out the per-GPU-count mount DaemonSets (`MOUNT_TIERS`) |
 | (pytorch-gha-infra) | `gha_workflow_hf-cache-write` OIDC role — the only writer |
 
