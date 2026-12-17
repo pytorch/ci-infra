@@ -110,7 +110,8 @@ before the PR merges, or the first deploy after it fails its integration test.
 
 ## Worked outlines
 
-**ClickHouse** (`ClickHouse/mcp-clickhouse`). Streamable HTTP, health at `/health`.
+**ClickHouse** (`ClickHouse/mcp-clickhouse`; the full proposal, with the choice of server,
+is [clickhouse-mcp.md](clickhouse-mcp.md)). Streamable HTTP, health at `/health`.
 Read-only by default (`CLICKHOUSE_ALLOW_WRITE_ACCESS=false`), and the credential makes it
 so at the upstream: a ClickHouse user with `readonly=1` and grants on the queried
 databases only.

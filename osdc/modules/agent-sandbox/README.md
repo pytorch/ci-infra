@@ -1169,7 +1169,8 @@ exposed as **vetted MCP servers** behind one gateway, the only way a task reache
 that holds their credentials (or, for a server that keeps its own, the token it requires
 of callers) while the servers expose only read-only tools — the same principle as the
 proxies, at a finer grain than a whole-host allowlist. To add one, follow
-[docs/adding-an-mcp-service.md](docs/adding-an-mcp-service.md).
+[docs/adding-an-mcp-service.md](docs/adding-an-mcp-service.md). ClickHouse is proposed in
+[docs/clickhouse-mcp.md](docs/clickhouse-mcp.md).
 
 The gateway for them is `mcp-gateway/` (Deployment `mcp-gateway`), in front of GitHub's
 official MCP server (`github-mcp-server.yaml`: v2.3.0 pinned by digest, `--read-only`, and
