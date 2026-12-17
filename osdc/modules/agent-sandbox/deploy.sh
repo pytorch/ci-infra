@@ -270,6 +270,30 @@ if [[ -z "$(kubectl get secret mcp-grant-key -n "$NAMESPACE" --ignore-not-found 
     | kubectl create secret generic mcp-grant-key -n "$NAMESPACE" --from-file=key=/dev/stdin
 fi
 
+# --- The token the ClickHouse MCP server requires of its callers ---
+# The server's HTTP mode does not start without one (clickhouse-mcp-server.yaml). Minted on
+# the first deploy like mcp-grant-key, never replaced by accident; to rotate, replace it
+# and restart the server. The gateway rereads the token on every call but the server only
+# when it starts, so ClickHouse calls fail until the restart finishes: rotate when no
+# task granted clickhouse is running.
+if [[ -z "$(kubectl get secret clickhouse-mcp-token -n "$NAMESPACE" --ignore-not-found -o name)" ]]; then
+  kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/base/namespace.yaml"
+  head -c 32 /dev/urandom | base64 | tr -d '\n' \
+    | kubectl create secret generic clickhouse-mcp-token -n "$NAMESPACE" --from-file=token=/dev/stdin
+fi
+
+# --- The ClickHouse user for the ClickHouse MCP server ---
+# Created out of band, from clickhouse/README.md. The server reads it optionally, so a
+# cluster without it still deploys; its queries then fail.
+if ! kubectl get secret clickhouse-mcp-server -n "$NAMESPACE" >/dev/null 2>&1; then
+  echo "[agent-sandbox] WARNING: secret/clickhouse-mcp-server is missing; the ClickHouse MCP server"
+  echo "[agent-sandbox]          cannot query ClickHouse. Create it with:"
+  echo "[agent-sandbox]            kubectl create secret generic clickhouse-mcp-server -n ${NAMESPACE} \\"
+  echo "[agent-sandbox]              --from-literal=host=<ClickHouse host> --from-literal=password=<agent_sandbox_mcp's password>"
+  echo "[agent-sandbox]          then restart the server, which reads it only when it starts:"
+  echo "[agent-sandbox]            kubectl rollout restart deployment/clickhouse-mcp-server -n ${NAMESPACE}"
+fi
+
 # --- The GitHub App for the MCP gateway's github service ---
 # Created out of band: it is a GitHub credential, which deploy.sh has no business minting.
 # The gateway mounts it optionally, so a cluster without it still deploys; tasks granted
@@ -536,6 +560,7 @@ kubectl rollout status deployment/git-proxy -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/sandbox-dispatcher -n "$NAMESPACE" --timeout=10m
 kubectl rollout status deployment/sandbox-postrun -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/github-mcp-server -n "$NAMESPACE" --timeout=5m
+kubectl rollout status deployment/clickhouse-mcp-server -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/mcp-gateway -n "$NAMESPACE" --timeout=5m
 
 # The single warm pool + template from before sandbox sizes, replaced by one

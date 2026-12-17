@@ -1,0 +1,214 @@
+# ClickHouse's official MCP server (ClickHouse/mcp-clickhouse), behind the MCP gateway.
+# It queries HUD's ClickHouse as agent_sandbox_mcp, the read-only
+# user in clickhouse/, whose grants and settings profile are the real limit; the server's
+# own write and drop switches stay off too. Its HTTP mode does not start without a caller
+# token: it takes calls only with the token in Secret clickhouse-mcp-token, which
+# deploy.sh mints. Each tool call runs with the ClickHouse role for the databases the
+# gateway's X-ClickHouse-Tables names, from the task's grant (clickhouse-mcp/
+# clickhouse_role_middleware.py, clickhouse/roles.sql); a call without it is refused.
+#
+# The ClickHouse host and password come from Secret clickhouse-mcp-server, made by hand
+# (clickhouse/README.md); optional, so a cluster without it still deploys and the server
+# fails each query instead. Read when a pod starts, so a restart picks up a new one. The query timeout stays at or below the user's
+# max_execution_time (clickhouse/user.sql).
+#
+# 0.10.0 (released 2026-12-11), pinned by its multi-arch index digest, checked 2026-12-16.
+# Upgrading is a reviewed change of this line. Two replicas and a budget: stateless HTTP
+# (FASTMCP_STATELESS_HTTP), since by default each pod keeps the MCP sessions it opened
+# and refuses a call from a session another pod opened, or one from before a restart.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: clickhouse-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: clickhouse-mcp-server
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: clickhouse-mcp-server
+  template:
+    metadata:
+      labels:
+        app: clickhouse-mcp-server
+        osdc.io/module: agent-sandbox
+    spec:
+      serviceAccountName: clickhouse-mcp-server
+      automountServiceAccountToken: false
+      nodeSelector:
+        role: base-infrastructure
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["ai-sandbox"]
+        # Replicas on different nodes, so one node going away leaves one serving. The
+        # pod-template-hash key lets a rollout's surge pod share a node with the old ones.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: clickhouse-mcp-server
+              matchLabelKeys:
+                - pod-template-hash
+      tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: server
+          image: ghcr.io/clickhouse/mcp-clickhouse:0.10.0@sha256:85e084197855abe6d079d5d837f4b713e84ceb0d88d98142b805a3e6c14f37ec
+          env:
+            - name: CLICKHOUSE_MCP_SERVER_TRANSPORT
+              value: http
+            # FastMCP's own setting, which the server's mcp.run() reads: a fresh transport
+            # for each request, no Mcp-Session-Id issued or required. Without it a replica
+            # answers 400 "Missing session ID" to a call before initialize, and 404
+            # "Session not found" to a session the other replica opened or one from before
+            # a restart. The server keeps nothing per session (it refuses session-scoped
+            # settings overrides), so nothing is lost.
+            - name: FASTMCP_STATELESS_HTTP
+              value: "true"
+            - name: CLICKHOUSE_MCP_BIND_HOST
+              value: "::"
+            - name: CLICKHOUSE_MCP_BIND_PORT
+              value: "8083"
+            # The Host header the gateway sends; any other is refused (DNS rebinding).
+            - name: CLICKHOUSE_MCP_ALLOWED_HOSTS
+              value: clickhouse-mcp-server.ai-sandbox.svc.cluster.local:8083
+            - name: CLICKHOUSE_MCP_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-mcp-token
+                  key: token
+            - name: CLICKHOUSE_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-mcp-server
+                  key: host
+                  optional: true
+            - name: CLICKHOUSE_PORT
+              value: "8443"
+            - name: CLICKHOUSE_SECURE
+              value: "true"
+            - name: CLICKHOUSE_USER
+              value: agent_sandbox_mcp
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-mcp-server
+                  key: password
+                  optional: true
+            - name: CLICKHOUSE_ALLOW_WRITE_ACCESS
+              value: "false"
+            - name: CLICKHOUSE_ALLOW_DROP
+              value: "false"
+            - name: CHDB_ENABLED
+              value: "false"
+            - name: CLICKHOUSE_MCP_QUERY_TIMEOUT
+              value: "30"
+            - name: CLICKHOUSE_MCP_MAX_RESULT_BYTES
+              value: "1048576"
+            # Loaded at start from the ConfigMap below.
+            - name: MCP_MIDDLEWARE_MODULE
+              value: clickhouse_role_middleware
+            - name: PYTHONPATH
+              value: /opt/clickhouse-mcp
+            - name: HOME
+              value: /tmp
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 8083
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          securityContext:
+            # The image runs as root by default; it needs nothing from root.
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: middleware
+              mountPath: /opt/clickhouse-mcp
+              readOnly: true
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+              ephemeral-storage: "256Mi"
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: middleware
+          configMap:
+            name: clickhouse-mcp-middleware
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: clickhouse-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: clickhouse-mcp-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: clickhouse-mcp-server
+spec:
+  type: ClusterIP
+  # list_tables page tokens live in the pod that issued them; another pod restarts at page
+  # one. A task's calls already reach one gateway pod (mcp-gateway's ClientIP affinity), so
+  # this keeps them on one server pod too.
+  sessionAffinity: ClientIP
+  selector:
+    app: clickhouse-mcp-server
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8083
+      targetPort: http
