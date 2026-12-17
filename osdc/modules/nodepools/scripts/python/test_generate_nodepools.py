@@ -2056,8 +2056,8 @@ class TestModuleStartupTaints:
         """The real hf-cache entry: emitted on runner nodepools iff hf-cache is enabled.
 
         The hf-cache-mount DaemonSet runs on every workload-type=github-runner
-        node except the agent sandbox fleet (see the test below) and tolerates all
-        taints, so every other runner nodepool can carry the taint.
+        node except the agent sandbox and runner-pod fleets (see the tests below) and
+        tolerates all taints, so every other runner nodepool can carry the taint.
         """
         monkeypatch.setenv("NODEPOOLS_ENABLED_MODULES", "hf-cache arc-runners nodepools")
         np = self._np_doc(generate_nodepool_yaml(_make_nodepool_def(), "nodepools"))
@@ -2095,6 +2095,28 @@ class TestModuleStartupTaints:
         sandbox = generate_nodepool_yaml(_make_nodepool_def(fleet_name="ai-sandbox"), "nodepools-agent-sandbox")
         assert "node-init.osdc.io/hf-cache" not in sandbox
         assert "node-init.osdc.io/registry-mirror" in sandbox
+
+    def test_hf_cache_taint_skips_the_runner_pod_fleet(self, monkeypatch):
+        """ARC runner pods (c7i-runner fleet) never mount the cache, so the mount DaemonSet
+        skips that fleet and its nodepools must not carry the taint only the mount removes."""
+        monkeypatch.setenv("NODEPOOLS_ENABLED_MODULES", "hf-cache arc-runners nodepools")
+        runner = generate_nodepool_yaml(_make_nodepool_def(fleet_name="c7i-runner"), "nodepools")
+        assert "node-init.osdc.io/hf-cache" not in runner
+        assert "node-init.osdc.io/registry-mirror" in runner
+
+    def test_hf_cache_taint_exclusions_match_the_mount_daemonset(self):
+        """Lockstep: the fleets that skip the hf-cache taint must be exactly the fleets the
+        mount DaemonSet template excludes. A fleet excluded from the mount but still tainted
+        is stranded (nothing clears the taint); a fleet tainted-skipped but still mounted
+        just wastes the mount's reserved memory."""
+        entry = next(t for t in generate_nodepools.STARTUP_TAINTS if t["key"] == "node-init.osdc.io/hf-cache")
+        tpl = Path(generate_nodepools.__file__).resolve().parents[3] / "hf-cache/kubernetes/mount-daemonset.yaml.tpl"
+        doc = yaml.safe_load(tpl.read_text().replace("__", "X"))
+        exprs = doc["spec"]["template"]["spec"]["affinity"]["nodeAffinity"][
+            "requiredDuringSchedulingIgnoredDuringExecution"
+        ]["nodeSelectorTerms"][0]["matchExpressions"]
+        excluded = {v for e in exprs if e["key"] == "node-fleet" and e["operator"] == "NotIn" for v in e["values"]}
+        assert excluded == set(entry["exclude_fleets"])
 
     def test_base_taint_emitted_alongside_module_gated(self, monkeypatch):
         """Both module=None and module=<enabled-name> entries are emitted."""

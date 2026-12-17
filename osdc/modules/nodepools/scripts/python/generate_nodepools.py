@@ -63,16 +63,19 @@ AL2023_AMI_VERSION = "v20261119"
 # it at end-of-init.
 STARTUP_TAINTS: list[dict] = [
     {
-        # Gates runner pods until the rclone FUSE is mounted (a pod that starts
+        # Gates job pods until the rclone FUSE is mounted (a pod that starts
         # first binds the empty dir and never sees the cache). The mount DS runs
-        # on, and clears it from, every workload-type=github-runner node except the
-        # agent sandbox fleet, whose task pods never mount the cache
-        # (modules/hf-cache/kubernetes/mount-daemonset.yaml.tpl excludes it too).
+        # on, and clears it from, every workload-type=github-runner node except:
+        #   - ai-sandbox: agent task pods never mount the cache;
+        #   - c7i-runner: ARC runner pods never mount it (only job pods do, and
+        #     those land on the workflow fleets).
+        # modules/hf-cache/kubernetes/mount-daemonset.yaml.tpl excludes the same
+        # fleets; keep the two lists in lockstep (test_generate_nodepools.py checks).
         "module": "hf-cache",
         "key": "node-init.osdc.io/hf-cache",
         "value": "true",
         "effect": "NoSchedule",
-        "exclude_fleets": ["ai-sandbox"],
+        "exclude_fleets": ["ai-sandbox", "c7i-runner"],
     },
     {
         "module": None,
