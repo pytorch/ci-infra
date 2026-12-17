@@ -5,7 +5,12 @@ import time
 import pytest
 from helpers import run_kubectl
 
-pytestmark = [pytest.mark.live]
+# All tests here share one CUDA job via the module-scoped windows_gpu_node
+# fixture. Under xdist each worker runs its own copy of that fixture, and each
+# copy deletes and re-applies the same job, so spreading the tests across
+# workers makes them delete each other's job. Keep them on one worker; `just
+# smoke` runs with --dist loadgroup so this group is honoured.
+pytestmark = [pytest.mark.live, pytest.mark.xdist_group("windows-gpu")]
 
 GPU_RESOURCE = "directx.microsoft.com/display"
 DEVICE_PLUGIN_DS = "device-plugin-wddm"

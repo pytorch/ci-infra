@@ -2177,9 +2177,12 @@ smoke cluster:
     export PYTHONPATH="${UPSTREAM}/tests/smoke:${PYTHONPATH:-}"
 
     SECONDS=0
+    # --dist loadgroup: tests marked xdist_group("<name>") run on one worker
+    # (needed when they share a module fixture that mutates the cluster, e.g.
+    # the Windows GPU smoke job); unmarked tests spread across workers as usual.
     uv run pytest $SMOKE_DIRS \
         -v --tb=short -rs \
-        -n auto \
+        -n auto --dist loadgroup \
         --cluster-id="$CLUSTER" \
         --rootdir="${UPSTREAM}" \
         && rc=0 || rc=$?
