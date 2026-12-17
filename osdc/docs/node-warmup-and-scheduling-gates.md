@@ -79,7 +79,7 @@ This ensures freshly provisioned nodes complete their full warm-up sequence (hoo
 
 Karpenter NodePools emit a set of `node-init.osdc.io/*` startup taints on every new node. Workload pods do not tolerate these taints, so the scheduler holds them off the node until each owning DaemonSet has finished initialization and called the taint-remover to drop its taint.
 
-The registry of startup taints lives in `modules/nodepools/scripts/python/generate_nodepools.py` (`STARTUP_TAINTS`). Each entry declares a `module` gate: `None` means "emit on every cluster" (base component), a string means "emit only when this module name appears in the cluster's `NODEPOOLS_ENABLED_MODULES`".
+The registry of startup taints lives in `modules/nodepools/scripts/python/generate_nodepools.py` (`STARTUP_TAINTS`). Each entry declares a `module` gate: `None` means "emit on every cluster" (base component), a string means "emit only when this module name appears in the cluster's `NODEPOOLS_ENABLED_MODULES`". An entry may also list `exclude_fleets`: NodePools of those fleets never get the taint, and the owning DaemonSet must exclude exactly the same fleets, or nodes of a fleet the DaemonSet skips keep a taint nothing removes.
 
 Current registry:
 
@@ -89,6 +89,7 @@ Current registry:
 | `node-init.osdc.io/perf-tuning` | base (`None`) | `node-performance-tuning` DaemonSet |
 | `node-init.osdc.io/algif-mitigation` | base (`None`) | `algif-mitigation` DaemonSet |
 | `node-init.osdc.io/dirtyfrag-mitigation` | base (`None`) | `dirtyfrag-mitigation` DaemonSet |
+| `node-init.osdc.io/hf-cache` | `hf-cache` (not on `ai-sandbox` or `c7i-runner` fleets) | `hf-cache-mount*` DaemonSets |
 
 The taint-remover library (`base/kubernetes/node-taint-remover/lib/taint_remover.py`) is mounted into each consuming DaemonSet's init container as a ConfigMap, runs after the per-DS init script, and uses RFC 6902 JSON Patch (test-then-remove by index) with retry on HTTP 409/422 to be race-safe against concurrent taint mutations by other init DaemonSets and Karpenter.
 
@@ -195,6 +196,7 @@ Unlike algif and DirtyFrag:
 | `node-init.osdc.io/perf-tuning=true` | Startup | `NoSchedule` | All Karpenter NodePools | `node-performance-tuning` DaemonSet via taint-remover at end-of-init |
 | `node-init.osdc.io/algif-mitigation=true` | Startup | `NoSchedule` | All Karpenter NodePools (until AL2023 kernel 6.12.85+ is rolled out, then this entry and the DaemonSet are deleted in lockstep) | `algif-mitigation` DaemonSet via taint-remover at end-of-init |
 | `node-init.osdc.io/dirtyfrag-mitigation=true` | Startup | `NoSchedule` | All Karpenter NodePools (until AL2023 kernel 6.1.170+ or 6.12.83+ is rolled out, then this entry and the DaemonSet are deleted in lockstep) | `dirtyfrag-mitigation` DaemonSet via taint-remover at end-of-init |
+| `node-init.osdc.io/hf-cache=true` | Startup | `NoSchedule` | Karpenter NodePools when the `hf-cache` module is enabled, except the `ai-sandbox` and `c7i-runner` fleets | `hf-cache-mount*` DaemonSets once the rclone mount is up |
 
 ## Toleration Pattern
 
