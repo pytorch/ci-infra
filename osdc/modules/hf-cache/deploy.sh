@@ -105,27 +105,6 @@ else
   SANDBOX_FLEET=(-e '/__SANDBOX_FLEET_BEGIN__/,/__SANDBOX_FLEET_END__/d')
 fi
 
-# ARC runner-pod nodes (the c7i-runner fleet) never mount the cache, and generate_nodepools.py
-# no longer gives their nodepools the startup taint, so the mount skips them too. But this
-# module deploys before nodepools (clusters.yaml order): stopping the mount there while the
-# live c7i-runner NodePools still carry the taint would leave every new runner node with a
-# taint nothing removes, and no runner pod could schedule. So the node-fleet term is
-# rendered only once no live c7i-runner NodePool carries node-init.osdc.io/hf-cache — on an
-# upgrade that is the deploy after nodepools has rolled out; on a fresh cluster (no
-# NodePools yet) it is the first one. If the NodePools can't be read, keep the mount there.
-RUNNER_FLEET_TAINTED=$(
-  kubectl get nodepools.karpenter.sh \
-    -o jsonpath='{range .items[*]}{.spec.template.metadata.labels.node-fleet}{" "}{.spec.template.spec.startupTaints[*].key}{"\n"}{end}' \
-    2>/dev/null \
-    | awk '$1 == "c7i-runner" && / node-init\.osdc\.io\/hf-cache( |$)/ { n++ } END { print n + 0 }'
-) || RUNNER_FLEET_TAINTED=unknown
-if [ "$RUNNER_FLEET_TAINTED" != 0 ]; then
-  echo "[hf-cache] c7i-runner NodePools still carry the hf-cache taint (or are unreadable: $RUNNER_FLEET_TAINTED); keeping the mount on runner-pod nodes until a later deploy"
-  RUNNER_FLEET=(-e '/__RUNNER_FLEET_BEGIN__/,/__RUNNER_FLEET_END__/d')
-else
-  RUNNER_FLEET=(-e '/__RUNNER_FLEET_BEGIN__/d' -e '/__RUNNER_FLEET_END__/d')
-fi
-
 # --- Render + apply the mount DaemonSets (one per GPU-count tier) ---
 render_mount_ds() {
   # $1 = DaemonSet name, $2 = affinity operator, $3 = gpu-count CSV,
@@ -157,7 +136,6 @@ render_mount_ds() {
     -e "s|__BUFFER_SIZE__|${5}|g" \
     -e "s|__TCP_RMEM_MAX__|${TCP_RMEM_MAX}|g" \
     "${SANDBOX_FLEET[@]}" \
-    "${RUNNER_FLEET[@]}" \
     "$MODULE_DIR/kubernetes/mount-daemonset.yaml.tpl"
 }
 

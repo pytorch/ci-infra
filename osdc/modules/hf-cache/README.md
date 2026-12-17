@@ -18,10 +18,10 @@ it is up, skip the fleets whose pods never read the cache: `ai-sandbox` and the
 `c7i-runner` fleet that hosts ARC runner pods. The two exclusion lists must match —
 `STARTUP_TAINTS` in `modules/nodepools/scripts/python/generate_nodepools.py` and the
 `node-fleet NotIn` terms in the mount template — or a node keeps a taint nothing removes;
-a unit test in `test_generate_nodepools.py` enforces it. Because this module deploys
-before `nodepools`, `deploy.sh` renders the `c7i-runner` exclusion only once no live
-`c7i-runner` NodePool still carries the taint (on an upgrade, the deploy after nodepools
-has rolled out).
+a unit test in `test_generate_nodepools.py` enforces it. `clusters.yaml` deploys this
+module before `nodepools`, so on a cluster whose `c7i-runner` NodePools still carry the
+taint, roll the exclusion out with the cluster drained and `nodepools` deployed first;
+otherwise a runner node created in between keeps the taint and no runner pod can start.
 
 rclone's memory is **reserved** (`request == limit`) and **tiered by GPU count**
 (`karpenter.k8s.aws/instance-gpu-count`), since RSS scales with job concurrency:
