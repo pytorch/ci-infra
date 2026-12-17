@@ -69,6 +69,11 @@ HARNESSES = frozenset({"builtin", "claude-code", "pi"})
 # server is deployed with: a grant may name only those (github: github-mcp-server.yaml's
 # --toolsets). They reach a task only through the MCP gateway (mcp-gateway/).
 MCP_SERVICES = {"github": frozenset({"issues", "pull_requests", "repos"})}
+# Each service's grant fields: (the keys its grant may carry, the keys it must). A field is
+# there only if something enforces it (docs/adding-an-mcp-service.md, step 4).
+MCP_GRANT_FIELDS = {
+    "github": (frozenset({"repos", "toolsets", "access", "exclude_tools"}), frozenset({"repos", "toolsets"})),
+}
 # The access a grant may ask for (sandbox.mcp_services.<name>.access), the default first.
 # Each service maps it to its own credential (github: the token's permissions for the
 # granted toolsets). Read only for now: write needs its own design (a server without
@@ -116,11 +121,12 @@ class InputLimits:
 class McpService:
     """An MCP service a manifest grants (sandbox.mcp_services): its name, the repositories
     its credential is minted for, the toolsets the gateway allows, and the access its
-    credential carries for them."""
+    credential carries for them. A field the service does not define (MCP_GRANT_FIELDS)
+    stays empty."""
 
     name: str
-    repos: tuple[str, ...]
-    toolsets: tuple[str, ...]
+    repos: tuple[str, ...] = ()
+    toolsets: tuple[str, ...] = ()
     access: str = "read"
     # Tools of the granted toolsets the service must not offer or run, sent to it by the
     # gateway on every call (github-mcp-server's X-MCP-Exclude-Tools), so a task with a
@@ -264,10 +270,11 @@ def _string_list(value, where: str, pattern: re.Pattern | None = None, allow_emp
 
 
 def _mcp_services(value, where: str, harness: str) -> tuple[McpService, ...]:
-    """sandbox.mcp_services: a mapping of service name to {repos, toolsets, access,
-    exclude_tools}. Every service known, its toolsets within its ceiling, its access one of
-    MCP_ACCESS (read when omitted), its repos one owner's (a GitHub App token covers one
-    installation, that is one owner), and its exclude_tools, when given, tool names."""
+    """sandbox.mcp_services: a mapping of service name to its grant, with the fields that
+    service defines (MCP_GRANT_FIELDS). Every service known, its toolsets within its
+    ceiling, its access one of MCP_ACCESS (read when omitted), its repos one owner's (a
+    GitHub App token covers one installation, that is one owner), and its exclude_tools,
+    when given, tool names."""
     if not isinstance(value, dict) or not value:
         raise ManifestError(f"{where}: expected a mapping of service name to its grant")
     if harness not in MCP_HARNESSES:
@@ -276,19 +283,23 @@ def _mcp_services(value, where: str, harness: str) -> tuple[McpService, ...]:
     for name, grant in value.items():
         if name not in MCP_SERVICES:
             raise ManifestError(f"{where}: unknown MCP service {name!r}; known are {sorted(MCP_SERVICES)}")
-        keys = {"repos", "toolsets", "access", "exclude_tools"}
-        region = _mapping(grant, f"{where}.{name}", keys, {"repos", "toolsets"})
-        repos = _string_list(region["repos"], f"{where}.{name}.repos", REPO_RE)
-        if len(repos) > MAX_MCP_REPOS:
-            raise ManifestError(f"{where}.{name}.repos: at most {MAX_MCP_REPOS} repositories")
-        if len({r.split("/")[0].lower() for r in repos}) > 1:
-            raise ManifestError(f"{where}.{name}.repos: must share one owner (one GitHub App installation)")
-        toolsets = _string_list(region["toolsets"], f"{where}.{name}.toolsets")
-        outside = sorted(set(toolsets) - MCP_SERVICES[name])
-        if outside:
-            raise ManifestError(
-                f"{where}.{name}.toolsets: {outside} outside the {name} ceiling {sorted(MCP_SERVICES[name])}"
-            )
+        keys, required = MCP_GRANT_FIELDS[name]
+        region = _mapping(grant, f"{where}.{name}", set(keys), set(required))
+        repos: list[str] = []
+        if "repos" in region:
+            repos = _string_list(region["repos"], f"{where}.{name}.repos", REPO_RE)
+            if len(repos) > MAX_MCP_REPOS:
+                raise ManifestError(f"{where}.{name}.repos: at most {MAX_MCP_REPOS} repositories")
+            if len({r.split("/")[0].lower() for r in repos}) > 1:
+                raise ManifestError(f"{where}.{name}.repos: must share one owner (one GitHub App installation)")
+        toolsets: list[str] = []
+        if "toolsets" in region:
+            toolsets = _string_list(region["toolsets"], f"{where}.{name}.toolsets")
+            outside = sorted(set(toolsets) - MCP_SERVICES[name])
+            if outside:
+                raise ManifestError(
+                    f"{where}.{name}.toolsets: {outside} outside the {name} ceiling {sorted(MCP_SERVICES[name])}"
+                )
         access = region.get("access", "read")
         if not isinstance(access, str) or access not in MCP_ACCESS:
             raise ManifestError(f"{where}.{name}.access: {access!r}; only {sorted(MCP_ACCESS)} for now")

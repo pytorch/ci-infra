@@ -8,8 +8,8 @@ dispatcher signed for it as `Authorization: Bearer` (gateway_grants.py). The gat
 the grant's pod IP, the grant has not expired, and it grants that service. A POST body must
 be one JSON-RPC message, or the answer is 400: a batch would pass many calls as one. For a
 granted call it drops every header the caller sent but a few protocol ones (the grant
-included), adds the service's credential and the grant's narrowing headers, and forwards
-the call to the service's root.
+included), adds the service's credential and its headers from the grant (UPSTREAM_HEADERS),
+and forwards the call to the service's root.
 
 `GET /<service>/check` answers whether the service's credential can be had for the grant
 (204, or the reason), so a task finds out before its harness runs. One listener, :8080,
@@ -109,6 +109,25 @@ def _rpc(body: bytes) -> tuple[str, str] | None:
     params = doc.get("params") if isinstance(doc.get("params"), dict) else {}
     tool = params.get("name") if method == "tools/call" and isinstance(params.get("name"), str) else ""
     return method, tool
+
+
+class GrantField(str):
+    """An UPSTREAM_HEADERS value taken from this field of the grant, comma-joined; the header
+    is left out when the field is empty."""
+
+
+# The headers the gateway sends each service's server beside its credential: from the signed
+# grant (GrantField) or fixed, never from the task, whose own headers stop at
+# FORWARDED_REQUEST_HEADERS. A service without an entry gets only its credential.
+UPSTREAM_HEADERS: dict[str, dict[str, str]] = {
+    # github-mcp-server's per-request limits: the grant's toolsets, the tools it must
+    # neither list nor run, whoever asks, and read-only.
+    "github": {
+        "X-MCP-Toolsets": GrantField("toolsets"),
+        "X-MCP-Exclude-Tools": GrantField("exclude_tools"),
+        "X-MCP-Readonly": "true",
+    },
+}
 
 
 class McpHandler(BaseHTTPRequestHandler):
@@ -271,15 +290,13 @@ class McpHandler(BaseHTTPRequestHandler):
             return
         headers = {h: self.headers[h] for h in FORWARDED_REQUEST_HEADERS if self.headers.get(h)}
         headers.update({k: v for k, v in self.headers.items() if k.lower().startswith(FORWARDED_REQUEST_HEADER_PREFIX)})
-        headers.update(
-            {
-                "Authorization": authorization,
-                "X-MCP-Toolsets": ",".join(grant.toolsets),
-                "X-MCP-Readonly": "true",
-            }
-        )
-        if grant.exclude_tools:  # the server neither lists nor runs these, whoever asks
-            headers["X-MCP-Exclude-Tools"] = ",".join(grant.exclude_tools)
+        headers["Authorization"] = authorization
+        # After the task's: the gateway's headers win (and never share a name with them).
+        for header, value in UPSTREAM_HEADERS.get(name, {}).items():
+            if isinstance(value, GrantField):
+                value = ",".join(getattr(grant, value))
+            if value:
+                headers[header] = value
         target = urlsplit(url)
         conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=UPSTREAM_TIMEOUT_S)
         try:

@@ -122,3 +122,19 @@ def test_a_tasks_count_is_forgotten_once_its_grant_expires():
     assert not calls.count(_grant(expires_at=100), cap=1, now=50)
     calls.count(_grant(task="bbbbbbbbbbbb", expires_at=500), cap=1, now=100)
     assert calls.count(_grant(expires_at=300), cap=1, now=100)  # a new grant for the same id
+
+
+# --- Another service's grant is its access alone -----------------------------------------
+
+
+def test_another_services_grant_is_its_access_alone():
+    """Only GitHub's grant has repositories and toolsets (dispatcher/manifest.py checks each
+    service's fields); the gateway reads just the access of any other."""
+    grant = verify(sign(doc(services={"demo": {"access": "read"}})), [KEY], "2600:1f18::5", now=100)
+    assert grant.services == {"demo": ServiceGrant(access="read")}
+    assert verify(sign(doc(services={"demo": {}})), [KEY], "2600:1f18::5", now=100).services["demo"].access == "read"
+
+
+@pytest.mark.parametrize("value", [{"access": "write"}, ["read"]])
+def test_another_services_grant_without_read_access_is_refused(value):
+    assert verify(sign(doc(services={"demo": value})), [KEY], "2600:1f18::5", now=100) is None

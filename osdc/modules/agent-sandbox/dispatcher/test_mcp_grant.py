@@ -64,3 +64,13 @@ def test_no_key_is_an_error(tmp_path, monkeypatch):
     (tmp_path / "missing").write_bytes(b"\xff\xfe not text")
     with pytest.raises(mcp_grant.GrantError, match="key"):
         mcp_grant.sign("abc123abc123", "fd00::42", GITHUB, 2_000)
+
+
+def test_every_service_has_its_grant_fields():
+    assert set(manifest.MCP_GRANT_FIELDS) == set(manifest.MCP_SERVICES)
+
+
+def test_the_gateway_reads_another_services_grant_as_its_access(key_file):
+    token = mcp_grant.sign("abc123abc123", "fd00::42", (manifest.McpService("demo"),), 2_000)
+    grant = gateway_grants.verify(token, [KEY.encode()], "fd00::42", now=1_000)
+    assert grant.services == {"demo": gateway_grants.ServiceGrant(access="read")}
