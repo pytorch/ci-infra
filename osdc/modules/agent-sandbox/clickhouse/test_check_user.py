@@ -1,14 +1,19 @@
 """check_user.py against a stand-in for ClickHouse, configured right and then wrong."""
 
+import ast
+import hashlib
 import itertools
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import ClassVar
 
 import check_user
 import make_roles
 import pytest
+import yaml
 
 TABLES = check_user.allowlist()
 DBS = sorted({d for d, _ in TABLES})
@@ -102,6 +107,58 @@ def test_a_user_sql_without_read_only_or_a_quota_is_refused(tmp_path, text):
         check_user.profile(path)
     with pytest.raises(ValueError, match="quota"):
         check_user.quota(path)
+
+
+def test_the_integration_test_checks_against_this_allowlist():
+    """Its ClickHouse step compares SHOW GRANTS and the tables the user sees to a hash of
+    this file's grants; a change here must update it."""
+    osdc = Path(__file__).resolve().parents[3]
+    template = (osdc / "integration-tests" / "workflows" / "integration-test.yaml.tpl").read_text()
+    (recorded,) = re.findall(r'GRANTS_SHA256 = "([0-9a-f]{64})"', template)
+    lines = sorted(f"GRANT SELECT ON {d}.{t} TO agent_sandbox_mcp" for d, t in TABLES)
+    assert recorded == hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def _template():
+    osdc = Path(__file__).resolve().parents[3]
+    return (osdc / "integration-tests" / "workflows" / "integration-test.yaml.tpl").read_text()
+
+
+def test_the_integration_test_checks_against_these_roles():
+    """Its ClickHouse step compares the user's roles (SHOW GRANTS) to a hash of roles.sql's
+    set roles; a database added or removed must update it."""
+    (recorded,) = re.findall(r'ROLES_SHA256 = "([0-9a-f]{64})"', _template())
+    roles = make_roles.set_roles(make_roles.databases())
+    assert recorded == hashlib.sha256("\n".join(sorted(roles)).encode()).hexdigest()
+
+
+def test_the_integration_test_is_granted_every_database_but_one():
+    """So it can show both that its databases read and that the one left out is refused."""
+    capability = (
+        Path(__file__).resolve().parents[1] / "kubernetes/base/capabilities/osdc-integration-test-mcp-clickhouse.yaml"
+    )
+    tables = yaml.safe_load(capability.read_text())["sandbox"]["mcp_services"]["clickhouse"]["tables"]
+    granted = [t.removesuffix(".*") for t in tables]
+    template = _template()
+    (recorded,) = re.findall(r"GRANTED = (\[[^]]*\])", template)
+    assert sorted(granted) == ast.literal_eval(recorded)
+    (denied,) = re.findall(r"SELECT count\(\) FROM ([a-z_]+)\.([a-z_]+)", template)
+    assert sorted([*granted, denied[0]]) == make_roles.databases()
+    assert denied in TABLES
+    assert f'"{make_roles.set_role(granted)}"' in template
+
+
+def test_the_integration_test_checks_against_this_profile():
+    """Its ClickHouse step reads the user's settings and compares them to a hash of
+    user.sql's profile; a change to the profile must update both."""
+    osdc = Path(__file__).resolve().parents[3]
+    template = (osdc / "integration-tests" / "workflows" / "integration-test.yaml.tpl").read_text()
+    settings = check_user.profile()
+    (names,) = re.findall(r"FROM system\.settings WHERE name IN \(([^)]*)\)", template)
+    assert sorted(n.strip(" '") for n in names.split(",")) == sorted(settings)
+    (recorded,) = re.findall(r'SETTINGS_SHA256 = "([0-9a-f]{64})"', template)
+    lines = sorted(f"{n} = {v}" for n, v in settings.items())
+    assert recorded == hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
 @pytest.mark.parametrize(

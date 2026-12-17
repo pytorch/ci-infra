@@ -430,7 +430,7 @@ model IDs work in all three prod regions: us-east-1, us-east-2 and us-west-2 off
 
 ### Before a cluster's first deploy
 
-Three things live outside the deploy and must exist first, or the merge-queue deploy fails:
+Four things live outside the deploy and must exist first, or the merge-queue deploy fails:
 
 1. **The cluster's own gVisor AMI**: `just build-agent-sandbox-ami <cluster>`. The fleet
    selects it by the `Cluster` tag the build records, so clusters sharing a region (all
@@ -442,13 +442,14 @@ Three things live outside the deploy and must exist first, or the merge-queue de
 3. **The MCP gateway's GitHub App**, `secret/mcp-gateway-github-app` in `ai-sandbox`
    (`app-id` and `private-key`; see [MCP services](#mcp-services)). Without it the gateway
    still starts, but the MCP integration test fails on the cluster.
+4. **The ClickHouse MCP server's user**, `secret/clickhouse-mcp-server` in `ai-sandbox`
+   (`host` and `password`; see [clickhouse/README.md](clickhouse/README.md)). Without it the
+   server still starts, but the ClickHouse integration test fails on the cluster. The server
+   reads it only when it starts, so restart it after creating the Secret.
 
 The Bedrock IRSA role, the images (built and pushed to the cluster's Harbor), the
 sandboxd token, the MCP grant-signing key (`mcp-grant-key`) and the ClickHouse MCP server's
-caller token (`clickhouse-mcp-token`) are created by `just deploy-module`. The ClickHouse
-MCP server's user, `secret/clickhouse-mcp-server` (see
-[clickhouse/README.md](clickhouse/README.md)), is not needed to deploy: without it the
-server starts but cannot query ClickHouse, and it reads the Secret only when it starts.
+caller token (`clickhouse-mcp-token`) are created by `just deploy-module`.
 
 ## How a task runs
 
@@ -1095,7 +1096,16 @@ Tasks under `osdc-integration-test-mcp-github` and `osdc-integration-test-mcp-gi
 (`mcp_services.github` for `pytorch/pytorch`, toolset `issues`) have Claude Code and pi
 each read issue 1 through the MCP gateway; the check requires, for each, a successful
 `mcp__github__issue_read` in `execution_file` and the issue's title in the report. It runs on every cluster that deploys this module, so each
-needs the `mcp-gateway-github-app` Secret.
+needs the `mcp-gateway-github-app` Secret. A task under `osdc-integration-test-mcp-clickhouse`
+(`mcp_services.clickhouse`, granted every database but `infra_metrics`) has Claude Code
+run seven queries through `mcp__clickhouse__run_query`; from their results in
+`execution_file`, the check requires issue 1's title from `default.issues`;
+`SHOW GRANTS FINAL` to match `clickhouse/grants.sql` and `SHOW GRANTS` the set roles of
+`clickhouse/roles.sql`, with no grant of the user's own; the call to have run with the role
+for its four databases (`currentRoles()`) and to see exactly their tables, all
+`Shared*MergeTree`; a read of `infra_metrics` to be refused; and the user's settings to
+match `clickhouse/user.sql`'s profile, none changeable. Each cluster needs the
+`clickhouse-mcp-server` Secret for it.
 
 ## Limitations (accepted for now, prod included — read before trusting it)
 
