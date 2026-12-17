@@ -51,6 +51,9 @@ spec:
       # STARTUP_TAINTS), so no node is left with a taint nothing removes. deploy.sh keeps
       # the node-fleet term only on clusters with that fleet, so elsewhere the pod template,
       # and the running mounts, are left as they were.
+      # Not on the c7i-runner fleet either: ARC runner pods never mount the cache (only job
+      # pods do, on the workflow fleets), and its nodepools skip the taint too. When first
+      # rolling this out, deploy nodepools before hf-cache (see the module README).
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -64,6 +67,9 @@ spec:
                     operator: NotIn
                     values: ["ai-sandbox"]
                   # __SANDBOX_FLEET_END__
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["c7i-runner"]
 
       # Schedule before the node-init.osdc.io/* taints clear, so the mount precedes
       # runner pods. operator:Exists avoids a deadlock from missing one.

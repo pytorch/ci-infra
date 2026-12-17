@@ -64,6 +64,7 @@ BuildKit NodePools are the exception: they emit only `workload/buildkit-<arch>`,
 - `node-init.osdc.io/perf-tuning=true:NoSchedule` — emitted on every cluster; cleared by `node-performance-tuning`
 - `node-init.osdc.io/algif-mitigation=true:NoSchedule` — emitted on every cluster (TEMPORARY, removed in lockstep with the DaemonSet once AL2023 kernel 6.12.85+ is rolled out); cleared by `algif-mitigation`
 - `node-init.osdc.io/dirtyfrag-mitigation=true:NoSchedule` — emitted on every cluster (TEMPORARY, removed in lockstep with the DaemonSet once AL2023 kernel 6.1.170+ or 6.12.83+ is rolled out); cleared by `dirtyfrag-mitigation`
+- `node-init.osdc.io/hf-cache=true:NoSchedule` — emitted only when the `hf-cache` module is enabled, on every fleet except `ai-sandbox` and `c7i-runner` (`exclude_fleets`; neither runs pods that mount the cache). Cleared by the `hf-cache-mount*` DaemonSets, which exclude the same fleets; keep the two lists in lockstep
 
 `STARTUP_TAINTS` registry is validated at generator startup (`generate_nodepools.py:_validate_startup_taints_registry`) — each entry's `module` field must match a sibling directory under `modules/`, catching typos before they ship.
 
