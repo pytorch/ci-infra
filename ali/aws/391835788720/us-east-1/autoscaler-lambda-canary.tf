@@ -63,6 +63,10 @@ module "autoscaler-lambda-canary" {
   scale_config_repo                       = "test-infra"
   scale_config_repo_path                  = ".github/lf-canary-scale-config.yml"
   min_available_runners                   = 0
+  # Log failed webhook signature checks instead of rejecting them until the
+  # signature_check logs show the GitHub App's deliveries verify; then remove
+  # this line to enforce (the module default).
+  webhook_signature_mode = "warn"
 
   encrypt_secrets           = false
   secretsmanager_secrets_id = data.aws_secretsmanager_secret_version.app_creds_canary.secret_id
