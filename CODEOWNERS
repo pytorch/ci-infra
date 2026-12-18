@@ -1,17 +1,64 @@
-# IMPORTANT:
-# This file is ONLY used to subscribe for notifications for PRs
-# related to a specific file path. Approvals from people in this
-# file are not required for merges.
+# Code owners for pytorch/ci-infra, by component.
+# OWNERS.md in this repo says what each component is and who owns it.
+# GitHub uses the LAST matching line for a path, so broad lines come first.
+# Owners without write access to this repo are left out here (GitHub would ignore
+# them); OWNERS.md names them.
+#
+# This file only subscribes owners to PRs that touch their paths. Their approval
+# is not required to merge.
 
-# This is a comment.
-# Each line is a file pattern followed by one or more owners.
+# Catch-all: any path no line below matches, including repo-wide files and new paths
+*                                                                @huydhn @jeanschmidt @zxiiro
 
-/.github/workflows/ @jeanschmidt @zxiiro @mtarsel
-/ali/ @jeanschmidt @zxiiro @mtarsel
-/arc/ @jeanschmidt @zxiiro @mtarsel
-/crcr @fffrog @can-gaa-hou
-/gpu-dev @huydhn
-/helpers/ @zxiiro @jeanschmidt @mtarsel
-/modules/backend-state/ @jeanschmidt
-/osdc @jeanschmidt @huydhn @zxiiro @mtarsel
-/scripts/ @jeanschmidt @zxiiro @mtarsel
+# Kept from the earlier file: workflows, helper scripts and modules not mapped to one component
+/.github/workflows/                                              @jeanschmidt @zxiiro @mtarsel
+/scripts/                                                        @jeanschmidt @zxiiro @mtarsel
+
+# EC2 runners (ALI), shared by Linux and Windows
+/ali/                                                            @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+/.github/workflows/ali-*.yml                                     @jeanschmidt @huydhn @zxiiro @mtarsel @atalman
+
+# EC2 Linux runners (ALI)
+/helpers/                                                        @jeanschmidt @huydhn @zxiiro @mtarsel
+/modules/backend-state/                                          @jeanschmidt @huydhn @zxiiro @mtarsel
+/ebs-janitor/                                                    @huydhn @jeanschmidt
+/.github/workflows/ebs-janitor.yml                               @huydhn @jeanschmidt
+
+# OSDC (Kubernetes runners on EKS), including the Windows node pools and AMI
+/osdc/                                                           @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/osdc-*.yml                                    @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/workflows/_osdc-*.yml                                   @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/actions/osdc-setup/                                     @jeanschmidt @huydhn @zxiiro @mtarsel
+
+# Legacy ARC leftover (ArgoCD example runner set, no longer deployed)
+/argocd/                                                         @zxiiro @mtarsel
+
+# Agent sandbox (in OSDC)
+/osdc/modules/agent-sandbox/                                     @huydhn @izaitsevfb
+/osdc/modules/nodepools-agent-sandbox/                           @huydhn @izaitsevfb
+
+# Observability and alerting
+/grafana/                                                        @jeanschmidt @jathu @atalman
+/.github/workflows/grafana-publish.yml                           @jeanschmidt @jathu @atalman
+/osdc/modules/monitoring/kubernetes/alerts/                      @jeanschmidt @jathu @atalman @huydhn @zxiiro @mtarsel
+
+# Dashboards owned by other components
+/grafana/claude_billing.json                                     @georgehong @huydhn @jathu
+/grafana/macos_runners.json                                      @jeanschmidt @huydhn @malfet
+/grafana/dgx_b200.json                                           @nWEIdia @huydhn @atalman
+
+# Multi-tenant B200 hosts
+/multi-tenant/                                                   @nWEIdia @huydhn @atalman
+/.github/workflows/multi-tenant-*.yml                            @nWEIdia @huydhn @atalman
+
+# GPU dev servers (gpu-dev)
+/gpu-dev/                                                        @huydhn @jathu
+/.github/workflows/gpu-dev-*.yml                                 @huydhn @jathu
+/.github/workflows/_gpu-dev-*.yml                                @huydhn @jathu
+
+# CRCR (Cross-Repo CI Relay)
+/crcr/                                                           @atalman @albanD @jeanschmidt @fffrog @can-gaa-hou
+/.github/workflows/crcr-*.yml                                    @atalman @albanD @jeanschmidt @fffrog @can-gaa-hou
+
+# Claude GHA
+/.github/workflows/claude-code.yml                               @izaitsevfb @huydhn @drisspg
