@@ -193,7 +193,7 @@ listenerTemplate:
           - name: CAPACITY_AWARE_RUNNER_CPU
             value: "750m"
           - name: CAPACITY_AWARE_RUNNER_MEMORY
-            value: "1Gi"
+            value: "1536Mi"
           - name: CAPACITY_AWARE_NODE_FLEET
             value: "{{NODE_FLEET}}"
           - name: CAPACITY_AWARE_RUNNER_NODE_FLEET
@@ -319,10 +319,10 @@ template:
           # the image arrives.
           - name: ACTIONS_RUNNER_PREPARE_JOB_TIMEOUT_SECONDS
             value: "7200"
-          # Memory management: the runner pod has 1Gi shared between the .NET
-          # runner agent and Node.js container hooks. Without explicit caps,
-          # .NET claims 75% (768Mi) and Node.js claims 50% (512Mi) of the
-          # cgroup — combined 1280Mi > 1024Mi, still guaranteed OOM.
+          # Memory management: the runner pod has 1536Mi shared between the .NET
+          # runner agent (Runner.Listener + Runner.Worker, each with its own
+          # heap) and Node.js container hooks. Without explicit caps, .NET
+          # claims 75% and Node.js 50% of the cgroup, together over 100%.
           # Bumped from 512Mi to give native Node.js stdio buffers (held open
           # by slow CRI exec during pod-density bursts) headroom; observed
           # OOMs trace back to native buffers, not V8 heap or .NET managed heap.
@@ -331,7 +331,9 @@ template:
           # memory (actions/runner GetAsync without ResponseHeadersRead), and
           # an ~84 MB pytorch/pytorch tarball sent chunked (no Content-Length)
           # peaks above 200 MiB and throws OutOfMemoryException in Set up job.
-          # This is a cap, not a reservation; the pod request/limit is unchanged.
+          # The pod went from 1Gi to 1536Mi at the same time so the worst case
+          # (a heap at the cap while the hooks peak) still fits. c7i-runner
+          # nodes are CPU-bound (750m per pod), so this doesn't change packing.
           - name: DOTNET_GCHeapHardLimit
             value: "18000000"
           # Scale 0-9: higher = more aggressive GC, less memory, more pauses
@@ -354,10 +356,10 @@ template:
           # Must match CAPACITY_AWARE_RUNNER_CPU/MEMORY on the listener.
           limits:
             cpu: "750m"
-            memory: "1Gi"
+            memory: "1536Mi"
           requests:
             cpu: "750m"
-            memory: "1Gi"
+            memory: "1536Mi"
         volumeMounts:
           - name: hook-extensions
             mountPath: /home/runner/hook-extensions
