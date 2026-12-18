@@ -326,9 +326,14 @@ template:
           # Bumped from 512Mi to give native Node.js stdio buffers (held open
           # by slow CRI exec during pod-density bursts) headroom; observed
           # OOMs trace back to native buffers, not V8 heap or .NET managed heap.
-          # GCHeapHardLimit is hex: 0xC800000 = 200 MiB managed heap
+          # GCHeapHardLimit is hex: 0x18000000 = 384 MiB managed heap.
+          # Raised from 200 MiB: the runner buffers whole action archives in
+          # memory (actions/runner GetAsync without ResponseHeadersRead), and
+          # an ~84 MB pytorch/pytorch tarball sent chunked (no Content-Length)
+          # peaks above 200 MiB and throws OutOfMemoryException in Set up job.
+          # This is a cap, not a reservation; the pod request/limit is unchanged.
           - name: DOTNET_GCHeapHardLimit
-            value: "C800000"
+            value: "18000000"
           # Scale 0-9: higher = more aggressive GC, less memory, more pauses
           - name: DOTNET_GCConserveMemory
             value: "5"
