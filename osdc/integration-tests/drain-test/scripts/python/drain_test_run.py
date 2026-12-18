@@ -27,7 +27,6 @@ import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
-from typing import NamedTuple
 from uuid import uuid4
 
 from drain_test_checks import (
@@ -341,12 +340,6 @@ def process_group_running(pgid: int, deadline: float | None = None) -> bool:
     return False
 
 
-class InflightObservation(NamedTuple):
-    state: str
-    first_seen: float
-    sampled_at: float
-
-
 class DrainTest:
     def __init__(self, args: argparse.Namespace, run_key: str):
         self.args = args
@@ -367,7 +360,6 @@ class DrainTest:
         self.placements: dict[int, dict] = {}
         self.released_probes: set[int] = set()
         self.pending_held_release: str | None = None
-        self.last_inflight_job: InflightObservation | None = None
         self.last_unassigned_held_jobs: tuple[list[int], float] | None = None
         self.drain: subprocess.Popen | None = None
         self.desired: dict[str, int] = {}
@@ -403,65 +395,24 @@ class DrainTest:
         """Clamp a blocking operation to the current instance deadline."""
         return remaining(self.deadline, timeout)
 
-    def wait_for(self, description: str, check, timeout: float, poll: float = 10, *, progress=None) -> None:
-        """Retry convergence/API failures, but let definitive test failures escape.
-
-        progress() describes cached state and progress(include_age=True) adds
-        observation ages on timeout. Diagnostics must not change the check result.
-        Without progress, retain the last error as dated context while pending.
-        """
-
-        def render_progress(*, include_age: bool = False) -> str:
-            try:
-                return progress(include_age=True) if include_age else progress()
-            except Exception as exc:
-                return f"unavailable (progress failed: {type(exc).__name__}: {exc})"
-
+    def wait_for(self, description: str, check, timeout: float, poll: float = 10) -> None:
+        """Retry convergence/API failures, but let definitive test failures escape."""
         deadline = time.monotonic() + timeout
-        poll_result = "not_started"
-        poll_error = None
-        last_failure = None
-        last_progress = None
         try:
             with self.deadline_scope(deadline):
                 while True:
                     self.remaining(float("inf"))
                     try:
                         passed = check()
-                    except TimeoutError as exc:
-                        poll_result = "timeout"
-                        poll_error = str(exc) or type(exc).__name__
-                        raise
-                    except (ValueError, subprocess.SubprocessError) as exc:
-                        poll_result = "error"
-                        poll_error = str(exc) or type(exc).__name__
-                        last_failure = poll_error, time.monotonic()
-                    else:
-                        poll_result = "passed" if passed else "pending"
-                        poll_error = None
                         self.remaining(float("inf"))
-                        if poll_result == "passed":
-                            detail = f": {render_progress()}" if progress is not None else ""
-                            log.info("PASS: %s%s", description, detail)
+                        if passed:
+                            log.info("PASS: %s", description)
                             return
-                    if progress is not None:
-                        current = poll_error if poll_error is not None else render_progress()
-                        if current != last_progress:
-                            log.info("Waiting for %s: %s", description, current)
-                            last_progress = current
+                    except (ValueError, subprocess.SubprocessError) as exc:
+                        log.info("Waiting for %s: %s", description, str(exc) or type(exc).__name__)
                     time.sleep(self.remaining(poll))
         except TimeoutError as exc:
-            if poll_result == "passed":
-                poll_result = "passed_after_deadline"
-            details = [f"last_poll_result={poll_result}"]
-            if poll_error is not None:
-                details.append(f"last_poll_error={poll_error!r}")
-            elif poll_result == "pending" and progress is None and last_failure is not None:
-                error, failed_at = last_failure
-                details.append(f"previous_error={error!r}, previous_error_age={time.monotonic() - failed_at:.1f}s")
-            if progress is not None:
-                details.append(f"last_observation={render_progress(include_age=True)}")
-            raise TimeoutError(f"{description}: deadline exceeded ({', '.join(details)})") from exc
+            raise TimeoutError(f"{description}: deadline exceeded") from exc
 
     def record_recovery(self) -> dict[str, str]:
         """Persist intent before launching any drain writer; never tag the controller."""
@@ -736,50 +687,35 @@ class DrainTest:
             raise RuntimeError(f"Original {phase} probe jobs changed: {expected} -> {ids}")
         return jobs
 
-    def inflight_progress(self, *, include_age: bool = False) -> str:
-        observation = self.last_inflight_job
-        if observation is None:
-            return "unavailable (no unique matching job observed yet)"
-        if not include_age:
-            return observation.state
-        now = time.monotonic()
-        return (
-            f"({observation.state}, state_first_seen_ago={now - observation.first_seen:.1f}s, "
-            f"last_observed_ago={now - observation.sampled_at:.1f}s)"
-        )
-
     def inflight_ready(self) -> bool:
         job = self.probes("inflight", 1)[0]
         group = job.get("runner_group_name")
-        steps = job.get("steps")
-        active = []
-        other = []
-        for step in steps or []:
-            name = step.get("name") or "<unnamed>"
-            status = step.get("status") or "unknown"
-            if status == "in_progress":
-                active.append(name)
-            else:
-                conclusion = step.get("conclusion")
-                other.append(f"{name}={status}" + (f"({conclusion})" if conclusion else ""))
-        step_state = "steps=unavailable" if steps is None else f"active_steps={active}"
-        if other:
-            step_state += f", other_steps={other}"
-        state = (
-            f"job_id={job['id']}, status={job['status']}, runner_id={job.get('runner_id') or 'unassigned'}, "
-            f"runner_name={job.get('runner_name')!r}, runner_group={group!r}, {step_state}"
+        steps = job.get("steps", [])
+        if isinstance(steps, list):
+            step_log = [
+                (step.get("name"), step.get("status"), step.get("conclusion"))
+                if isinstance(step, dict)
+                else f"<invalid {type(step).__name__}>"
+                for step in steps
+            ]
+        else:
+            step_log = f"<invalid {type(steps).__name__}>"
+        log.info(
+            "In-flight job: id=%s, status=%s, runner_id=%s, runner_name=%s, runner_group=%s, steps=%s",
+            job["id"],
+            job["status"],
+            job.get("runner_id"),
+            job.get("runner_name"),
+            group,
+            step_log,
         )
-        now = time.monotonic()
-        previous = self.last_inflight_job
-        first_seen = previous.first_seen if previous is not None and previous.state == state else now
-        self.last_inflight_job = InflightObservation(state, first_seen, now)
         if job["status"] == "completed":
-            raise RuntimeError(f"In-flight probe finished before drain: {state}, conclusion={job.get('conclusion')}")
+            raise RuntimeError("In-flight probe finished before drain")
         if job.get("runner_id") and group and group != self.group:
-            raise RuntimeError(
-                f"In-flight probe was assigned to a different runner group: expected={self.group}, {state}"
-            )
-        return bool(job.get("runner_id")) and INFLIGHT_WAIT_STEP in active
+            raise RuntimeError("In-flight probe was assigned to a different runner group")
+        return bool(job.get("runner_id")) and any(
+            step["name"] == INFLIGHT_WAIT_STEP and step["status"] == "in_progress" for step in (steps or [])
+        )
 
     def drained(self, *, strict: bool = False) -> bool:
         """Allow initial convergence, but reject observed regressions immediately."""
@@ -1126,11 +1062,9 @@ class DrainTest:
         self.create_pr()
         self.wait_for("canary workflow created", self.find_run, 120)
         self.wait_for(
-            f"drain-inflight step {INFLIGHT_WAIT_STEP!r} (run_id={self.run_id}, "
-            f"cluster={self.cluster}, group={self.group}, label={self.probe_label})",
+            f"in-flight job executing its wait step on {self.cluster}",
             self.inflight_ready,
             self.args.start_timeout,
-            progress=self.inflight_progress,
         )
         if drain_owner is None:
             drain_owner = self.record_recovery()

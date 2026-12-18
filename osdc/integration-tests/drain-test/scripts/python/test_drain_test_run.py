@@ -216,18 +216,6 @@ def test_missing_placement_evidence_times_out_without_release(placement_controll
         assert clock[0] == 10
 
 
-def test_pending_held_job_retains_previous_placement_error(placement_controller, monkeypatch, clock):
-    test, jobs, pods, _ = placement_controller
-    pods[:] = [pod for pod in pods if pod["metadata"]["name"] != "probe-2-workflow"]
-    queued = [gated_job(n, status="queued") for n in (1, 2, 3)]
-    monkeypatch.setattr(test, "jobs", Mock(side_effect=[[queued[0], jobs[1], queued[2]], queued]))
-    with pytest.raises(TimeoutError, match="last_poll_result=pending") as exc:
-        test.wait_for("held jobs succeed after undrain", test.advance_held_probes, 10, poll=5)
-    assert "previous_error='Missing or ambiguous workflow pod for runner probe-2'" in str(exc.value)
-    assert "previous_error_age=10.0s" in str(exc.value)
-    test.api.assert_not_called()
-
-
 def test_held_jobs_wait_for_gate_and_can_complete_with_empty_stale_baseline(placement_controller):
     test, jobs, _pods, _nodes = placement_controller
     test.refresh_nodes.clear()
@@ -671,73 +659,18 @@ def test_transports_preserve_command_deadline(controller, monkeypatch, clock, tr
         invoke()
 
 
-def test_wait_convergence_and_deadline(controller, clock):
+def test_wait_convergence_and_deadline(controller, clock, caplog):
+    caplog.set_level("INFO")
     check = Mock(side_effect=[ValueError("not zero"), False, True])
     controller.wait_for("drain", check, timeout=5, poll=1)
+    assert "Waiting for drain: not zero" in caplog.text
     assert clock[0] == 2
-    with pytest.raises(TimeoutError, match=r"deadline exceeded.*API unavailable"):
+    with pytest.raises(TimeoutError, match=r"^queued: deadline exceeded$"):
         controller.wait_for("queued", Mock(side_effect=subprocess.SubprocessError("API unavailable")), timeout=1)
+    assert "Waiting for queued: API unavailable" in caplog.text
     assert clock[0] == 3
     with pytest.raises(RuntimeError, match="escaped"):
         controller.wait_for("queued", Mock(side_effect=RuntimeError("escaped")), timeout=1)
-
-
-def test_wait_distinguishes_pending_result_from_previous_error(controller, clock):
-    check = Mock(side_effect=[ValueError("first error"), ValueError("missing pod"), False, False])
-    with pytest.raises(TimeoutError, match="deadline exceeded") as exc:
-        controller.wait_for("placement", check, timeout=4, poll=1)
-    message = str(exc.value)
-    assert "last_poll_result=pending" in message
-    assert "previous_error='missing pod'" in message
-    assert "previous_error_age=3.0s" in message
-    assert "first error" not in message
-    assert "last_poll_error=" not in message
-    assert clock[0] == 4
-
-
-def test_wait_reports_empty_exception_by_type(controller, clock):
-    check = Mock(side_effect=[False, subprocess.SubprocessError()])
-    with pytest.raises(TimeoutError, match="last_poll_error='SubprocessError'") as exc:
-        controller.wait_for("startup", check, timeout=2, poll=1)
-    assert "last_poll_result=error" in str(exc.value)
-
-
-def test_wait_reports_expired_budget_before_first_poll(controller, clock):
-    check = Mock()
-    with pytest.raises(TimeoutError, match="last_poll_result=not_started"):
-        controller.wait_for("startup", check, timeout=0)
-    check.assert_not_called()
-
-
-@pytest.mark.parametrize("pending", [False, True])
-def test_wait_reports_nested_timeout_instead_of_earlier_poll(controller, clock, pending):
-    inner = TimeoutError("refresh taints preserved: deadline exceeded")
-    results = [ValueError("missing pod"), False, inner] if pending else [ValueError("missing pod"), inner]
-    check = Mock(side_effect=results)
-    with pytest.raises(TimeoutError) as exc:
-        controller.wait_for("held", check, timeout=10, poll=1)
-    assert exc.value.__cause__ is inner
-    assert "last_poll_result=timeout" in str(exc.value)
-    assert "last_poll_error='refresh taints preserved: deadline exceeded'" in str(exc.value)
-    assert "missing pod" not in str(exc.value)
-    assert clock[0] == len(results) - 1
-
-
-def test_progress_failure_does_not_retry_success(controller, clock, caplog):
-    check = Mock(return_value=True)
-    progress = Mock(side_effect=ValueError("format failed"))
-    with caplog.at_level("INFO"):
-        controller.wait_for("startup", check, 5, progress=progress)
-    check.assert_called_once_with()
-    assert "PASS: startup" in caplog.text
-    assert "format failed" in caplog.text
-
-
-def test_progress_failure_does_not_mask_timeout(controller, clock):
-    with pytest.raises(TimeoutError, match="last_poll_result=pending") as exc:
-        controller.wait_for("startup", lambda: False, 5, progress=lambda: "queued")
-    assert "last_observation=unavailable" in str(exc.value)
-    assert "TypeError" in str(exc.value)
 
 
 @pytest.mark.parametrize(
@@ -1617,6 +1550,55 @@ def test_canary_run_lookup_and_job_api(controller, monkeypatch):
         controller.find_run()
 
 
+def test_inflight_timeout_logs_each_poll_without_stale_error(controller, monkeypatch, clock, caplog):
+    queued = job(status="queued", group=None, conclusion=None)
+    starting = {
+        **queued,
+        "status": "in_progress",
+        "runner_id": 8,
+        "runner_name": "runner-8",
+        "runner_group_name": CLUSTER,
+        "steps": [{"name": "Set up job", "status": "completed", "conclusion": "success"}],
+    }
+    jobs = Mock(side_effect=[[], [queued], [queued], [starting]])
+    monkeypatch.setattr(controller, "jobs", jobs)
+    with caplog.at_level("INFO"), pytest.raises(TimeoutError, match=r"^startup: deadline exceeded$"):
+        controller.wait_for("startup", controller.inflight_ready, 40)
+    assert "visible jobs: []" in caplog.text
+    assert caplog.text.count("status=queued") == 2
+    assert "runner_id=8" in caplog.text
+    assert "runner_name=runner-8" in caplog.text
+    assert f"runner_group={CLUSTER}" in caplog.text
+    assert "('Set up job', 'completed', 'success')" in caplog.text
+    assert jobs.call_count == 4
+    assert clock[0] == 40
+
+
+def test_inflight_logs_each_retry_and_actual_runner_group(controller, monkeypatch, clock, caplog):
+    wrong_group = {**job(status="in_progress", group="other", conclusion=None), "runner_id": 8}
+    jobs = Mock(side_effect=[[], [], [wrong_group]])
+    monkeypatch.setattr(controller, "jobs", jobs)
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError, match="different runner group"):
+        controller.wait_for("startup", controller.inflight_ready, 30)
+    assert caplog.text.count("Waiting for startup: Expected 1 inflight job, got 0") == 2
+    assert "runner_group=other" in caplog.text
+    assert jobs.call_count == 3
+    assert clock[0] == 20
+
+
+def test_inflight_logging_preserves_step_checks(controller, monkeypatch, caplog):
+    queued = {**job(status="queued", conclusion=None), "steps": 5}
+    ready = {"name": module.INFLIGHT_WAIT_STEP, "status": "in_progress"}
+    running = {**job(status="in_progress", conclusion=None), "runner_id": 8, "steps": [None, ready]}
+    monkeypatch.setattr(controller, "jobs", Mock(side_effect=[[queued], [running]]))
+    with caplog.at_level("INFO"):
+        assert not controller.inflight_ready()
+        with pytest.raises(TypeError):
+            controller.inflight_ready()
+    assert "steps=<invalid int>" in caplog.text
+    assert "steps=['<invalid NoneType>', ('Wait for drain', 'in_progress', None)]" in caplog.text
+
+
 def test_wait_for_actual_inflight_step(controller, monkeypatch):
     running = job(status="in_progress")
     jobs = Mock(return_value=[running])
@@ -1626,54 +1608,17 @@ def test_wait_for_actual_inflight_step(controller, monkeypatch):
     assert not controller.inflight_ready()
     running["runner_id"] = 3
     assert controller.inflight_ready()
+    running["steps"].append(None)  # Logging must not break a check that already matched.
+    assert controller.inflight_ready()
+    running["steps"].pop()
     running["runner_group_name"] = None
     assert controller.inflight_ready()  # tolerate transient null while runner_id is set
     running["runner_group_name"] = "other"
-    with pytest.raises(RuntimeError, match="different runner group") as exc:
+    with pytest.raises(RuntimeError, match="different runner group"):
         controller.inflight_ready()
-    assert f"expected={CLUSTER}" in str(exc.value)
-    assert "runner_group='other'" in str(exc.value)
-    assert "active_steps=['Wait for drain']" in str(exc.value)
     jobs.return_value = [job()]
-    with pytest.raises(RuntimeError, match="finished before drain") as exc:
+    with pytest.raises(RuntimeError, match="finished before drain"):
         controller.inflight_ready()
-    assert "job_id=1, status=completed" in str(exc.value)
-    assert "conclusion=success" in str(exc.value)
-
-
-def test_inflight_requires_explicit_running_status_only_on_wait_step(controller, monkeypatch):
-    wait_step = {"name": module.INFLIGHT_WAIT_STEP}
-    running = job(status="in_progress", conclusion=None)
-    running.update(runner_id=3, steps=[{"name": "Set up job"}, wait_step])
-    monkeypatch.setattr(controller, "jobs", lambda: [running])
-
-    assert not controller.inflight_ready()
-    assert "active_steps=[]" in controller.inflight_progress()
-    assert "Wait for drain=unknown" in controller.inflight_progress()
-    wait_step["status"] = "in_progress"
-    assert controller.inflight_ready()
-    assert "active_steps=['Wait for drain']" in controller.inflight_progress()
-
-
-def test_inflight_reports_missing_empty_and_non_running_steps(controller, monkeypatch):
-    running = job(status="in_progress", conclusion=None)
-    running["runner_id"] = 3
-    monkeypatch.setattr(controller, "jobs", lambda: [running])
-    assert not controller.inflight_ready()
-    assert "steps=unavailable" in controller.inflight_progress()
-    running["steps"] = []
-    assert not controller.inflight_ready()
-    assert "active_steps=[]" in controller.inflight_progress()
-    assert "unavailable" not in controller.inflight_progress()
-    running["steps"] = [
-        {},
-        {"name": "Set up job", "status": "completed", "conclusion": "failure"},
-        {"name": module.INFLIGHT_WAIT_STEP, "status": "queued"},
-    ]
-    assert not controller.inflight_ready()
-    assert "<unnamed>=unknown" in controller.inflight_progress()
-    assert "Set up job=completed(failure)" in controller.inflight_progress()
-    assert "Wait for drain=queued" in controller.inflight_progress()
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -1820,7 +1765,7 @@ def test_observation_fails_immediately_on_regression(observing_controller, clock
 @pytest.mark.parametrize(
     "failure", ["Missing ready listeners", "Missing or invalid gha_capacity_advertised_max_runners"]
 )
-def test_observation_retries_share_total_budget(observing_controller, clock, recover_at, failure):
+def test_observation_retries_share_total_budget(observing_controller, clock, recover_at, failure, caplog):
     test = observing_controller
     deadlines = []
 
@@ -1836,8 +1781,9 @@ def test_observation_retries_share_total_budget(observing_controller, clock, rec
         test.observe_held()
         assert clock[0] == ((recover_at + 9) // 10) * 10
     else:
-        with pytest.raises(TimeoutError, match=rf"drain still in effect: deadline exceeded.*{failure}"):
+        with caplog.at_level("INFO"), pytest.raises(TimeoutError, match=r"drain still in effect: deadline exceeded$"):
             test.observe_held()
+        assert f"drain still in effect: {failure}" in caplog.text
         assert clock[0] == 120
     assert deadlines == [120] * len(deadlines)
     assert test.jobs.call_count == test.scale_sets.call_count == len(deadlines)
@@ -1865,12 +1811,13 @@ def test_observation_slow_check_consumes_total_budget(observing_controller, cloc
 
 
 @pytest.mark.parametrize("parent_deadline", [85, 195])
-def test_observation_respects_parent_deadline(observing_controller, clock, parent_deadline):
+def test_observation_respects_parent_deadline(observing_controller, clock, parent_deadline, caplog):
     test = observing_controller
     test.deadline = parent_deadline
     test.capacities.side_effect = ValueError("Missing ready listeners")
-    with pytest.raises(TimeoutError, match=r"drain still in effect: deadline exceeded.*Missing ready listeners"):
+    with caplog.at_level("INFO"), pytest.raises(TimeoutError, match=r"drain still in effect: deadline exceeded$"):
         test.observe_held()
+    assert "drain still in effect: Missing ready listeners" in caplog.text
     assert clock[0] == min(parent_deadline, 120)
     assert test.deadline == parent_deadline
 
@@ -2017,11 +1964,12 @@ def test_refresh_taint_check_uses_uid_and_full_taint(controller, monkeypatch, ca
     assert ("live taint preservation was not observed" in caplog.text) == (state in ("deleted", "replaced"))
 
 
-def test_refresh_taint_query_failure_is_not_recycling(controller, monkeypatch, clock):
+def test_refresh_taint_query_failure_is_not_recycling(controller, monkeypatch, clock, caplog):
     controller.refresh_nodes = {"old": "runner"}
     monkeypatch.setattr(controller, "kube", Mock(side_effect=subprocess.SubprocessError("unavailable")))
-    with pytest.raises(TimeoutError, match=r"refresh taints preserved.*unavailable"):
+    with caplog.at_level("INFO"), pytest.raises(TimeoutError, match=r"refresh taints preserved: deadline exceeded$"):
         controller.verify_refresh_taints()
+    assert "refresh taints preserved: unavailable" in caplog.text
     assert clock[0] == 120
     assert controller.refresh_taint_failure is None
 
@@ -2254,112 +2202,6 @@ def release_controller(controller, monkeypatch):
     return controller
 
 
-def test_inflight_timeout_reports_latest_job_and_logs_changes(release_controller, monkeypatch, clock, caplog):
-    test = release_controller
-    test.run_id = 99
-    test.args.start_timeout = 50
-    queued = job(status="queued", job_id=42, group=None, conclusion=None)
-    starting = {
-        **queued,
-        "status": "in_progress",
-        "runner_id": 8,
-        "runner_name": "runner-8",
-        "runner_group_name": CLUSTER,
-        "steps": [{"name": "Set up job", "status": "in_progress"}],
-    }
-    assigned = {**starting, "steps": []}
-    jobs = Mock(side_effect=[[], [queued], [queued], [assigned], [starting]])
-    monkeypatch.setattr(test, "jobs", jobs)
-    monkeypatch.setattr(test, "inflight_ready", lambda: module.DrainTest.inflight_ready(test))
-    with caplog.at_level("INFO"), pytest.raises(TimeoutError) as exc:
-        test.run()
-
-    message = str(exc.value)
-    assert "job_id=42" in message
-    assert "status=in_progress" in message
-    assert "runner_id=8" in message
-    assert "runner-8" in message
-    assert "active_steps=['Set up job']" in message
-    assert "state_first_seen_ago=10.0s" in message
-    assert "last_observed_ago=10.0s" in message
-    assert "matched 0" not in message
-    assert "matched 0" in caplog.text
-    assert caplog.text.count("status=queued") == 1
-    assigned_logs = [line for line in caplog.messages if "runner-8" in line]
-    assert len(assigned_logs) == 2
-    assert "active_steps=[]" in assigned_logs[0]
-    assert "active_steps=['Set up job']" in assigned_logs[1]
-    assert "run_id=99" in caplog.text
-    assert TEST_PROBE_LABEL in caplog.text
-    assert jobs.call_count == 5
-    assert clock[0] == 50
-    module.subprocess.Popen.assert_not_called()
-
-
-@pytest.mark.parametrize("seen", [True, False])
-def test_inflight_timeout_separates_api_failure_from_last_job(release_controller, monkeypatch, clock, seen):
-    test = release_controller
-    test.args.start_timeout = 30
-    first = [job(status="queued", group=None, conclusion=None)] if seen else []
-    error = subprocess.SubprocessError("GitHub unavailable")
-    jobs = Mock(side_effect=[first, error, error])
-    monkeypatch.setattr(test, "jobs", jobs)
-    monkeypatch.setattr(test, "inflight_ready", lambda: module.DrainTest.inflight_ready(test))
-    with pytest.raises(TimeoutError, match="GitHub unavailable") as exc:
-        test.run()
-    message = str(exc.value)
-    assert "last_poll_error='GitHub unavailable'" in message
-    if seen:
-        assert "last_observed_ago=30.0s" in message
-        assert "status=queued, runner_id=unassigned" in message
-    else:
-        assert "last_observation=unavailable" in message
-    assert jobs.call_count == 3
-    assert clock[0] == 30
-
-
-def test_inflight_repeated_polls_refresh_only_observation_age(controller, monkeypatch, clock, caplog):
-    jobs = Mock(return_value=[job(status="queued", group=None, conclusion=None)])
-    monkeypatch.setattr(controller, "jobs", jobs)
-    with caplog.at_level("INFO"), pytest.raises(TimeoutError) as exc:
-        controller.wait_for("startup", controller.inflight_ready, 1800, progress=controller.inflight_progress)
-    assert "state_first_seen_ago=1800.0s" in str(exc.value)
-    assert "last_observed_ago=10.0s" in str(exc.value)
-    assert caplog.text.count("status=queued") == 1
-    assert jobs.call_count == 180
-
-
-def test_inflight_logs_unchanged_job_once_on_api_recovery(controller, monkeypatch, clock, caplog):
-    queued = [job(status="queued", group=None, conclusion=None)]
-    error = subprocess.SubprocessError("GitHub unavailable")
-    jobs = Mock(side_effect=[queued, error, error, queued, queued])
-    monkeypatch.setattr(controller, "jobs", jobs)
-    with caplog.at_level("INFO"), pytest.raises(TimeoutError) as exc:
-        controller.wait_for("startup", controller.inflight_ready, 50, progress=controller.inflight_progress)
-
-    assert len(caplog.messages) == 3
-    assert "status=queued" in caplog.messages[0]
-    assert "GitHub unavailable" in caplog.messages[1]
-    assert caplog.messages[2] == caplog.messages[0]
-    assert "GitHub unavailable" not in str(exc.value)
-    assert "last_observed_ago=10.0s" in str(exc.value)
-
-
-def test_inflight_first_poll_ready_logs_runner(controller, monkeypatch, clock, caplog):
-    running = job(status="in_progress")
-    running.update(
-        runner_id=8, runner_name="runner-8", steps=[{"name": module.INFLIGHT_WAIT_STEP, "status": "in_progress"}]
-    )
-    jobs = Mock(return_value=[running])
-    monkeypatch.setattr(controller, "jobs", jobs)
-    with caplog.at_level("INFO"):
-        controller.wait_for("startup", controller.inflight_ready, 10, progress=controller.inflight_progress)
-    assert "PASS: startup" in caplog.text
-    assert "runner-8" in caplog.text
-    assert "active_steps=['Wait for drain']" in caplog.text
-    jobs.assert_called_once_with()
-
-
 @pytest.mark.parametrize("unavailable", [None, "limits", "capacity", "deadline", "jobs"])
 def test_held_timeout_reports_available_diagnostics(release_controller, monkeypatch, clock, caplog, unavailable):
     test = release_controller
@@ -2397,10 +2239,12 @@ def test_held_timeout_reports_available_diagnostics(release_controller, monkeypa
     monkeypatch.setattr(test, "capacities", read_capacities)
     with (
         test.deadline_scope(main_deadline),
-        pytest.raises(TimeoutError, match=r"held jobs succeed after undrain: deadline exceeded .*gh"),
+        caplog.at_level("INFO"),
+        pytest.raises(TimeoutError, match=r"held jobs succeed after undrain: deadline exceeded$"),
     ):
         test.run()
 
+    assert f"held jobs succeed after undrain: {job_error}" in caplog.text
     assert "scale_set=cpu, original_held_job_ids=[101, 102, 103]" in caplog.text
     assert "expected_runner_limits={'cpu': 8}" in caplog.text
     if unavailable == "jobs":
@@ -2684,7 +2528,7 @@ def test_nonzero_recipe_exit_is_failure(controller, monkeypatch):
     assert controller.draining
 
 
-def test_drain_cannot_pass_without_zero_limits(controller, monkeypatch, clock):
+def test_drain_cannot_pass_without_zero_limits(controller, monkeypatch, clock, caplog):
     for name in ("prepare", "create_pr", "find_run", "inflight_ready"):
         monkeypatch.setattr(controller, name, Mock(return_value=True))
     monkeypatch.setattr(controller, "scale_sets", lambda: ars(8))
@@ -2699,8 +2543,12 @@ def test_drain_cannot_pass_without_zero_limits(controller, monkeypatch, clock):
         return check()
 
     monkeypatch.setattr(controller, "wait_for", wait)
-    with pytest.raises(TimeoutError, match="Runner limits differ"):
+    with (
+        caplog.at_level("INFO"),
+        pytest.raises(TimeoutError, match=r"zero runner limits and advertised capacity: deadline exceeded$"),
+    ):
         controller.run()
+    assert "zero runner limits and advertised capacity: Runner limits differ" in caplog.text
     popen.assert_called_once()
 
 
@@ -3231,25 +3079,30 @@ def test_nested_deadlines_only_shorten_and_reset(controller, clock):
     assert controller.remaining(30) == 30
 
 
-@pytest.mark.parametrize("mode", ["plain", "previous_error", "inflight"])
-def test_wait_rejects_success_returned_after_deadline(controller, clock, mode, monkeypatch):
-    running = job(status="in_progress", conclusion=None)
-    running.update(runner_id=8, steps=[{"name": module.INFLIGHT_WAIT_STEP, "status": "in_progress"}])
-    monkeypatch.setattr(controller, "jobs", lambda: [running])
-
+def test_wait_rejects_success_returned_after_deadline(controller, clock, monkeypatch, caplog):
     def slow_check():
-        if mode == "previous_error" and clock[0] == 0:
-            raise ValueError("missing pod")
         clock[0] += 6
-        return controller.inflight_ready() if mode == "inflight" else True
+        assert controller.inflight_ready()
+        return True
 
-    progress = controller.inflight_progress if mode == "inflight" else None
-    with pytest.raises(TimeoutError, match="late success: deadline exceeded") as exc:
-        controller.wait_for("late success", slow_check, 5, poll=1, progress=progress)
-    assert "last_poll_result=passed_after_deadline" in str(exc.value)
-    assert "missing pod" not in str(exc.value)
-    if mode == "inflight":
-        assert "active_steps=['Wait for drain']" in str(exc.value)
+    running = job(status="in_progress", conclusion=None)
+    running["runner_id"] = 8
+    running["steps"] = [{"name": module.INFLIGHT_WAIT_STEP, "status": "in_progress"}]
+    monkeypatch.setattr(controller, "jobs", Mock(return_value=[running]))
+    with caplog.at_level("INFO"), pytest.raises(TimeoutError, match=r"late success: deadline exceeded$"):
+        controller.wait_for("late success", slow_check, 5)
+    assert "runner_id=8" in caplog.text
+    assert module.INFLIGHT_WAIT_STEP in caplog.text
+    assert "PASS:" not in caplog.text
+
+
+def test_wait_preserves_nested_timeout(controller, clock):
+    inner = TimeoutError("refresh taints preserved: deadline exceeded")
+    check = Mock(side_effect=[ValueError("missing pod"), inner])
+    with pytest.raises(TimeoutError, match=r"^held: deadline exceeded$") as exc:
+        controller.wait_for("held", check, 10, poll=1)
+    assert exc.value.__cause__ is inner
+    assert clock[0] == 1
 
 
 def test_wait_clamps_api_call_to_both_phase_and_total_budget(controller, monkeypatch, clock):
