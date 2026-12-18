@@ -16,8 +16,12 @@ The full map of components across all the CI repos is on the PyTorch wiki: [CI i
 | Multi-tenant B200 hosts | Ansible setup for shared bare-metal hosts with NVIDIA B200 GPUs, plus the GPU runner image. | `multi-tenant/` (Ansible) | Wei Wang (@nWEIdia) *, Huy Do (@huydhn), Andrey Talman (@atalman) |
 | GPU dev servers (gpu-dev) | Developers reserve 1, 2, 4 or 8 GPUs on a Kubernetes pod with SSH access. | `gpu-dev/` | Huy Do (@huydhn), Jathu Satkunarajah (@jathu) |
 | CRCR (Cross-Repo CI Relay) | Forwards pytorch/pytorch PR events to downstream repos so they run their own CI, and triages vLLM CI failures on PyTorch nightly builds. | `crcr/` Terraform | Andrey Talman (@atalman), Alban Desmaison (@albanD), Jean Schmidt (@jeanschmidt). Also requested for review on `crcr/`, `.github/workflows/crcr-*.yml`: @fffrog, @can-gaa-hou |
-| Claude GHA | GitHub Actions workflows that run Claude Code when a maintainer mentions @claude in an issue or comment. | `claude-code.yml` caller | Ivan Zaitsev (@izaitsevfb), Driss Guessous (@drisspg) * |
+| Claude GHA | GitHub Actions workflows that run Claude Code when a maintainer mentions @claude in an issue or comment. | `claude-code.yml` caller | Ivan Zaitsev (@izaitsevfb), Huy Do (@huydhn), Driss Guessous (@drisspg) * |
 
 \* No write access to this repo yet, so CODEOWNERS leaves them out and GitHub does not request their review.
+
+The EBS janitor (`ebs-janitor/`), which deletes disk volumes that old EC2 runners left behind, is owned by Huy Do (@huydhn) and Jean Schmidt (@jeanschmidt).
+
+Paths that belong to no component above, such as the README, LICENSE and repo-wide config, are owned by Huy Do (@huydhn) and Jean Schmidt (@jeanschmidt). The catch-all line at the top of CODEOWNERS sets this.
 
 To change an owner, update CODEOWNERS and this page in the same PR.

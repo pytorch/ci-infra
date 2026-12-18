@@ -7,6 +7,9 @@
 # This file only subscribes owners to PRs that touch their paths. Their approval
 # is not required to merge.
 
+# Catch-all: any path no line below matches, including repo-wide files and new paths
+*                                                                @huydhn @jeanschmidt
+
 # Kept from the earlier file: workflows, helper scripts and modules not mapped to one component
 /.github/workflows/                                              @jeanschmidt @zxiiro @mtarsel
 /scripts/                                                        @jeanschmidt @zxiiro @mtarsel
@@ -18,14 +21,15 @@
 # EC2 Linux runners (ALI)
 /helpers/                                                        @jeanschmidt @huydhn @zxiiro @mtarsel
 /modules/backend-state/                                          @jeanschmidt @huydhn @zxiiro @mtarsel
-/ebs-janitor/                                                    @jeanschmidt @huydhn @zxiiro @mtarsel
-/.github/workflows/ebs-janitor.yml                               @jeanschmidt @huydhn @zxiiro @mtarsel
+/ebs-janitor/                                                    @huydhn @jeanschmidt
+/.github/workflows/ebs-janitor.yml                               @huydhn @jeanschmidt
 
 # OSDC (Kubernetes runners on EKS), including the Windows node pools and AMI
 /osdc/                                                           @jeanschmidt @huydhn @zxiiro @mtarsel
 /argocd/                                                         @jeanschmidt @huydhn @zxiiro @mtarsel
 /.github/workflows/osdc-*.yml                                    @jeanschmidt @huydhn @zxiiro @mtarsel
 /.github/workflows/_osdc-*.yml                                   @jeanschmidt @huydhn @zxiiro @mtarsel
+/.github/actions/osdc-setup/                                     @jeanschmidt @huydhn @zxiiro @mtarsel
 
 # Agent sandbox (in OSDC)
 /osdc/modules/agent-sandbox/                                     @huydhn @izaitsevfb
@@ -55,4 +59,4 @@
 /.github/workflows/crcr-*.yml                                    @atalman @albanD @jeanschmidt @fffrog @can-gaa-hou
 
 # Claude GHA
-/.github/workflows/claude-code.yml                               @izaitsevfb
+/.github/workflows/claude-code.yml                               @izaitsevfb @huydhn
