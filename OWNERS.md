@@ -22,6 +22,6 @@ The full map of components across all the CI repos is on the PyTorch wiki: [CI i
 
 The EBS janitor (`ebs-janitor/`), which deletes disk volumes that old EC2 runners left behind, is owned by Huy Do (@huydhn) and Jean Schmidt (@jeanschmidt).
 
-Paths that belong to no component above, such as the README, LICENSE and repo-wide config, are owned by Huy Do (@huydhn) and Jean Schmidt (@jeanschmidt). The catch-all line at the top of CODEOWNERS sets this.
+Paths that belong to no component above, such as the README, LICENSE and repo-wide config, are owned by Huy Do (@huydhn), Jean Schmidt (@jeanschmidt) and Thanh Ha (@zxiiro). The catch-all line at the top of CODEOWNERS sets this.
 
 To change an owner, update CODEOWNERS and this page in the same PR.

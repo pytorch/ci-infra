@@ -8,7 +8,7 @@
 # is not required to merge.
 
 # Catch-all: any path no line below matches, including repo-wide files and new paths
-*                                                                @huydhn @jeanschmidt
+*                                                                @huydhn @jeanschmidt @zxiiro
 
 # Kept from the earlier file: workflows, helper scripts and modules not mapped to one component
 /.github/workflows/                                              @jeanschmidt @zxiiro @mtarsel
