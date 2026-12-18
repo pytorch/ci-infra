@@ -44,12 +44,12 @@
 
 # Dashboards owned by other components
 /grafana/claude_billing.json                                     @georgehong @huydhn @jathu
-/grafana/macos_runners.json                                      @jeanschmidt @huydhn
-/grafana/dgx_b200.json                                           @huydhn @atalman
+/grafana/macos_runners.json                                      @jeanschmidt @huydhn @malfet
+/grafana/dgx_b200.json                                           @nWEIdia @huydhn @atalman
 
 # Multi-tenant B200 hosts
-/multi-tenant/                                                   @huydhn @atalman
-/.github/workflows/multi-tenant-*.yml                            @huydhn @atalman
+/multi-tenant/                                                   @nWEIdia @huydhn @atalman
+/.github/workflows/multi-tenant-*.yml                            @nWEIdia @huydhn @atalman
 
 # GPU dev servers (gpu-dev)
 /gpu-dev/                                                        @huydhn @jathu
@@ -61,4 +61,4 @@
 /.github/workflows/crcr-*.yml                                    @atalman @albanD @jeanschmidt @fffrog @can-gaa-hou
 
 # Claude GHA
-/.github/workflows/claude-code.yml                               @izaitsevfb @huydhn
+/.github/workflows/claude-code.yml                               @izaitsevfb @huydhn @drisspg
