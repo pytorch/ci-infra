@@ -50,5 +50,18 @@ kubectl rollout restart deployment/clickhouse-mcp-server -n ai-sandbox
 
 ## Change it
 
-Change `grants.sql` or `user.sql` in a PR. After it merges, run the changed file as an
-admin and then `check_user.py`.
+Change `grants.sql` or `user.sql` in a PR, with the integration test's ClickHouse step
+(`osdc/integration-tests/workflows/integration-test.yaml.tpl`) updated to match:
+`GRANTS_SHA256` for a change to `grants.sql`, `SETTINGS_SHA256` for a change to a profile
+value, and the step's settings list for a setting added, removed or renamed. A database
+added or removed also means rerunning `make_roles.py` and updating `ROLES_SHA256`, and the
+test's grant (`GRANTED`, its manifest's `tables`). `test_check_user.py` fails until they
+match.
+
+That step compares the one live user, which every cluster shares, with the commit under
+test, so it fails whenever the two differ. Apply the changed files as an admin right before
+the PR merges (`roles.sql` before `grants.sql`), then run `check_user.py`. Until the PR merges, the step fails on runs of
+main; once the merged commit deploys, every cluster passes again. If the PR does not
+merge, apply the previous files again; `roles.sql` replaces the roles the user and each set
+role held, and where the previous commit has none, revoke them
+(`REVOKE <the set roles> FROM agent_sandbox_mcp`).

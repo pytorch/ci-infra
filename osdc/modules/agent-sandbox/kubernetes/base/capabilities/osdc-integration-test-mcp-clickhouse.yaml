@@ -1,0 +1,29 @@
+# The MCP gateway's ClickHouse service in this module's integration test: `test-agent-sandbox`
+# in osdc/integration-tests/workflows/integration-test.yaml.tpl has Claude Code run seven
+# queries through mcp__clickhouse__run_query: a known record (pytorch/pytorch issue 1's
+# title), the user's grants through its roles and the roles themselves, the tables it can
+# see with their engines, its settings, the role the call ran with, and a read of the one
+# database this grant leaves out, which must be refused. So the signed grant, the task's
+# check, the gateway, the caller token, clickhouse-mcp-server, its per-call role and the
+# ClickHouse user are proven end to end with no ClickHouse credential in the task pod, and
+# the user's grants, roles and tables are checked against clickhouse/. Same client as
+# osdc-integration-test; the model is the dispatcher's default. Needs the
+# clickhouse-mcp-server Secret on the cluster.
+name: osdc-integration-test-mcp-clickhouse
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch-canary
+      repository_id: "398371105"
+      repository_owner_id: "21003710"
+  triggers: [pull_request]
+  workflows: [.github/workflows/integration-test.yaml]
+sandbox:
+  repos: [pytorch/pytorch]
+  harness: claude-code
+  harness_args: [--disallowedTools, Bash]
+  mcp_services:
+    clickhouse:
+      access: read
+      # Every database but infra_metrics, which the test reads to see it refused.
+      tables: [benchmark.*, ci.*, default.*, materialized_views.*]

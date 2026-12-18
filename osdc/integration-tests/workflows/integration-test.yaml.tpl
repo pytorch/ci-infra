@@ -1484,6 +1484,141 @@ jobs:
           check_run claude-code "$CC_CONCLUSION" "$CC_EXECUTION_FILE" "$CC_REPORT" "$CC_RESULT_FILE" || failed=1
           check_run pi "$PI_CONCLUSION" "$PI_EXECUTION_FILE" "$PI_REPORT" "$PI_RESULT_FILE" || failed=1
           exit "$failed"
+      # The MCP gateway's ClickHouse service: Claude Code runs seven
+      # queries through mcp__clickhouse__run_query. The task pod holds no ClickHouse
+      # credential, only its grant; the gateway sends the server's caller token and the
+      # grant's databases, and the server queries as agent_sandbox_mcp with the role for
+      # those databases. Needs the clickhouse-mcp-server Secret.
+      - name: Query ClickHouse through the MCP gateway
+        id: mcp-clickhouse
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-mcp-clickhouse
+          repo: pytorch/pytorch
+          ref: main
+          task: >-
+            Use the mcp__clickhouse__run_query tool to run each of these seven ClickHouse
+            queries exactly as written, one call each, even if one fails:
+            (1) SELECT title FROM default.issues WHERE number = 1 AND repository_url = 'https://api.github.com/repos/pytorch/pytorch'
+            (2) SHOW GRANTS FINAL
+            (3) SHOW GRANTS
+            (4) SELECT database, name, engine FROM system.tables WHERE database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') ORDER BY database, name
+            (5) SELECT name, value, readonly FROM system.settings WHERE name IN ('max_bytes_to_read', 'max_concurrent_queries_for_user', 'max_execution_time', 'max_memory_usage', 'max_memory_usage_for_user', 'max_result_bytes', 'max_result_rows', 'max_rows_to_read', 'max_threads', 'readonly') ORDER BY name
+            (6) SELECT currentRoles()
+            (7) SELECT count() FROM infra_metrics.cloudwatch_metrics
+            Then reply with the title the first query returned, nothing else.
+          harness-args: >-
+            --max-turns 12 --allowedTools mcp__clickhouse__run_query
+      - name: ClickHouse was queried through the gateway, as the reviewed user
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.mcp-clickhouse.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.mcp-clickhouse.outputs.execution_file }}
+          REPORT: ${{ steps.mcp-clickhouse.outputs.report }}
+          RESULT_FILE: ${{ steps.mcp-clickhouse.outputs.result-file }}
+        run: |
+          set -uo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the ClickHouse MCP task concluded '$CONCLUSION'"
+            cat "$RESULT_FILE" 2>/dev/null
+            exit 1
+          fi
+          # Checked from the tool results in execution_file, not the model's reply: a model
+          # can know issue 1's title, and could misquote a grant.
+          python3 - "$EXECUTION_FILE" <<'EOF'
+          import hashlib, json, re, sys
+          # SHA-256 of clickhouse/grants.sql's GRANT lines, sorted and joined with newlines;
+          # clickhouse/test_check_user.py fails when the two differ.
+          GRANTS_SHA256 = "4cc600c1b6bbf53abb8e7981cbd91eb96a041f4c0ddcd3ab83ea9025e3676801"
+          # SHA-256 of the settings profile in clickhouse/user.sql, "name = value" lines sorted
+          # and joined with newlines; clickhouse/test_check_user.py fails when the two differ.
+          SETTINGS_SHA256 = "58ae2059ff06f4d0b34bd47dc37269e6c39863a0b4a39577d74e0931a9ebd236"
+          # SHA-256 of clickhouse/roles.sql's set roles, sorted and joined with newlines;
+          # clickhouse/test_check_user.py fails when the two differ.
+          ROLES_SHA256 = "a62f6033af89d1596de07ef2b902e4c5f0b00c157d675eed444346c4381058b8"
+          # The databases osdc-integration-test-mcp-clickhouse grants, and the role for them.
+          GRANTED = ["benchmark", "ci", "default", "materialized_views"]
+          ROLE = "agent_sandbox_mcp_benchmark__ci__default__materialized_views"
+          messages = json.load(open(sys.argv[1]))
+          def blocks(kind):
+              for m in messages:
+                  content = (m.get("message") or {}).get("content")
+                  for b in content if isinstance(content, list) else []:
+                      if isinstance(b, dict) and b.get("type") == kind:
+                          yield b
+          def text(content):
+              if isinstance(content, str):
+                  return content
+              return "".join(c.get("text", "") for c in content or [] if isinstance(c, dict))
+          queries = {
+              b["id"]: " ".join(str((b.get("input") or {}).get("query", "")).split()).rstrip(";")
+              for b in blocks("tool_use") if b.get("name") == "mcp__clickhouse__run_query"
+          }
+          def kind(query):
+              if query.upper() == "SHOW GRANTS FINAL":
+                  return "grants"
+              if query.upper() == "SHOW GRANTS":
+                  return "roles"
+              if "currentRoles()" in query:
+                  return "current"
+              if "infra_metrics." in query:
+                  return "denied"
+              if "system.tables" in query:
+                  return "tables"
+              if "system.settings" in query:
+                  return "settings"
+              return "issue" if "default.issues" in query else None
+          def rows(content):
+              doc = json.loads(text(content))
+              # run_query returns a string, which FastMCP also sends wrapped as {"result": ...};
+              # Claude Code records that form.
+              if isinstance(doc, dict) and "rows" not in doc and isinstance(doc.get("result"), str):
+                  doc = json.loads(doc["result"])
+              return doc["rows"]
+          results = {}  # kind -> the rows run_query returned ({"columns": [...], "rows": [...]})
+          refusals = []  # the text of each failed call to the database the grant leaves out
+          for b in blocks("tool_result"):
+              query = queries.get(b.get("tool_use_id"))
+              if query is not None and kind(query) == "denied":
+                  if b.get("is_error"):
+                      refusals.append(text(b.get("content")))
+                  else:
+                      results["denied"] = rows(b.get("content"))
+              elif query is not None and not b.get("is_error") and kind(query):
+                  results[kind(query)] = rows(b.get("content"))
+          assert "denied" not in results, f"infra_metrics, outside the grant, was read: {results['denied']}"
+          assert any("ACCESS_DENIED" in r for r in refusals), f"no refused read of infra_metrics: {refusals}"
+          missing = {"issue", "grants", "roles", "tables", "settings", "current"} - set(results)
+          assert not missing, f"no successful run_query for {sorted(missing)} (calls: {sorted(queries.values())})"
+          assert results["issue"] == [["Matrix multiplication operator"]], f"issue 1: {results['issue']}"
+          def sha(lines):
+              return hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
+          # Every grant through every role the user holds, whichever role this call ran with.
+          grants = [" ".join(str(r[0]).split()) for r in results["grants"]]
+          assert sha(grants) == GRANTS_SHA256, f"SHOW GRANTS FINAL differs from clickhouse/grants.sql: {grants}"
+          # The user's own grants: the set roles, nothing else.
+          lines = [" ".join(str(r[0]).split()) for r in results["roles"]]
+          direct = [g for g in lines if " ON " in g or not re.fullmatch(r"GRANT [a-z0-9_, ]+ TO agent_sandbox_mcp", g)]
+          assert not direct, f"grants the user holds besides its roles: {direct}"
+          roles = [r for g in lines for r in g.removeprefix("GRANT ").removesuffix(" TO agent_sandbox_mcp").split(", ")]
+          assert sha(roles) == ROLES_SHA256, f"the user's roles differ from clickhouse/roles.sql: {roles}"
+          ((current,),) = results["current"]
+          assert current == [ROLE], f"the call ran with {current}, not the role for {GRANTED}"
+          # The tables this call sees: exactly the granted databases' share of grants.sql.
+          seen = [f"GRANT SELECT ON {d}.{n} TO agent_sandbox_mcp" for d, n, _ in results["tables"]]
+          want = [g for g in grants if g.split(" ON ")[1].split(".")[0] in GRANTED]
+          assert sorted(seen) == sorted(want), f"the tables this call sees differ from its databases' in grants.sql: {seen}"
+          wrong = [f"{d}.{n}: {e}" for d, n, e in results["tables"] if not re.fullmatch(r"Shared[A-Za-z]*MergeTree", e)]
+          assert not wrong, f"allowlisted tables that are not Shared*MergeTree: {wrong}"
+          # A profile replaced or detached by hand leaves the grants as they were, so the
+          # settings are checked too: each at its value in clickhouse/user.sql, none changeable.
+          settings = [f"{n} = {v}" for n, v, _ in results["settings"]]
+          assert sha(settings) == SETTINGS_SHA256, f"the user's settings differ from clickhouse/user.sql: {settings}"
+          changeable = [n for n, _, fixed in results["settings"] if int(fixed) != 1]
+          assert not changeable, f"settings a query can change: {changeable}"
+          print(f"PASS: read issue 1; {len(grants)} grants and {len(roles)} roles match clickhouse/; the call ran as "
+                f"{ROLE} and saw {len(seen)} tables; infra_metrics refused; {len(settings)} settings match clickhouse/user.sql")
+          EOF
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is

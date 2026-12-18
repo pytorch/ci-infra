@@ -61,3 +61,4 @@ configMapGenerator:
       - capabilities/osdc-integration-test-pi.yaml
       - capabilities/osdc-integration-test-mcp-github.yaml
       - capabilities/osdc-integration-test-mcp-github-pi.yaml
+      - capabilities/osdc-integration-test-mcp-clickhouse.yaml
