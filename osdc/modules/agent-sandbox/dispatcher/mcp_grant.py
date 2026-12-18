@@ -46,6 +46,8 @@ def _service(s) -> dict:
     grant = {"repos": list(s.repos), "toolsets": list(s.toolsets), "access": s.access}
     if s.exclude_tools:
         grant["exclude_tools"] = list(s.exclude_tools)
+    if s.tables:
+        grant["tables"] = list(s.tables)
     return grant
 
 

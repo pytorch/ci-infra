@@ -1,7 +1,7 @@
 # The MCP gateway (mcp-gateway/gateway.py): the only way a task reaches an MCP service.
 # Task pods call it on :8080 (/<service>/mcp) with the grant the dispatcher signed for them.
-# It holds the services' credentials (the GitHub App key), so it runs on the base nodes,
-# never the ai-sandbox fleet.
+# It holds the services' credentials (the GitHub App key, the ClickHouse MCP server's caller
+# token), so it runs on the base nodes, never the ai-sandbox fleet.
 #
 # Two replicas that share nothing: each verifies a task's grant with the mcp-grant-key
 # Secret, so any pod serves any task the moment it is up. ClientIP affinity keeps a task's
@@ -80,12 +80,19 @@ spec:
               value: /var/run/secrets/github-app
             - name: GITHUB_MCP_URL
               value: http://github-mcp-server.ai-sandbox.svc.cluster.local:8082/
+            - name: CLICKHOUSE_TOKEN_DIR
+              value: /var/run/secrets/clickhouse-mcp
+            - name: CLICKHOUSE_MCP_URL
+              value: http://clickhouse-mcp-server.ai-sandbox.svc.cluster.local:8083/mcp
           volumeMounts:
             - name: mcp-grant-key
               mountPath: /var/run/secrets/mcp-grant
               readOnly: true
             - name: github-app
               mountPath: /var/run/secrets/github-app
+              readOnly: true
+            - name: clickhouse-mcp-token
+              mountPath: /var/run/secrets/clickhouse-mcp
               readOnly: true
           readinessProbe:
             tcpSocket:
@@ -119,6 +126,13 @@ spec:
         - name: github-app
           secret:
             secretName: mcp-gateway-github-app
+            optional: true
+        # Minted by deploy.sh, which the ClickHouse MCP server requires of callers. Optional,
+        # so the github service never waits on it: without it a task granted clickhouse fails
+        # its check with "ClickHouse MCP caller token not configured".
+        - name: clickhouse-mcp-token
+          secret:
+            secretName: clickhouse-mcp-token
             optional: true
 ---
 apiVersion: policy/v1

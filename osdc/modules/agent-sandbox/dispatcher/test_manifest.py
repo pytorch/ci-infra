@@ -7,6 +7,7 @@ malformed one fails CI instead of crashlooping the dispatcher after a deploy.
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 
 import manifest
@@ -517,6 +518,47 @@ def test_mcp_services_refusals(monkeypatch, services, message):
     monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
     with pytest.raises(ManifestError, match=message):
         manifest.parse(_with_mcp(services), "example")
+
+
+@pytest.mark.parametrize(
+    "grant", [{"tables": ["default.*", "ci.*"]}, {"access": "read", "tables": ["default.*", "ci.*"]}]
+)
+def test_a_clickhouse_grant_names_the_databases_it_reads(monkeypatch, grant):
+    monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
+    m = manifest.parse(_with_mcp({"clickhouse": grant}), "example")
+    assert m.mcp_services == (manifest.McpService("clickhouse", tables=("default.*", "ci.*")),)
+
+
+@pytest.mark.parametrize(
+    ("grant", "message"),
+    [
+        ({}, "tables"),
+        ({"access": "read"}, "tables"),
+        ({"tables": []}, "empty"),
+        ({"tables": "default.*"}, "list"),
+        ({"tables": ["default"]}, "tables"),
+        ({"tables": ["default.workflow_job"]}, "tables"),
+        ({"tables": ["*.*"]}, "tables"),
+        ({"tables": ["Default.*"]}, "tables"),
+        ({"tables": ["misc.*"]}, "misc"),
+        ({"tables": ["ci.*", "ci.*"]}, "duplicate"),
+        ({"tables": ["ci.*"], "repos": ["pytorch/pytorch"]}, "unknown key"),
+        ({"tables": ["ci.*"], "toolsets": ["issues"]}, "unknown key"),
+        ({"tables": ["ci.*"], "exclude_tools": ["run_query"]}, "unknown key"),
+        ({"tables": ["ci.*"], "access": "write"}, "access"),
+    ],
+)
+def test_a_clickhouse_grant_without_valid_tables_is_refused(monkeypatch, grant, message):
+    """Deny by default: a clickhouse grant reads nothing until it names whole databases of
+    clickhouse/grants.sql."""
+    monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
+    with pytest.raises(ManifestError, match=message):
+        manifest.parse(_with_mcp({"clickhouse": grant}), "example")
+
+
+def test_the_clickhouse_databases_are_grants_sqls():
+    text = (MODULE / "clickhouse" / "grants.sql").read_text()
+    assert set(re.findall(r"^GRANT SELECT ON ([a-z_]+)\.", text, re.MULTILINE)) == manifest.CLICKHOUSE_DATABASES
 
 
 def test_a_service_reads_only_the_fields_it_defines(monkeypatch):

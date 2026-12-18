@@ -74,3 +74,10 @@ def test_the_gateway_reads_another_services_grant_as_its_access(key_file):
     token = mcp_grant.sign("abc123abc123", "fd00::42", (manifest.McpService("demo"),), 2_000)
     grant = gateway_grants.verify(token, [KEY.encode()], "fd00::42", now=1_000)
     assert grant.services == {"demo": gateway_grants.ServiceGrant(access="read")}
+
+
+def test_the_gateway_verifies_a_clickhouse_grant(key_file):
+    service = manifest.McpService("clickhouse", tables=("default.*", "ci.*"))
+    token = mcp_grant.sign("abc123abc123", "fd00::42", (service,), 2_000)
+    grant = gateway_grants.verify(token, [KEY.encode()], "fd00::42", now=1_000)
+    assert grant.services == {"clickhouse": gateway_grants.ServiceGrant(tables=("default.*", "ci.*"))}
