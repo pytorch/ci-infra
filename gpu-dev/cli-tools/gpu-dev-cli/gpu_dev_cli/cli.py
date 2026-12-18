@@ -26,6 +26,7 @@ from .reservations import (
     is_ssh_include_enabled,
 )
 from .config import Config, load_config
+from . import update_check
 from .interactive import (
     select_gpu_type_interactive,
     select_gpu_count_interactive,
@@ -580,6 +581,7 @@ def main(ctx: click.Context) -> None:
     Use 'gpu-dev <command> --help' for detailed help on each command.
     """
     ctx.ensure_object(dict)
+    ctx.call_on_close(update_check.maybe_notify)
 
 
 @main.command()
