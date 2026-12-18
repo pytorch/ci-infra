@@ -26,10 +26,12 @@
 
 # OSDC (Kubernetes runners on EKS), including the Windows node pools and AMI
 /osdc/                                                           @jeanschmidt @huydhn @zxiiro @mtarsel
-/argocd/                                                         @jeanschmidt @huydhn @zxiiro @mtarsel
 /.github/workflows/osdc-*.yml                                    @jeanschmidt @huydhn @zxiiro @mtarsel
 /.github/workflows/_osdc-*.yml                                   @jeanschmidt @huydhn @zxiiro @mtarsel
 /.github/actions/osdc-setup/                                     @jeanschmidt @huydhn @zxiiro @mtarsel
+
+# Legacy ARC leftover (ArgoCD example runner set, no longer deployed)
+/argocd/                                                         @zxiiro @mtarsel
 
 # Agent sandbox (in OSDC)
 /osdc/modules/agent-sandbox/                                     @huydhn @izaitsevfb
