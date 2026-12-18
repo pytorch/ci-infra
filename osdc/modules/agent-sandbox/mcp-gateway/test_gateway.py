@@ -1,6 +1,7 @@
 """Tests for the MCP gateway against a fake upstream MCP server, both on ::1."""
 
 import contextlib
+import dataclasses
 import http.client
 import json
 import socket
@@ -633,3 +634,32 @@ def test_a_slow_drip_client_is_cut_at_the_request_deadline(start, monkeypatch):
     assert closed
     assert time.monotonic() - started < 3
     assert Upstream.seen == []
+
+
+def test_a_service_without_upstream_headers_gets_only_its_credential(start):
+    """GitHub's X-MCP-* headers are GitHub's alone: another service's call carries
+    its credential and the protocol's headers, nothing else."""
+    gw = start()
+    status, _, _ = gw.call("/grafana/mcp", token=grant({"grafana": {"access": "read"}}))
+    assert status == 200
+    ((_, _, sent, _),) = Upstream.seen
+    assert sent["Authorization"] == "Bearer minted-"
+    assert not {k.lower() for k in sent if k.lower().startswith("x-mcp-")}
+
+
+def test_a_task_can_never_set_or_shadow_a_header_the_gateway_sets():
+    """No UPSTREAM_HEADERS name is one a task's request may carry through, or the credential."""
+    task_headers = {h.lower() for h in gateway.FORWARDED_REQUEST_HEADERS} | {"authorization"}
+    for service, headers in gateway.UPSTREAM_HEADERS.items():
+        for header in headers:
+            assert header.lower() not in task_headers, (service, header)
+            assert not header.lower().startswith(gateway.FORWARDED_REQUEST_HEADER_PREFIX), (service, header)
+
+
+def test_every_header_from_the_grant_names_a_grant_field():
+    """A typo would otherwise send nothing, silently."""
+    fields = {f.name for f in dataclasses.fields(gateway.ServiceGrant)}
+    for headers in gateway.UPSTREAM_HEADERS.values():
+        for value in headers.values():
+            if isinstance(value, gateway.GrantField):
+                assert value in fields, value

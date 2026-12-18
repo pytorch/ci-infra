@@ -53,20 +53,25 @@ caller: the gateway holds a random token in its Secret, `header()` returns `Bear
 and the server requires the same token. Never run one with caller auth off: its pods hold a
 working credential, and NetworkPolicy here is best-effort only (`networkpolicy.yaml`).
 
-The request headers are GitHub's today: `_forward()` in `gateway.py` sends every upstream
-`X-MCP-Toolsets`, `X-MCP-Readonly` and the grant's `X-MCP-Exclude-Tools`, and `header()`
-sets only `Authorization`. The first
-other service makes each `Credentials` return its whole header set instead.
+`header()` sets only `Authorization`. A server that takes more headers gets them from its
+entry in `UPSTREAM_HEADERS` in `gateway.py`, each either a grant field (`GrantField`,
+comma-joined, left out when empty) or a fixed value: GitHub's are `X-MCP-Toolsets` and
+`X-MCP-Exclude-Tools` from the grant and `X-MCP-Readonly: true`. A service without an
+entry gets only its credential. Tests hold every such header apart from those a task may
+send, so a task can never set one, and every `GrantField` to a real grant field.
 
 ## 4. Define the grant and its ceiling
 
 `dispatcher/manifest.py`: the service's name in `MCP_SERVICES` with its ceiling (GitHub's
-toolsets); `access` is common to every service (`MCP_ACCESS`). A grant's fields are
-GitHub's today: `_mcp_services()` accepts only `repos`, `toolsets`, `access` and `exclude_tools` and checks
-`repos` as one owner's repositories, `McpService` carries those fields,
-`dispatcher/mcp_grant.py` signs them, and `_service()` in `mcp-gateway/gateway_grants.py`
-refuses a grant without `repos` and `toolsets`. The first other service gives each service
-its own fields in all four.
+toolsets); `access` is common to every service (`MCP_ACCESS`). Its grant's fields go in
+`MCP_GRANT_FIELDS` (the keys it may carry and those it must; GitHub's are `repos`,
+`toolsets`, `access` and `exclude_tools`, the first two required). `_mcp_services()`
+refuses a grant with a field outside its service's, or missing one it requires, and
+`McpService` leaves a field the service does not define empty. A field that needs more
+than a list of strings (GitHub's `repos` as one owner's repositories) gets its check in
+`_mcp_services()`. The gateway (`_service()` in `mcp-gateway/gateway_grants.py`) reads
+GitHub's `repos`, `toolsets` and `exclude_tools` and only the `access` of any other
+service; a new field it must act on goes there too.
 
 Each field must be enforced: by the credential (GitHub's token is minted for the grant's
 repositories), by a narrowing the server applies per request (GitHub's `X-MCP-Toolsets`

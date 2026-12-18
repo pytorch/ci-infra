@@ -519,6 +519,19 @@ def test_mcp_services_refusals(monkeypatch, services, message):
         manifest.parse(_with_mcp(services), "example")
 
 
+def test_a_service_reads_only_the_fields_it_defines(monkeypatch):
+    """Each service's grant is checked against its own fields; one it does not
+    define is refused and stays empty."""
+    monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
+    monkeypatch.setitem(manifest.MCP_SERVICES, "demo", frozenset())
+    monkeypatch.setitem(manifest.MCP_GRANT_FIELDS, "demo", (frozenset({"access"}), frozenset()))
+    m = manifest.parse(_with_mcp({"demo": {"access": "read"}}), "example")
+    assert m.mcp_services == (manifest.McpService("demo"),)
+    assert manifest.parse(_with_mcp({"demo": {}}), "example").mcp_services == (manifest.McpService("demo"),)
+    with pytest.raises(ManifestError, match="unknown key"):
+        manifest.parse(_with_mcp({"demo": {"repos": ["a/b"]}}), "example")
+
+
 @pytest.mark.parametrize("harness", ["pi", "builtin"])
 def test_mcp_services_need_a_harness_with_mcp(monkeypatch, harness):
     monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))

@@ -38,10 +38,11 @@ TOOL_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 @dataclass(frozen=True)
 class ServiceGrant:
     """What one granted service may reach: the repositories its credential is minted for,
-    the toolsets the gateway allows, and the access its credential carries for them."""
+    the toolsets the gateway allows, and the access its credential carries for them. Only
+    GitHub's grant has repositories and toolsets; another service's is its access alone."""
 
-    repos: tuple[str, ...]
-    toolsets: tuple[str, ...]
+    repos: tuple[str, ...] = ()
+    toolsets: tuple[str, ...] = ()
     access: str = "read"
     # Tools the service must not offer or run (sent as X-MCP-Exclude-Tools).
     exclude_tools: tuple[str, ...] = ()
@@ -69,7 +70,18 @@ def _decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))  # ValueError when malformed
 
 
+def _access(name: str, value: dict) -> str:
+    access = value.get("access", "read")
+    if not isinstance(access, str) or access not in ACCESS:
+        raise ValueError(f"{name}: access must be one of {sorted(ACCESS)}")
+    return access
+
+
 def _service(name: str, value) -> ServiceGrant:
+    if name != "github":
+        if not isinstance(value, dict):
+            raise ValueError(f"{name}: a service's grant is a JSON object")
+        return ServiceGrant(access=_access(name, value))
     repos = value.get("repos") if isinstance(value, dict) else None
     toolsets = value.get("toolsets") if isinstance(value, dict) else None
     if not (isinstance(repos, list) and isinstance(toolsets, list)) or not all(
@@ -80,9 +92,7 @@ def _service(name: str, value) -> ServiceGrant:
     # server's defaults", and no repositories leaves nothing to mint a token for.
     if not repos or not toolsets:
         raise ValueError(f"{name}: repos and toolsets must not be empty")
-    access = value.get("access", "read")
-    if not isinstance(access, str) or access not in ACCESS:
-        raise ValueError(f"{name}: access must be one of {sorted(ACCESS)}")
+    access = _access(name, value)
     excluded = value.get("exclude_tools", [])
     if "exclude_tools" in value and not (
         isinstance(excluded, list) and excluded and all(isinstance(t, str) and TOOL_RE.fullmatch(t) for t in excluded)
