@@ -39,7 +39,14 @@ per ClickHouse service rather than per cluster:
 4. One check needs an admin: create a table in `default`, check that the user cannot read
    it (`SELECT * FROM default.<table>` fails with an access error), and drop it.
 
-Keep the password for the ClickHouse MCP server's Secret.
+Then give the ClickHouse MCP server the user, on each cluster that deploys this module.
+The server reads the Secret only when it starts, so restart it if it is already running:
+
+```bash
+kubectl create secret generic clickhouse-mcp-server -n ai-sandbox \
+  --from-literal=host=<ClickHouse host> --from-literal=password="$PASSWORD"
+kubectl rollout restart deployment/clickhouse-mcp-server -n ai-sandbox
+```
 
 ## Change it
 

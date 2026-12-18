@@ -154,3 +154,144 @@ def test_replicas_land_on_different_nodes():
         assert term["topologyKey"] == "kubernetes.io/hostname"
         assert term["labelSelector"] == {"matchLabels": {"app": name}}
         assert term["matchLabelKeys"] == ["pod-template-hash"]
+
+
+# --- The ClickHouse MCP server ---------------------------------------------------------
+
+
+def clickhouse_env() -> dict:
+    return {
+        e["name"]: e for e in container(one("clickhouse-mcp-server.yaml", "Deployment", "clickhouse-mcp-server"))["env"]
+    }
+
+
+def test_the_clickhouse_server_image_is_pinned_by_digest():
+    """One release, pinned by digest, like github-mcp-server."""
+    image = container(one("clickhouse-mcp-server.yaml", "Deployment", "clickhouse-mcp-server"))["image"]
+    assert re.fullmatch(r"ghcr\.io/clickhouse/mcp-clickhouse:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", image)
+
+
+def test_the_clickhouse_server_requires_the_callers_token():
+    """HTTP mode with the deploy-minted token, never with auth off."""
+    env = clickhouse_env()
+    assert env["CLICKHOUSE_MCP_SERVER_TRANSPORT"]["value"] == "http"
+    assert env["CLICKHOUSE_MCP_AUTH_TOKEN"]["valueFrom"] == {
+        "secretKeyRef": {"name": "clickhouse-mcp-token", "key": "token"}
+    }
+    assert "CLICKHOUSE_MCP_AUTH_DISABLED" not in env
+    assert "FASTMCP_SERVER_AUTH" not in env
+    service = one("clickhouse-mcp-server.yaml", "Service", "clickhouse-mcp-server")
+    (port,) = service["spec"]["ports"]
+    assert (
+        env["CLICKHOUSE_MCP_ALLOWED_HOSTS"]["value"]
+        == f"clickhouse-mcp-server.ai-sandbox.svc.cluster.local:{port['port']}"
+    )
+    assert env["CLICKHOUSE_MCP_BIND_PORT"]["value"] == str(port["port"])
+
+
+def test_a_gateway_pod_sticks_to_one_clickhouse_server_pod():
+    """list_tables page tokens are kept by the pod that issued them."""
+    service = one("clickhouse-mcp-server.yaml", "Service", "clickhouse-mcp-server")
+    assert service["spec"]["sessionAffinity"] == "ClientIP"
+
+
+def test_the_clickhouse_server_keeps_no_sessions():
+    """Each pod would otherwise refuse a call from a session another replica opened, or one
+    opened before it restarted."""
+    deployment = one("clickhouse-mcp-server.yaml", "Deployment", "clickhouse-mcp-server")
+    assert deployment["spec"]["replicas"] > 1
+    assert clickhouse_env()["FASTMCP_STATELESS_HTTP"]["value"] == "true"
+
+
+def test_the_clickhouse_server_queries_as_the_read_only_user_and_cannot_write():
+    env = clickhouse_env()
+    assert env["CLICKHOUSE_USER"]["value"] == "agent_sandbox_mcp"
+    assert "agent_sandbox_mcp" in (MODULE / "clickhouse" / "user.sql").read_text()
+    for name in ("CLICKHOUSE_ALLOW_WRITE_ACCESS", "CLICKHOUSE_ALLOW_DROP", "CHDB_ENABLED"):
+        assert env[name]["value"] == "false"
+    for name, key in (("CLICKHOUSE_HOST", "host"), ("CLICKHOUSE_PASSWORD", "password")):
+        ref = env[name]["valueFrom"]["secretKeyRef"]
+        assert ref == {"name": "clickhouse-mcp-server", "key": key, "optional": True}
+
+
+def test_the_clickhouse_server_runs_each_call_with_its_tasks_role():
+    """clickhouse_role_middleware.py, from a ConfigMap kustomize builds from the file, is the
+    module mcp-clickhouse loads; the ConfigMap's hash suffix rolls the server when it changes."""
+    env = clickhouse_env()
+    assert env["MCP_MIDDLEWARE_MODULE"]["value"] == "clickhouse_role_middleware"
+    deployment = one("clickhouse-mcp-server.yaml", "Deployment", "clickhouse-mcp-server")
+    (mount,) = [m for m in container(deployment)["volumeMounts"] if m["name"] == "middleware"]
+    assert mount["readOnly"] is True
+    assert env["PYTHONPATH"]["value"] == mount["mountPath"]
+    (volume,) = [v for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == "middleware"]
+    assert volume["configMap"]["name"] == "clickhouse-mcp-middleware"
+    kustomization = yaml.safe_load((BASE / "kustomization.yaml").read_text())
+    (generator,) = [g for g in kustomization["configMapGenerator"] if g["name"] == "clickhouse-mcp-middleware"]
+    assert generator["files"] == ["clickhouse-mcp/clickhouse_role_middleware.py"]
+    assert (BASE / generator["files"][0]).is_file()
+
+
+def test_the_clickhouse_servers_timeout_is_within_the_users():
+    profile = (MODULE / "clickhouse" / "user.sql").read_text()
+    (limit,) = re.findall(r"max_execution_time = (\d+) CONST", profile)
+    assert int(clickhouse_env()["CLICKHOUSE_MCP_QUERY_TIMEOUT"]["value"]) <= int(limit)
+    assert int(clickhouse_env()["CLICKHOUSE_MCP_MAX_RESULT_BYTES"]["value"]) > 0
+
+
+def test_only_the_clickhouse_server_reads_the_clickhouse_password():
+    """The password is in a Secret no other pod, task pods included, can read."""
+    readers = sorted(
+        f.name
+        for f in BASE.glob("*.yaml")
+        if f.name != "kustomization.yaml"
+        and any(ref.get("name") == "clickhouse-mcp-server" for d in docs(f.name) for ref in _secret_refs(d))
+    )
+    assert readers == ["clickhouse-mcp-server.yaml"]
+
+
+def _secret_refs(node):
+    """Every secretKeyRef, secretRef and secret volume under a document."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("secretKeyRef", "secretRef"):
+                yield value
+            elif key == "secret" and isinstance(value, dict):
+                yield {"name": value.get("secretName")}
+            else:
+                yield from _secret_refs(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _secret_refs(item)
+
+
+def test_the_clickhouse_server_runs_two_pods_on_different_nodes_without_root():
+    deployment = one("clickhouse-mcp-server.yaml", "Deployment", "clickhouse-mcp-server")
+    assert deployment["spec"]["replicas"] >= 2
+    assert deployment["spec"]["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+    pdb = one("clickhouse-mcp-server.yaml", "PodDisruptionBudget", "clickhouse-mcp-server")
+    assert pdb["spec"]["minAvailable"] == 1
+    spec = deployment["spec"]["template"]["spec"]
+    assert spec["automountServiceAccountToken"] is False
+    (term,) = spec["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert term["labelSelector"] == {"matchLabels": {"app": "clickhouse-mcp-server"}}
+    sc = container(deployment)["securityContext"]
+    assert sc["runAsNonRoot"] is True
+    assert sc["allowPrivilegeEscalation"] is False
+    assert sc["readOnlyRootFilesystem"] is True
+
+
+def test_the_clickhouse_server_takes_only_the_gateway_and_reaches_only_clickhouse():
+    (rule,) = policy("clickhouse-mcp-server-ingress")["spec"]["ingress"]
+    assert rule["from"] == [{"podSelector": {"matchLabels": {"app": "mcp-gateway"}}}]
+    assert [p["port"] for p in rule["ports"]] == [8083]
+    egress = policy("clickhouse-mcp-server-egress")["spec"]["egress"]
+    assert sorted({p["port"] for r in egress for p in r["ports"]}) == [53, 8443]
+    assert "clickhouse-mcp-server" not in yaml.safe_dump(policy("sandbox-task-egress")["spec"]["egress"])
+
+
+def test_kustomize_and_deploy_include_the_clickhouse_server():
+    assert "clickhouse-mcp-server.yaml" in yaml.safe_load((BASE / "kustomization.yaml").read_text())["resources"]
+    deploy = (MODULE / "deploy.sh").read_text()
+    assert "kubectl create secret generic clickhouse-mcp-token" in deploy
+    assert "secret/clickhouse-mcp-server is missing" in deploy
+    assert "rollout status deployment/clickhouse-mcp-server" in deploy

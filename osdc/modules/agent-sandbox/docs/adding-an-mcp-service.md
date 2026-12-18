@@ -23,7 +23,10 @@ GitHub's `ghcr.io/github/github-mcp-server:v2.3.0@sha256:...`.
 
 Run it in streamable HTTP mode, read-only by its own flag, as a non-root user with a
 read-only root filesystem, two replicas and a PodDisruptionBudget, on the base nodes
-(never the ai-sandbox fleet). Add its pods and surge to `quota.yaml` and its file to
+(never the ai-sandbox fleet). The replicas must keep no MCP session between calls,
+since a task's calls can reach either one and a pod can restart mid-task: GitHub's
+server is stateless by design, and a FastMCP server, like ClickHouse's, needs
+`FASTMCP_STATELESS_HTTP=true`. Add its pods and surge to `quota.yaml` and its file to
 `_standing_pods()` in `scripts/test_generate_sizes.py`, which recomputes the quota.
 
 ## 2. Use a credential the upstream enforces as read-only
@@ -114,17 +117,6 @@ that deploys this module, prod included, so create the service's Secret on each 
 before the PR merges, or the first deploy after it fails its integration test.
 
 ## Worked outlines
-
-**ClickHouse** (`ClickHouse/mcp-clickhouse`). Streamable HTTP, health at `/health`.
-Read-only by default (`CLICKHOUSE_ALLOW_WRITE_ACCESS=false`), and the credential makes it
-so at the upstream: a ClickHouse user with `readonly=1` and grants on the queried
-databases only.
-The server reads that user from its own Secret (`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`)
-and requires a caller token in HTTP mode, which does not start without one
-(`CLICKHOUSE_MCP_AUTH_TOKEN`, sent as `Authorization: Bearer`): the gateway holds it and
-its `Credentials` sends it (step 3). `run_query` takes any SQL, so no request can be held
-to some databases: the user's grants are the ceiling and the grant, and a per-task list of
-databases needs one ClickHouse user per set. `access: read` is that `readonly=1` user.
 
 **Grafana** (`grafana/mcp-grafana`). `-t streamable-http`, with `--disable-write` so write
 tools are skipped. The credential is a service account with the Viewer role. Its

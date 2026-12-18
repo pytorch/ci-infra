@@ -438,7 +438,11 @@ Three things live outside the deploy and must exist first, or the merge-queue de
    still starts, but the MCP integration test fails on the cluster.
 
 The Bedrock IRSA role, the images (built and pushed to the cluster's Harbor), the
-sandboxd token and the MCP grant-signing key (`mcp-grant-key`) are created by `just deploy-module`.
+sandboxd token, the MCP grant-signing key (`mcp-grant-key`) and the ClickHouse MCP server's
+caller token (`clickhouse-mcp-token`) are created by `just deploy-module`. The ClickHouse
+MCP server's user, `secret/clickhouse-mcp-server` (see
+[clickhouse/README.md](clickhouse/README.md)), is not needed to deploy: without it the
+server starts but cannot query ClickHouse, and it reads the Secret only when it starts.
 
 ## How a task runs
 

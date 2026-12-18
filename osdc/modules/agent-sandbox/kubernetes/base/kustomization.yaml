@@ -31,12 +31,22 @@ resources:
   - postrun.yaml
   - mcp-gateway.yaml
   - github-mcp-server.yaml
+  - clickhouse-mcp-server.yaml
   - networkpolicy.yaml
 
 # Capability manifests (see dispatcher/manifest.py). The name hash suffix rolls the
 # dispatcher whenever a manifest changes, since it loads them once at startup. Every file
 # in capabilities/ must be listed here; test_manifest.py fails if one is missing.
 configMapGenerator:
+  # The ClickHouse MCP server's per-call role (clickhouse-mcp-server.yaml); the hash suffix
+  # rolls the server when the module changes.
+  - name: clickhouse-mcp-middleware
+    namespace: ai-sandbox
+    options:
+      labels:
+        osdc.io/module: agent-sandbox
+    files:
+      - clickhouse-mcp/clickhouse_role_middleware.py
   - name: agent-capabilities
     namespace: ai-sandbox
     options:
