@@ -361,6 +361,20 @@ class TestGetAvailableRunners:
         assert _LOAD_TEST_EXCLUDED_ARM_PATTERN.search("l-arm64g2-6-32") is not None
         assert _LOAD_TEST_EXCLUDED_ARM_PATTERN.search("l-barm64g2-12-32") is not None
 
+    def test_excludes_barm64g3_62_226_only(self, tmp_path):
+        """l-barm64g3-62-226 is excluded by exact label; other g3/g4 runners stay."""
+        upstream = tmp_path / "upstream"
+        runner_defs = upstream / "modules" / "arc-runners" / "defs"
+        kept = ["l-arm64g3-16-62", "l-arm64g3-61-463", "l-barm64g4-62-226", "l-barm64g4-94-344"]
+        for name in ["l-barm64g3-62-226", *kept]:
+            self._make_def(runner_defs, name)
+
+        labels, excluded = get_available_runners(upstream, tmp_path / "root")
+        assert "l-barm64g3-62-226" not in labels
+        for name in kept:
+            assert name in labels
+        assert excluded == 1
+
     def test_node_fleet_override_takes_precedence_over_family(self, tmp_path):
         upstream = tmp_path / "upstream"
         fleet_defs = upstream / "modules" / "nodepools" / "defs"
