@@ -41,7 +41,8 @@ repositories, so the gateway checks each call itself: a tool call must name one 
 `owner` and `repo`, and a `repo://` resource must be one of theirs. Searches follow from
 that: `search_issues` and `search_pull_requests` are scoped by `owner` and `repo`, so their
 query may not add `repo:`, `org:` or `user:`, and the other searches (`search_code`,
-`search_repositories`, `search_commits`) ignore both and are refused. A refused call gets a
+`search_repositories`, `search_commits`) ignore both and are refused, as are completions,
+which the server answers for any repository. A refused call gets a
 JSON-RPC error naming the reason, which the model can read and retry within the grant.
 
 ## The tool names each harness sees

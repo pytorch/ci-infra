@@ -513,7 +513,20 @@ def test_a_call_within_the_grants_repositories_is_forwarded(start, body):
         (github_call("search_issues", owner="pytorch", repo="pytorch", query="crash repo:a/b"), "leave repo:"),
         (github_call("search_issues", owner="pytorch", repo="pytorch", query="(ORG:a crash)"), "leave repo:"),
         (github_call("search_pull_requests", owner="pytorch", repo="pytorch", query="-user:a"), "leave repo:"),
+        (github_call("search_issues", owner="pytorch", repo="pytorch", query="cuda \u00e9repo:a/b"), "leave repo:"),
         (github_call("search_code", owner="pytorch", repo="pytorch", query="secret"), "only search_issues"),
+        (
+            {
+                **CALL,
+                "method": "completion/complete",
+                "params": {
+                    "ref": {"type": "ref/resource", "uri": "repo://{owner}/{repo}/refs/heads/{branch}/contents"},
+                    "argument": {"name": "branch", "value": ""},
+                    "context": {"arguments": {"owner": "torvalds", "repo": "linux"}},
+                },
+            },
+            "completions are not served",
+        ),
         (
             {**CALL, "method": "resources/read", "params": {"uri": "repo://torvalds/linux/contents/README"}},
             "outside this task's repositories",
@@ -531,7 +544,9 @@ def test_a_call_within_the_grants_repositories_is_forwarded(start, body):
         "repo-qualifier",
         "org-qualifier",
         "user-qualifier",
+        "non-ascii-before-qualifier",
         "search-ignoring-repo",
+        "completion",
         "other-repo-resource",
         "prefix-of-a-repo-resource",
     ],

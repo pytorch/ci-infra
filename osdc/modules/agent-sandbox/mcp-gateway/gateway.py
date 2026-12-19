@@ -64,8 +64,10 @@ MAX_LOGGED_SQL = 4096
 # `repo:<owner>/<repo>` when the query names no repo of its own. Every other search
 # ignores them, so the gateway refuses a query to any other tool.
 SCOPED_SEARCH_TOOLS = frozenset({"search_issues", "search_pull_requests"})
-# Search qualifiers that would widen a search past its owner and repo arguments.
-SEARCH_SCOPE_RE = re.compile(r"(?:^|\W)(?:repo|org|user):", re.IGNORECASE)
+# Search qualifiers that would widen a search past its owner and repo arguments. ASCII, as
+# Go's \W is: with Unicode word characters, `érepo:a/b` would pass here while the server
+# sees a repo filter and leaves the grant's out.
+SEARCH_SCOPE_RE = re.compile(r"(?:^|\W)(?:repo|org|user):", re.IGNORECASE | re.ASCII)
 MAX_BODY_BYTES = 1024 * 1024
 UPSTREAM_TIMEOUT_S = 60
 CLIENT_TIMEOUT_S = 30
@@ -167,8 +169,13 @@ def _outside_repos(service: str, grant: ServiceGrant, method: str, tool: str, bo
     """Why a GitHub call reaches past the grant's repositories, or None. The token reads
     any public repository, so the gateway holds each call to the grant's: a tool call by
     its owner and repo arguments (a call naming none is refused), a repo:// resource by its
-    URI."""
-    if service != "github" or method not in ("tools/call", "resources/read"):
+    URI. Completions are refused: the server completes a repo:// resource's arguments for
+    whatever owner and repo the request names, and no task needs them."""
+    if service != "github":
+        return None
+    if method == "completion/complete":
+        return "completions are not served"
+    if method not in ("tools/call", "resources/read"):
         return None
     params = json.loads(body).get("params")
     params = params if isinstance(params, dict) else {}
