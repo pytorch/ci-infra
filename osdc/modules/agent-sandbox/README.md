@@ -1214,7 +1214,8 @@ Each grant gets a token limited to its repositories and to what its toolsets nee
 contents, all read), shared by tasks granted the same, minted at the task's check (a
 repository the App is not installed on fails the check with GitHub's reason) and replaced
 before it expires, so GitHub itself refuses writes, and reads of private repositories
-outside the grant; public repositories stay readable, as with any token.
+outside the grant. The gateway holds each call to the grant's repositories, public ones
+included (`_outside_repos` in gateway.py), and answers one past them with a JSON-RPC error.
 
 For `clickhouse`, the server queries HUD's ClickHouse as `agent_sandbox_mcp`, a user made by
 hand from [clickhouse/](clickhouse/README.md): `SELECT` on 50 reviewed tables, read-only,
