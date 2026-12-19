@@ -9,7 +9,8 @@ the grant's pod IP, the grant has not expired, and it grants that service. A POS
 be one JSON-RPC message, or the answer is 400: a batch would pass many calls as one. For a
 granted call it drops every header the caller sent but a few protocol ones (the grant
 included), adds the service's credential and its headers from the grant (UPSTREAM_HEADERS),
-and forwards the call to the service's URL.
+and forwards the call to the service's URL. A GitHub call must stay within the grant's
+repositories (_outside_repos): the token can read any public one.
 
 `GET /<service>/check` answers whether the service's credential can be had for the grant
 (204, or the reason), so a task finds out before its harness runs. One listener, :8080,
@@ -59,6 +60,12 @@ CLICKHOUSE_MCP_URL = os.environ.get(
 # record of which task ran which query. Cut to MAX_LOGGED_SQL characters.
 LOGGED_SQL = {("clickhouse", "run_query"): "query"}
 MAX_LOGGED_SQL = 4096
+# The GitHub searches the server scopes to their owner and repo arguments, prefixing
+# `repo:<owner>/<repo>` when the query names no repo of its own. Every other search
+# ignores them, so the gateway refuses a query to any other tool.
+SCOPED_SEARCH_TOOLS = frozenset({"search_issues", "search_pull_requests"})
+# Search qualifiers that would widen a search past its owner and repo arguments.
+SEARCH_SCOPE_RE = re.compile(r"(?:^|\W)(?:repo|org|user):", re.IGNORECASE)
 MAX_BODY_BYTES = 1024 * 1024
 UPSTREAM_TIMEOUT_S = 60
 CLIENT_TIMEOUT_S = 30
@@ -154,6 +161,36 @@ def _sql(service: str, tool: str, body: bytes) -> dict[str, str | bool]:
     if not isinstance(sql, str):
         return {}
     return {"sql": sql[:MAX_LOGGED_SQL], "sql_truncated": len(sql) > MAX_LOGGED_SQL}
+
+
+def _outside_repos(service: str, grant: ServiceGrant, method: str, tool: str, body: bytes) -> str | None:
+    """Why a GitHub call reaches past the grant's repositories, or None. The token reads
+    any public repository, so the gateway holds each call to the grant's: a tool call by
+    its owner and repo arguments (a call naming none is refused), a repo:// resource by its
+    URI."""
+    if service != "github" or method not in ("tools/call", "resources/read"):
+        return None
+    params = json.loads(body).get("params")
+    params = params if isinstance(params, dict) else {}
+    granted = {r.lower() for r in grant.repos}
+    if method == "resources/read":
+        uri = params.get("uri")
+        uri = uri.lower() if isinstance(uri, str) else ""
+        if uri.startswith("repo://") and not any(uri.startswith(f"repo://{r}/") for r in granted):
+            return f"{uri} is outside this task's repositories ({', '.join(grant.repos)})"
+        return None
+    arguments = params.get("arguments")
+    arguments = arguments if isinstance(arguments, dict) else {}
+    owner, repo, query = (arguments.get(k) for k in ("owner", "repo", "query"))
+    if not (isinstance(owner, str) and isinstance(repo, str)):
+        return f"{tool} must name one of this task's repositories ({', '.join(grant.repos)}) with owner and repo"
+    if f"{owner}/{repo}".lower() not in granted:
+        return f"{owner}/{repo} is outside this task's repositories ({', '.join(grant.repos)})"
+    if query is not None and tool not in SCOPED_SEARCH_TOOLS:
+        return f"{tool} searches past owner and repo; only {', '.join(sorted(SCOPED_SEARCH_TOOLS))} take a query"
+    if isinstance(query, str) and SEARCH_SCOPE_RE.search(query):
+        return "leave repo:, org: and user: out of the query; owner and repo scope the search"
+    return None
 
 
 class McpHandler(BaseHTTPRequestHandler):
@@ -266,6 +303,12 @@ class McpHandler(BaseHTTPRequestHandler):
             if rpc is None:
                 self.status = 400
                 self._answer(400, {"error": "the body must be one JSON-RPC message, a JSON object (no batches)"})
+            elif (reason := _outside_repos(name, grant, method, tool, body)) is not None:
+                # A JSON-RPC error, not an HTTP one: the model reads it as the call's
+                # result and can retry within the grant. Not counted, as nothing was sent.
+                self.status, self.outcome = 200, "outside the grant"
+                error = {"code": -32602, "message": reason}
+                self._answer(200, {"jsonrpc": "2.0", "id": json.loads(body).get("id"), "error": error})
             else:
                 self._forward(task, name, grant, body)
         except Exception as exc:

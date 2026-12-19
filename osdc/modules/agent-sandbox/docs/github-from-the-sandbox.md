@@ -34,8 +34,15 @@ private repository's files with it. `access` is read until write access has a de
 its own (a server without `--read-only`, a limit on which manifests may grant it), so a
 manifest that asks for `write` is refused. The repositories must have the GitHub App
 installed (today `pytorch/pytorch` and `pytorch/ciforge`); a grant naming another stops the task before its
-harness runs, with GitHub's reason in `errors.mcp`. Public repositories outside the grant
-can still be read and searched: GitHub allows that with any token.
+harness runs, with GitHub's reason in `errors.mcp`.
+
+Every call must stay within the grant's repositories. GitHub lets any token read public
+repositories, so the gateway checks each call itself: a tool call must name one of them with
+`owner` and `repo`, and a `repo://` resource must be one of theirs. Searches follow from
+that: `search_issues` and `search_pull_requests` are scoped by `owner` and `repo`, so their
+query may not add `repo:`, `org:` or `user:`, and the other searches (`search_code`,
+`search_repositories`, `search_commits`) ignore both and are refused. A refused call gets a
+JSON-RPC error naming the reason, which the model can read and retry within the grant.
 
 ## The tool names each harness sees
 
@@ -64,7 +71,7 @@ typo) excludes nothing: check `tools/list` after adding one.
 | `repos/{owner}/{repo}/issues/{n}` | `issue_read` | `method: get`, `owner`, `repo`, `issue_number` |
 | `repos/{owner}/{repo}/issues/{n}/comments` | `issue_read` | `method: get_comments`, `owner`, `repo`, `issue_number`, `page`, `perPage` |
 | `repos/{owner}/{repo}/issues/{n}/labels` | `issue_read` | `method: get_labels`, `owner`, `repo`, `issue_number` |
-| `search/issues?q=...` | `search_issues` | `query` (natural language, not GitHub's `q` syntax), optional `owner` and `repo` to limit it to one repository, `sort`, `order`, `page` |
+| `search/issues?q=...` | `search_issues` | `query` (natural language, not GitHub's `q` syntax, without `repo:`, `org:` or `user:`), `owner`, `repo`, `sort`, `order`, `page` |
 | `repos/{owner}/{repo}/issues?state=...` | `list_issues` | `owner`, `repo`, `state`, `labels`, `since` |
 | `repos/{owner}/{repo}/pulls/{n}` | `pull_request_read` | `method: get`, `owner`, `repo`, `pullNumber` |
 | `repos/{owner}/{repo}/pulls/{n}/files` | `pull_request_read` | `method: get_files`, `owner`, `repo`, `pullNumber`, `page`, `perPage` |
@@ -86,9 +93,9 @@ issue triage, for example, calls `get_issue`, `get_issue_comments` and `search_i
 > `owner: pytorch`, `repo: pytorch` and a query in plain words for `search_issues`.
 
 Map behavior, not only names. pytorch's `search_issues` always searches its own repository
-for issues and drops the issue being triaged; the MCP tool searches every public repository
-unless given `owner` and `repo`, takes natural language rather than search syntax, and can
-return the issue being triaged. pytorch's replay mode (`TRIAGE_REPLAY_ISSUE`, which hides
+for issues and drops the issue being triaged; the MCP tool needs `owner` and `repo` (the
+gateway refuses a search without them), takes natural language rather than search syntax,
+and can return the issue being triaged. pytorch's replay mode (`TRIAGE_REPLAY_ISSUE`, which hides
 the triage bot's labels and comments) has no MCP equivalent. Say what the task needs in the
 prompt, or filter after the run.
 

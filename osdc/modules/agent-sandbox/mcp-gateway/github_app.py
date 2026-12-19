@@ -6,7 +6,8 @@ installed on the repositories tasks may read. For a grant the gateway asks GitHu
 installation token limited to the grant's repositories and to the permissions its toolsets
 need at its access (read), so GitHub itself refuses writes, and reads of private
 repositories outside the grant, even if a gateway or server rule were wrong; public
-repositories stay readable, as with any token. A token covers one installation, that is
+repositories stay readable, as with any token, so the gateway holds each call to the
+grant's repositories (gateway.py _outside_repos). A token covers one installation, that is
 one owner; the manifest loader holds every grant to one owner
 (dispatcher/manifest.py). The installation is found from the grant's own repository, so
 installing the App on another organisation makes its repositories grantable with no change
