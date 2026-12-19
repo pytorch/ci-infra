@@ -114,6 +114,13 @@ def test_the_checked_in_delegation_parses():
     assert delegation.triggers <= manifest.DELEGATION_TRIGGERS
 
 
+def test_the_checked_in_pytorch_delegation_parses():
+    delegation = MANIFESTS["pytorch-pinned"]
+    assert isinstance(delegation, manifest.Delegation)
+    assert [c.repository for c in delegation.clients] == ["pytorch/pytorch"]
+    assert delegation.triggers <= manifest.DELEGATION_TRIGGERS
+
+
 @pytest.mark.parametrize("trigger", OUTSIDE_ALLOWLIST)
 def test_a_delegation_admits_only_write_gated_triggers(trigger):
     document = copy.deepcopy(DELEGATION)
