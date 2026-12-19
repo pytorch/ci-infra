@@ -115,6 +115,14 @@ def test_the_checked_in_delegation_parses():
     assert delegation.triggers <= manifest.DELEGATION_TRIGGERS
 
 
+def test_the_checked_in_pytorch_delegation_parses():
+    delegation = MANIFESTS["pytorch-pinned"]
+    assert isinstance(delegation, manifest.Delegation)
+    assert [c.repository for c in delegation.clients] == ["pytorch/pytorch"]
+    assert delegation.mcp_services == {"github"}
+    assert delegation.triggers <= manifest.DELEGATION_TRIGGERS
+
+
 @pytest.mark.parametrize("trigger", OUTSIDE_ALLOWLIST)
 def test_a_delegation_admits_only_write_gated_triggers(trigger):
     document = copy.deepcopy(DELEGATION)
@@ -482,6 +490,23 @@ def test_a_pinned_manifest_grants_only_the_mcp_services_its_delegation_allows():
     sandbox = {**PINNED["sandbox"], "mcp_services": {"grafana_metrics": {}}}
     with pytest.raises(Denied, match=r"grants MCP services \['grafana_metrics'\] that ciforge-pinned does not allow"):
         run(with_pinned(sandbox=sandbox))
+
+
+def test_a_pytorch_pinned_manifest_cannot_reach_ciforge():
+    pytorch = {"repository": "pytorch/pytorch", "repository_id": "65600975", "repository_owner_id": "21003710"}
+    workflow = "pytorch/pytorch/.github/workflows/cherry-pick-review.yml@refs/heads/main"
+    claims = {
+        **PINNED_CLAIMS,
+        **pytorch,
+        "workflow_ref": workflow,
+        "job_workflow_ref": workflow,
+        "ref": "refs/heads/main",
+    }
+    document = {**PINNED, "clients": {"repos": [pytorch], "triggers": ["workflow_dispatch"]}}
+    document["sandbox"] = {**PINNED["sandbox"], "repos": ["pytorch/ciforge"]}
+    repo = Repo({("pytorch/pytorch", SHA, ".github/agent-sandbox/pr-review-eval.yaml"): document})
+    with pytest.raises(Denied, match="names private repositories"):
+        run(repo, claims=claims, name="pytorch-pinned/pr-review-eval")
 
 
 def test_the_pinned_manifests_own_clients_region_also_applies():

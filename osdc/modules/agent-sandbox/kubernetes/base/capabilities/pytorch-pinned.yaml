@@ -1,0 +1,18 @@
+# Manifests pinned in pytorch/pytorch: a request names `pytorch-pinned/<name>`, and the
+# dispatcher reads .github/agent-sandbox/<name>.yaml from pytorch/pytorch at the commit of
+# the calling workflow (dispatcher/pinned.py), so a workflow and its manifest change in one
+# pytorch PR without a deploy here. The pinned file must list exactly this client and a
+# subset of these triggers, under the same schema and ceilings as the manifests here.
+name: pytorch-pinned
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch
+      repository_id: "65600975"
+      repository_owner_id: "21003710"
+  # issue_comment: cherry-pick review on release trackers; workflow_dispatch: its backtests.
+  triggers: [issue_comment, workflow_dispatch]
+delegate:
+  path: .github/agent-sandbox
+  # The cherry-pick review reads GitHub; nothing else.
+  mcp_services: [github]

@@ -258,8 +258,9 @@ Two residuals worth knowing:
 
 ### Manifests pinned in the caller's repository
 
-An escape hatch for testing, opted into per manifest. A **delegating** manifest has
-`delegate:` in place of `model:`, `sandbox:` and `capabilities:`:
+Opted into per manifest, for a client that keeps a workflow's manifest beside the workflow.
+A **delegating** manifest has `delegate:` in place of `model:`, `sandbox:` and
+`capabilities:`:
 
 ```yaml
 name: ciforge-pinned
@@ -293,9 +294,14 @@ repository); a file that cannot be fetched, or arrives truncated, is a `502`, af
 retries when the failure was a dropped connection, a timeout, a truncation or a 5xx. Neither falls back to another manifest. A parsed file is cached by
 commit, since content at a commit does not change.
 
+Two delegations are deployed. `ciforge-pinned`, above, serves experiments in
+pytorch/ciforge. `pytorch-pinned` serves pytorch/pytorch workflows on `issue_comment` and
+`workflow_dispatch`, and its pinned files may grant only the `github` MCP service.
+
 The dispatcher has no internet egress, so the file comes through git-proxy, from a
 separate port that serves one file directly under `.github/agent-sandbox/`, at a full
-commit sha, of a repository on its contents allowlist (see below).
+commit sha, of a repository on its contents allowlist (`pytorch/ciforge` and
+`pytorch/pytorch`).
 
 ### Enforcement
 
@@ -315,23 +321,24 @@ Unrecognised values abort at startup rather than defaulting to off: `REQUIRE_AUT
 under a `== "true"` comparison is a security control disabled by a typo, with no signal
 anywhere.
 
-**A delegation moves the trust anchor, and that is the cost of the escape hatch.** Under
+**A delegation moves the trust anchor, and that is its cost.** Under
 `ciforge-pinned`, what a run may use is decided by anyone, or any token, with write access
-to `pytorch/ciforge`, not by review here. Protecting ciforge's `main` would not narrow
-that: a `workflow_dispatch` on any branch reads that branch's file. What still bounds such
-a run:
+to `pytorch/ciforge`, not by review here, and under `pytorch-pinned` by anyone with write
+access to `pytorch/pytorch`. Protecting the client's `main` would not narrow that: a
+`workflow_dispatch` on any branch reads that branch's file. What still bounds such a run:
 
 - the pinned file passes the same schema and global ceilings as a manifest here: deadline,
   input and output limits, harness flags;
 - the model is limited by the sigv4-proxy role to the `us.` and `global.` inference profiles
   of Anthropic and OpenAI models (see [Choosing the Bedrock model](#choosing-the-bedrock-model));
 - private repositories are reachable only through `kube.PRIVATE_REPOS` and the git-proxy
-  allowlist, which name only `pytorch/ciforge`, and through an MCP grant, read-only and only
+  clone allowlist, which name only `pytorch/ciforge`, and through an MCP grant, read-only and only
   on repositories the GitHub App is installed on. git-proxy fetches one only for a task whose
   signed grant names it. A pinned file may name, in `sandbox.repos`
   or an MCP grant, no private repository but its client's own;
 - a pinned file may grant only the MCP services its delegation lists in
-  `delegate.mcp_services`, none by default: `ciforge-pinned` lists `github` and `clickhouse`;
+  `delegate.mcp_services`, none by default: `ciforge-pinned` lists `github` and `clickhouse`,
+  `pytorch-pinned` only `github`;
 - effects are applied with the calling job's own token, which writes only where that job
   already could;
 - a delegation admits only triggers whose commit a writer chose: `push`,
