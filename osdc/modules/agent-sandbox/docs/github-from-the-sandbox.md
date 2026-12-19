@@ -34,16 +34,12 @@ private repository's files with it. `access` is read until write access has a de
 its own (a server without `--read-only`, a limit on which manifests may grant it), so a
 manifest that asks for `write` is refused. The repositories must have the GitHub App
 installed (today `pytorch/pytorch` and `pytorch/ciforge`); a grant naming another stops the task before its
-harness runs, with GitHub's reason in `errors.mcp`.
-
-Every call must stay within the grant's repositories. GitHub lets any token read public
-repositories, so the gateway checks each call itself: a tool call must name one of them with
-`owner` and `repo`, and a `repo://` resource must be one of theirs. Searches follow from
-that: `search_issues` and `search_pull_requests` are scoped by `owner` and `repo`, so their
-query may not add `repo:`, `org:` or `user:`, and the other searches (`search_code`,
-`search_repositories`, `search_commits`) ignore both and are refused, as are completions,
-which the server answers for any repository. A refused call gets a
-JSON-RPC error naming the reason, which the model can read and retry within the grant.
+harness runs, with GitHub's reason in `errors.mcp`. The gateway holds every call to the
+grant's repositories, public ones included: a tool call must name one with `owner` and
+`repo`, a `repo://` resource must be one of theirs, and completions are refused. Only
+`search_issues` and `search_pull_requests`, which the server scopes by `owner` and `repo`,
+take a query, and it may not add `repo:`, `org:` or `user:`. A refused call gets a JSON-RPC
+error naming the reason.
 
 ## The tool names each harness sees
 
@@ -94,9 +90,9 @@ issue triage, for example, calls `get_issue`, `get_issue_comments` and `search_i
 > `owner: pytorch`, `repo: pytorch` and a query in plain words for `search_issues`.
 
 Map behavior, not only names. pytorch's `search_issues` always searches its own repository
-for issues and drops the issue being triaged; the MCP tool needs `owner` and `repo` (the
-gateway refuses a search without them), takes natural language rather than search syntax,
-and can return the issue being triaged. pytorch's replay mode (`TRIAGE_REPLAY_ISSUE`, which hides
+for issues and drops the issue being triaged; the MCP tool must be given `owner` and
+`repo`, takes natural language rather than search syntax, and can
+return the issue being triaged. pytorch's replay mode (`TRIAGE_REPLAY_ISSUE`, which hides
 the triage bot's labels and comments) has no MCP equivalent. Say what the task needs in the
 prompt, or filter after the run.
 
