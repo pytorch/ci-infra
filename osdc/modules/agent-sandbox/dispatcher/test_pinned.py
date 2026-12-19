@@ -42,12 +42,11 @@ DELEGATION = {
 }
 # Real GitHub event names outside DELEGATION_TRIGGERS. Some run a commit someone without
 # write access chose; others (release, repository_dispatch) are write-gated but left out
-# on purpose, so the allowlist stays the three events ciforge experiments use.
+# on purpose, so the allowlist stays the events its callers use.
 OUTSIDE_ALLOWLIST = [
     "pull_request",
     "pull_request_target",
     "workflow_run",
-    "issue_comment",
     "issues",
     "pull_request_review",
     "pull_request_review_comment",
