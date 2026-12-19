@@ -49,6 +49,10 @@ MODEL_CALL_TIMEOUT_S = agent_loop.MAX_CALL_S
 # CLONE_TIMEOUT_S; init and ls-files touch almost nothing, and a separate short budget
 # keeps a wedged one from spending the fetch's.
 GIT_STEP_TIMEOUT_S = 30
+# Sleeps between the attempts of a fetch. GitHub's errors come in bursts with good
+# fetches in between (2026-12-18: refused connections, curl 92 and stalls), and a task
+# that fetched once lost its whole run to one of them.
+FETCH_RETRY_DELAYS_S = (5, 20)
 # The proxy's response is caller-influenced (the prompt is), so bound it.
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_ERROR_BODY_BYTES = 8 * 1024
@@ -133,6 +137,27 @@ def _git_env() -> dict:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
 
+def _fetch(repo: str, dest: str, ref: str, deadline: float = math.inf) -> None:
+    """Depth-1 fetch of `ref` from `repo` into `dest`, retried after FETCH_RETRY_DELAYS_S.
+    Each attempt gets CLONE_TIMEOUT_S, cut to what is left before `deadline`; the last
+    attempt's error is raised. Every failure is retried, a missing ref too: telling a
+    network error from a permanent one by git's stderr is guesswork."""
+    cmd = ["git", "-C", dest, "fetch", "-q", "--depth", "1", "--", _repo_url(repo), ref]
+    for delay in (*FETCH_RETRY_DELAYS_S, None):
+        try:
+            timeout = min(CLONE_TIMEOUT_S, deadline - time.monotonic())
+            subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=timeout, env=_git_env())
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if delay is None or time.monotonic() + delay >= deadline:
+                raise
+        # A fetch killed at its timeout leaves shallow.lock behind, and the next one
+        # refuses to start. Nothing else runs git in this pod.
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(dest, ".git", "shallow.lock"))
+        time.sleep(delay)
+
+
 def clone_repo(repo: str, ref: str, dest: str) -> int:
     """Shallow, anonymous checkout of one ref of a public repo. Returns the tracked-file
     count.
@@ -153,7 +178,6 @@ def clone_repo(repo: str, ref: str, dest: str) -> int:
     mirror host may refuse — the failure is git's own "want ... not valid", captured as a
     clone error like any other.
     """
-    url = _repo_url(repo)
     env = _git_env()
 
     def git(*args: str, timeout: int) -> subprocess.CompletedProcess:
@@ -176,7 +200,7 @@ def clone_repo(repo: str, ref: str, dest: str) -> int:
     # local/ssh transport git executes it. The old `--branch <ref>` form was immune
     # because it consumed ref as an option VALUE; this restores that property. It does
     # NOT make the value a ref rather than a refspec — REF_ALLOWED above does that.
-    git("-C", dest, "fetch", "--depth", "1", "--", url, _check_ref(ref), timeout=CLONE_TIMEOUT_S)
+    _fetch(repo, dest, _check_ref(ref))
     # Detached at FETCH_HEAD. There is no local branch and no `origin`, which is correct
     # for a tree that is read once and thrown away with the pod.
     # CLONE_TIMEOUT_S, not the short budget: this is the write half of what `git clone`
@@ -222,14 +246,7 @@ def diff_against(repo: str, dest: str, base: str) -> tuple[list[str], int, str, 
     """
     if not isinstance(base, str) or not SHA_RE.fullmatch(base):
         raise ValueError(f"base must be a full 40-character lowercase commit sha, got {base!r}")
-    subprocess.run(
-        ["git", "-C", dest, "fetch", "-q", "--depth", "1", "--", _repo_url(repo), base],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=CLONE_TIMEOUT_S,
-        env=_git_env(),
-    )
+    _fetch(repo, dest, base)
     with tempfile.TemporaryDirectory() as scratch:
         names_path, patch_path = os.path.join(scratch, "names"), os.path.join(scratch, "patch")
         # --ignore-submodules=none: otherwise git honours `submodule.<name>.ignore` from the
@@ -272,7 +289,7 @@ def install_trusted_files(repo: str, dest: str, entries: list[dict], home: str) 
             ["git", "-C", dest, *args], check=True, capture_output=True, timeout=min(timeout, left), env=env
         ).stdout
 
-    git("fetch", "-q", "--depth", "1", "--", _repo_url(repo), "HEAD", timeout=CLONE_TIMEOUT_S)
+    _fetch(repo, dest, "HEAD", deadline)
     tip = git("rev-parse", "FETCH_HEAD").decode().strip()
     # Every file of every entry, with its size (-l), before any is read.
     plan, total = [], 0
