@@ -327,8 +327,10 @@ a run:
   on repositories the GitHub App is installed on;
 - effects are applied with the calling job's own token, which writes only where that job
   already could;
-- a delegation admits only write-gated triggers, so a pull request cannot write the
-  manifest it is judged by. PR-triggered review keeps using `ciforge-pr-review`.
+- a delegation admits only triggers whose commit a writer chose: `push`,
+  `workflow_dispatch` and `schedule`, which only a writer can cause, and `issue_comment`,
+  which GitHub runs from the default branch's latest commit. So a pull request cannot write
+  the manifest it is judged by. PR-triggered review keeps using `ciforge-pr-review`.
 
 ### The signing keys
 
