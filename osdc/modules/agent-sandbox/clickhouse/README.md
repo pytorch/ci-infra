@@ -1,6 +1,7 @@
-# The agent-sandbox ClickHouse user
+# The agent-sandbox ClickHouse users
 
-The ClickHouse user the sandbox's ClickHouse MCP service queries as. It is the real limit
+The ClickHouse user the sandbox's ClickHouse MCP service queries as, and the one its
+Grafana ClickHouse datasource logs in as. It is the real limit
 on what a task can do in ClickHouse, so it is made by hand from these reviewed files, once
 per ClickHouse service rather than per cluster:
 
@@ -17,6 +18,12 @@ per ClickHouse service rather than per cluster:
   allowlist, table functions and `SETTINGS` overrides refused, other users' running
   queries hidden, its grants and their tables' engines equal to `grants.sql`, and each
   role reading exactly its databases.
+- `grafana_user.sql`: `agent_sandbox_grafana`, the user of the Grafana ClickHouse
+  datasource the sandbox's `grafana_clickhouse` service reads through. The same limits and
+  quota values as `user.sql`, but its own; a timeout a query may lower, which the Grafana
+  plugin sets on every query; and `roles.sql`'s role for every database as its default
+  role, since the plugin cannot name one per query. `check_user.py --user
+  agent_sandbox_grafana` checks it.
 
 ## Create it
 
@@ -39,6 +46,14 @@ per ClickHouse service rather than per cluster:
 4. One check needs an admin: create a table in `default`, check that the user cannot read
    it (`SELECT * FROM default.<table>` fails with an access error), and drop it.
 
+For the Grafana datasource's user, make a second password the same way, run
+`grafana_user.sql` with its hash after `roles.sql` and `grants.sql`, and check it:
+
+```bash
+CLICKHOUSE_URL=https://<host>:8443 CLICKHOUSE_PASSWORD="$GRAFANA_PASSWORD" \
+  python3 check_user.py --user agent_sandbox_grafana
+```
+
 Then give the ClickHouse MCP server the user, on each cluster that deploys this module.
 The server reads the Secret only when it starts, so restart it if it is already running:
 
@@ -54,8 +69,8 @@ Change `grants.sql` or `user.sql` in a PR, with the integration test's ClickHous
 (`osdc/integration-tests/workflows/integration-test.yaml.tpl`) updated to match:
 `GRANTS_SHA256` for a change to `grants.sql`, `SETTINGS_SHA256` for a change to a profile
 value, and the step's settings list for a setting added, removed or renamed. A database
-added or removed also means rerunning `make_roles.py` and updating `ROLES_SHA256`, and the
-test's grant (`GRANTED`, its manifest's `tables`). `test_check_user.py` fails until they
+added or removed also means rerunning `make_roles.py` and updating `ROLES_SHA256`,
+`grafana_user.sql`'s role, and the test's grant (`GRANTED`, its manifest's `tables`). `test_check_user.py` fails until they
 match.
 
 That step compares the one live user, which every cluster shares, with the commit under

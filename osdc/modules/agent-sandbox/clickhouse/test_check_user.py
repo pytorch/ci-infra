@@ -33,11 +33,19 @@ class FakeClickHouse:
     it reads (None: no role)."""
 
     def __init__(self):
+        self.user = check_user.USER
         self.sent = []
         self.roles = []
         self.answers = {}
-        self.reads = {None: set(), **SETS}
+        if self.user == check_user.GRAFANA_USER:
+            # One role, the one for every database, held by default: the plugin names none.
+            self.reads = {None: set(DBS), ALL: set(DBS)}
+            self.default_roles = [ALL]
+        else:
+            self.reads = {None: set(), **SETS}
+            self.default_roles = []
         self.settings = {name: (value, 1) for name, value in check_user.profile().items()}
+        self.timeout = "30"  # the Grafana user's max_execution_time, which a query may lower
 
     def run_as(self, role):
         return lambda sql: self(sql, role)
@@ -51,6 +59,8 @@ class FakeClickHouse:
         if role not in self.reads:
             return 512, f"Role {role} should be granted to set as a current"
         reads = self.reads[role]
+        if sql == "SELECT value FROM system.settings WHERE name = 'max_execution_time'":
+            return body([[self.timeout]])
         if sql.startswith("SELECT name, value, readonly FROM system.settings"):
             return body([[n, v, f] for n, (v, f) in self.settings.items()])
         if "FROM system.quota_usage" in sql:
@@ -63,6 +73,8 @@ class FakeClickHouse:
             return body([]) if any(f"{d}.{t} " in sql for d, t in TABLES if d in reads) else (497, "no")
         if "url(" in sql or "s3(" in sql or "remote(" in sql:
             return 164, "Table functions are forbidden in readonly mode"
+        if self.user == check_user.GRAFANA_USER and (m := re.search(r"SETTINGS max_execution_time = (\d+)$", sql)):
+            return body([[1]]) if 1 <= int(m[1]) <= 30 else (452, "Setting max_execution_time shouldn't be ...")
         if "SETTINGS" in sql:
             return 164, "Cannot modify setting in readonly mode"
         if "sleepEachRow" in sql:
@@ -71,10 +83,12 @@ class FakeClickHouse:
             return 497, "Not enough privileges"
         if sql == "SELECT 1":
             return body([[1]])
+        if sql == "SELECT defaultRoles()":
+            return body([[self.default_roles]])
         if sql == "SHOW GRANTS":
-            return body([[f"GRANT {', '.join(sorted(r for r in self.reads if r))} TO agent_sandbox_mcp"]])
+            return body([[f"GRANT {', '.join(sorted(r for r in self.reads if r))} TO {self.user}"]])
         if sql == "SHOW GRANTS FINAL":
-            return body([[f"GRANT SELECT ON {d}.{t} TO agent_sandbox_mcp"] for d, t in TABLES])
+            return body([[f"GRANT SELECT ON {d}.{t} TO {self.user}"] for d, t in TABLES])
         if sql.startswith("SELECT database, name, engine FROM system.tables"):
             return body([[d, t, "SharedReplacingMergeTree"] for d, t in TABLES if d in reads])
         if sql.startswith("SELECT database, name FROM system.tables"):
@@ -84,6 +98,13 @@ class FakeClickHouse:
 
 def failures(fake):
     return [m for ok, m in check_user.run_checks(fake.run_as, TABLES) if not ok]
+
+
+@pytest.fixture
+def grafana(monkeypatch):
+    """check_user.py run with --user agent_sandbox_grafana."""
+    monkeypatch.setattr(check_user, "USER", check_user.GRAFANA_USER)
+    monkeypatch.setattr(check_user, "USER_FILE", check_user.USER_FILES[check_user.GRAFANA_USER])
 
 
 def test_the_allowlist_is_the_reviewed_tables():
@@ -358,7 +379,7 @@ def test_a_redirect_is_not_followed(clickhouse):
 def test_main_needs_the_url_and_password(monkeypatch, capsys):
     monkeypatch.delenv("CLICKHOUSE_URL", raising=False)
     monkeypatch.delenv("CLICKHOUSE_PASSWORD", raising=False)
-    assert check_user.main() == 2
+    assert check_user.main([]) == 2
     assert "usage" in capsys.readouterr().err
 
 
@@ -378,7 +399,7 @@ def test_the_password_goes_only_over_https_or_to_this_machine(monkeypatch, capsy
     if not allowed:
         monkeypatch.setenv("CLICKHOUSE_URL", url)
         monkeypatch.setenv("CLICKHOUSE_PASSWORD", "pw")
-        assert check_user.main() == 2
+        assert check_user.main([]) == 2
         assert "usage" in capsys.readouterr().err
 
 
@@ -389,7 +410,101 @@ def test_main_prints_each_check_and_fails_on_any(monkeypatch, capsys, answers, s
     monkeypatch.setenv("CLICKHOUSE_URL", "https://clickhouse.invalid:8443")
     monkeypatch.setenv("CLICKHOUSE_PASSWORD", "pw")
     monkeypatch.setattr(check_user, "query", lambda sql, url, password, role=None: fake(sql, role))
-    assert check_user.main() == status
+    assert check_user.main([]) == status
     out = capsys.readouterr().out
     assert "PASS settings: readonly = 1, fixed" in out
     assert ("0 failed" in out) == (status == 0)
+
+
+def test_grafana_user_sql_has_user_sqls_limits_but_a_lowerable_timeout():
+    """Every CONST setting and the quota at user.sql's values; max_execution_time is the one
+    setting a query may change (the Grafana ClickHouse plugin sets it), within 1..30."""
+    grafana_file = check_user.USER_FILES[check_user.GRAFANA_USER]
+    want = check_user.profile()
+    assert check_user.profile(grafana_file) == {k: v for k, v in want.items() if k != "max_execution_time"}
+    assert "    max_execution_time = 30 MIN 1 MAX 30 CHANGEABLE_IN_READONLY,\n" in grafana_file.read_text()
+    assert check_user.quota(grafana_file) == check_user.quota()
+
+
+def test_grafana_user_sql_holds_the_role_for_every_database_by_default():
+    """Adding or removing a database in grants.sql renames that role, so the file must follow."""
+    text = check_user.USER_FILES[check_user.GRAFANA_USER].read_text()
+    role = make_roles.set_role(make_roles.databases())
+    assert f"GRANT {role} TO agent_sandbox_grafana WITH REPLACE OPTION;" in text
+    assert f"SET DEFAULT ROLE {role} TO agent_sandbox_grafana;" in text
+    assert "REVOKE ALL ON *.* FROM agent_sandbox_grafana;" in text
+
+
+def test_the_grafana_user_as_designed_passes_every_check(grafana):
+    fake = FakeClickHouse()
+    assert failures(fake) == []
+    # It is checked as the plugin queries: naming no role.
+    assert set(fake.roles) == {None, make_roles.set_role([DBS[0]])}
+    assert "SELECT 1 SETTINGS max_execution_time = 10" in fake.sent
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda fake: setattr(fake, "default_roles", []), "default role: []"),
+        (lambda fake: fake.reads.update({make_roles.set_role(DBS[:1]): set(DBS[:1])}), "other set roles usable"),
+        (
+            lambda fake: fake.answers.update({"SELECT 1 SETTINGS max_execution_time = 31": body([[1]])}),
+            "max_execution_time = 31",
+        ),
+        (lambda fake: setattr(fake, "timeout", "60"), "max_execution_time is 60"),
+        (
+            lambda fake: fake.answers.update({"SELECT 1 SETTINGS max_execution_time = 0": body([[1]])}),
+            "max_execution_time = 0",
+        ),
+        (
+            lambda fake: fake.answers.update({"SELECT 1 SETTINGS max_execution_time = 10": (452, "no")}),
+            "max_execution_time = 10",
+        ),
+        (
+            lambda fake: fake.answers.update(
+                {
+                    "SHOW GRANTS": body(
+                        [
+                            ["GRANT SELECT ON default.push TO agent_sandbox_grafana"],
+                            [f"GRANT {ALL} TO agent_sandbox_grafana"],
+                        ]
+                    )
+                }
+            ),
+            "direct grants",
+        ),
+    ],
+)
+def test_a_grafana_user_that_differs_from_the_design_fails(grafana, change, expected):
+    fake = FakeClickHouse()
+    change(fake)
+    failed = failures(fake)
+    assert any(expected in m for m in failed), failed
+
+
+def test_main_checks_the_user_it_is_given(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(check_user, "USER", check_user.USER)
+    monkeypatch.setattr(check_user, "USER_FILE", check_user.USER_FILE)
+    monkeypatch.setenv("CLICKHOUSE_URL", "https://clickhouse.invalid:8443")
+    monkeypatch.setenv("CLICKHOUSE_PASSWORD", "pw")
+
+    def query(sql, url, password, role=None):
+        if not seen:
+            seen.append(check_user.USER)
+            fake = FakeClickHouse()
+            seen.append(fake)
+        return seen[1](sql, role)
+
+    monkeypatch.setattr(check_user, "query", query)
+    assert check_user.main(["--user", "agent_sandbox_grafana"]) == 0
+    assert seen[0] == "agent_sandbox_grafana"
+    assert "0 failed" in capsys.readouterr().out
+
+
+def test_main_refuses_an_unknown_user(monkeypatch):
+    monkeypatch.setenv("CLICKHOUSE_URL", "https://clickhouse.invalid:8443")
+    monkeypatch.setenv("CLICKHOUSE_PASSWORD", "pw")
+    with pytest.raises(SystemExit):
+        check_user.main(["--user", "default"])

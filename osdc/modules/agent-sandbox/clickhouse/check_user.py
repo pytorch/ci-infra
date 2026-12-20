@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the agent-sandbox ClickHouse user with its own credential (clickhouse/README.md).
+"""Check an agent-sandbox ClickHouse user with its own credential (clickhouse/README.md).
 
 What only the user itself can show: writes, tables outside the allowlist and table
 functions refused, its limits fixed, other users' queries hidden, its grants and their
@@ -8,6 +8,10 @@ reading exactly its databases, with nothing read without one. Run it after creat
 user and after any change to its roles, grants or profile:
 
     CLICKHOUSE_URL=https://<host>:8443 CLICKHOUSE_PASSWORD=... python3 check_user.py
+
+With --user agent_sandbox_grafana it checks the Grafana datasource's user
+(grafana_user.sql) instead: its one role, for every database, held by default, and a
+timeout a query may lower but not raise or remove.
 
 Every statement is a read, or one the user must be refused that touches nothing real: the
 INSERT copies no rows, the DDL names a table that does not exist, and each table function
@@ -19,6 +23,7 @@ check fails.
 # ruff: noqa: S608  (every statement is built from constants and table names GRANT_RE admits)
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -28,15 +33,24 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import make_roles
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+GRAFANA_USER = "agent_sandbox_grafana"
+USER_FILES = {
+    make_roles.USER: make_roles.HERE / "user.sql",
+    GRAFANA_USER: make_roles.HERE / "grafana_user.sql",
+}
+# The user under check: main() sets both from --user.
 USER = make_roles.USER
+USER_FILE = USER_FILES[USER]
 GRANTS_FILE = make_roles.GRANTS_FILE
 # Each table is granted to its own database's role.
 GRANT_RE = re.compile(r"GRANT SELECT ON ([a-z_]+)\.([a-z0-9_]+) TO agent_sandbox_db_\1")
-USER_FILE = Path(__file__).resolve().parent / "user.sql"
 SETTING_RE = re.compile(r"^\s+([a-z_]+) = (\d+) CONST[,;]$", re.MULTILINE)
 QUOTA_RE = re.compile(r"FOR INTERVAL 1 hour MAX queries = (\d+), read_rows = (\d+), execution_time = (\d+)")
 # READONLY, SETTING_CONSTRAINT_VIOLATION, ACCESS_DENIED: ClickHouse refused the statement.
@@ -118,16 +132,18 @@ def allowlist(path: Path = GRANTS_FILE) -> list[tuple[str, str]]:
     return tables
 
 
-def profile(path: Path = USER_FILE) -> dict[str, str]:
-    """name -> value of each CONST setting in user.sql's profile; ValueError without readonly."""
+def profile(path: Path | None = None) -> dict[str, str]:
+    """name -> value of each CONST setting in the user's profile; ValueError without readonly."""
+    path = path or USER_FILE
     settings = dict(SETTING_RE.findall(path.read_text()))
     if settings.get("readonly") != "1":
         raise ValueError(f"{path.name}: no readonly = 1 CONST in the profile")
     return settings
 
 
-def quota(path: Path = USER_FILE) -> tuple[int, int, int]:
-    """(queries, rows read, execution seconds) per hour from user.sql's quota."""
+def quota(path: Path | None = None) -> tuple[int, int, int]:
+    """(queries, rows read, execution seconds) per hour from the user's quota."""
+    path = path or USER_FILE
     m = QUOTA_RE.search(path.read_text())
     if m is None:
         raise ValueError(f"{path.name}: no hourly quota")
@@ -241,11 +257,18 @@ def check_processes(run: Run) -> list[Check]:
     ]
 
 
+def check_role(tables: list[tuple[str, str]]) -> str | None:
+    """The role the checks run with: the one for every database, or for the Grafana user
+    none, as its datasource queries, so its default role applies."""
+    return None if USER == GRAFANA_USER else make_roles.set_role({d for d, _ in tables})
+
+
 def check_grants(run_as: RunAs, tables: list[tuple[str, str]]) -> list[Check]:
-    """SHOW GRANTS is exactly the set roles of roles.sql, with no grant of the user's own;
-    SHOW GRANTS FINAL, every grant through those roles, is exactly grants.sql; and every
-    allowlisted table is a MergeTree-family table."""
-    run = run_as(make_roles.set_role({d for d, _ in tables}))
+    """SHOW GRANTS is exactly the set roles of roles.sql (the Grafana user: the one for
+    every database), with no grant of the user's own; SHOW GRANTS FINAL, every grant through
+    those roles, is exactly grants.sql; and every allowlisted table is a MergeTree-family
+    table."""
+    run = run_as(check_role(tables))
     code, text = run_as(None)("SHOW GRANTS")
     if code:
         return [(False, f"SHOW GRANTS failed ({code}): {text[:200]}")]
@@ -256,7 +279,8 @@ def check_grants(run_as: RunAs, tables: list[tuple[str, str]]) -> list[Check]:
             direct.append(line)
         else:
             roles += m[1].split(", ")
-    want_roles = make_roles.set_roles(sorted({d for d, _ in tables}))
+    dbs = sorted({d for d, _ in tables})
+    want_roles = [make_roles.set_role(dbs)] if USER == GRAFANA_USER else make_roles.set_roles(dbs)
     checks = [
         (not direct, f"no direct grants {direct or ''}"),
         (
@@ -323,10 +347,45 @@ def check_roles(run_as: RunAs, tables: list[tuple[str, str]]) -> list[Check]:
     return checks
 
 
+def check_default_role(run_as: RunAs, tables: list[tuple[str, str]]) -> list[Check]:
+    """The Grafana user: its default role is the one for every database, and no narrower
+    set role can be named."""
+    dbs = sorted({d for d, _ in tables})
+    code, text = run_as(None)("SELECT defaultRoles()")
+    got = rows(text)[0][0] if code == 0 else f"error {code}"
+    narrower = make_roles.set_role(dbs[:1])
+    return [
+        (got == [make_roles.set_role(dbs)], f"default role: {got} (want [{make_roles.set_role(dbs)}])"),
+        (
+            run_as(narrower)("SELECT 1")[0] == SET_NON_GRANTED_ROLE,
+            f"other set roles usable: {narrower} must be refused ({SET_NON_GRANTED_ROLE})",
+        ),
+    ]
+
+
+def check_timeout(run: Run) -> list[Check]:
+    """The Grafana user: max_execution_time is grafana_user.sql's 30 s, and a query may lower
+    it, as the plugin does, but not raise it or remove it (0)."""
+    code, text = run("SELECT value FROM system.settings WHERE name = 'max_execution_time'")
+    value = (rows(text) or [["missing"]])[0][0] if code == 0 else f"unreadable ({code})"
+    code, text = run("SELECT 1 SETTINGS max_execution_time = 10")
+    return [
+        (value == "30", f"settings: max_execution_time is {value} (want 30)"),
+        refused(run, "SETTINGS max_execution_time = 31", "SELECT 1 SETTINGS max_execution_time = 31"),
+        refused(run, "SETTINGS max_execution_time = 0", "SELECT 1 SETTINGS max_execution_time = 0"),
+        (code == 0, f"SETTINGS max_execution_time = 10: {'allowed' if code == 0 else f'{code}: {text[:200]}'}"),
+    ]
+
+
 def run_checks(run_as: RunAs, tables: list[tuple[str, str]]) -> list[Check]:
-    """Every check; those but the grants and roles run with the role for every database."""
+    """Every check; those but the grants and roles run with check_role()."""
     marker = uuid.uuid4().hex[:12]
-    run = run_as(make_roles.set_role({d for d, _ in tables}))
+    run = run_as(check_role(tables))
+    roles = (
+        [*check_default_role(run_as, tables), *check_timeout(run)]
+        if USER == GRAFANA_USER
+        else check_roles(run_as, tables)
+    )
     return [
         *check_settings(run, profile()),
         *check_quota(run, quota()),
@@ -336,14 +395,22 @@ def run_checks(run_as: RunAs, tables: list[tuple[str, str]]) -> list[Check]:
         *check_limits(run),
         *check_processes(run),
         *check_grants(run_as, tables),
-        *check_roles(run_as, tables),
+        *roles,
     ]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    global USER, USER_FILE  # the user under check, chosen once here
+    parser = argparse.ArgumentParser(description="Check an agent-sandbox ClickHouse user.")
+    parser.add_argument("--user", choices=sorted(USER_FILES), default=make_roles.USER)
+    USER = parser.parse_args(argv).user
+    USER_FILE = USER_FILES[USER]
     url, password = os.environ.get("CLICKHOUSE_URL", ""), os.environ.get("CLICKHOUSE_PASSWORD", "")
     if not url_allowed(url) or not password:
-        print("usage: CLICKHOUSE_URL=https://<host>:8443 CLICKHOUSE_PASSWORD=... check_user.py", file=sys.stderr)
+        print(
+            "usage: CLICKHOUSE_URL=https://<host>:8443 CLICKHOUSE_PASSWORD=... check_user.py [--user USER]",
+            file=sys.stderr,
+        )
         return 2
     checks = run_checks(lambda role: lambda sql: query(sql, url, password, role), allowlist())
     for ok, message in checks:
