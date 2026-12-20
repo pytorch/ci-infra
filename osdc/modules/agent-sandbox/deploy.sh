@@ -294,6 +294,27 @@ if ! kubectl get secret clickhouse-mcp-server -n "$NAMESPACE" >/dev/null 2>&1; t
   echo "[agent-sandbox]            kubectl rollout restart deployment/clickhouse-mcp-server -n ${NAMESPACE}"
 fi
 
+# --- The Grafana MCP servers' caller tokens and account tokens ---
+# One server per datasource group of grafana/groups.yaml. Each takes calls only with its
+# caller token, minted here like clickhouse-mcp-token (to rotate, replace it and restart the
+# server). Its account token is minted by an admin (grafana/README.md) and read optionally,
+# so a cluster without it still deploys; its calls then fail.
+GRAFANA_GROUPS=(metrics osdc-logs)
+for group in "${GRAFANA_GROUPS[@]}"; do
+  if [[ -z "$(kubectl get secret "grafana-${group}-mcp-token" -n "$NAMESPACE" --ignore-not-found -o name)" ]]; then
+    kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/base/namespace.yaml"
+    head -c 32 /dev/urandom | base64 | tr -d '\n' \
+      | kubectl create secret generic "grafana-${group}-mcp-token" -n "$NAMESPACE" --from-file=token=/dev/stdin
+  fi
+  if ! kubectl get secret "grafana-${group}-token" -n "$NAMESPACE" >/dev/null 2>&1; then
+    echo "[agent-sandbox] WARNING: secret/grafana-${group}-token is missing; the Grafana ${group} MCP server"
+    echo "[agent-sandbox]          cannot reach Grafana. Mint it with grafana/service_accounts.py --mint ${group}"
+    echo "[agent-sandbox]          --context <this cluster's context> (grafana/README.md), then restart the server,"
+    echo "[agent-sandbox]          which reads it only when it starts:"
+    echo "[agent-sandbox]            kubectl rollout restart deployment/grafana-${group}-mcp-server -n ${NAMESPACE}"
+  fi
+done
+
 # --- The GitHub App for the MCP gateway's github service ---
 # Created out of band: it is a GitHub credential, which deploy.sh has no business minting.
 # The gateway mounts it optionally, so a cluster without it still deploys; tasks granted
@@ -561,6 +582,9 @@ kubectl rollout status deployment/sandbox-dispatcher -n "$NAMESPACE" --timeout=1
 kubectl rollout status deployment/sandbox-postrun -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/github-mcp-server -n "$NAMESPACE" --timeout=5m
 kubectl rollout status deployment/clickhouse-mcp-server -n "$NAMESPACE" --timeout=5m
+for group in "${GRAFANA_GROUPS[@]}"; do
+  kubectl rollout status "deployment/grafana-${group}-mcp-server" -n "$NAMESPACE" --timeout=5m
+done
 kubectl rollout status deployment/mcp-gateway -n "$NAMESPACE" --timeout=5m
 
 # The single warm pool + template from before sandbox sizes, replaced by one

@@ -448,8 +448,9 @@ Four things live outside the deploy and must exist first, or the merge-queue dep
    reads it only when it starts, so restart it after creating the Secret.
 
 The Bedrock IRSA role, the images (built and pushed to the cluster's Harbor), the
-sandboxd token, the MCP grant-signing key (`mcp-grant-key`) and the ClickHouse MCP server's
-caller token (`clickhouse-mcp-token`) are created by `just deploy-module`.
+sandboxd token, the MCP grant-signing key (`mcp-grant-key`) and the ClickHouse and Grafana MCP
+servers' caller tokens (`clickhouse-mcp-token`, `grafana-<group>-mcp-token`) are created by
+`just deploy-module`.
 
 ## How a task runs
 
@@ -1228,6 +1229,15 @@ server runs each call with the user's ClickHouse role for exactly those database
 is given. Its
 tools are `mcp__clickhouse__run_query`, `mcp__clickhouse__list_databases` and
 `mcp__clickhouse__list_tables`.
+
+For Grafana, each datasource group of [grafana/groups.yaml](grafana/README.md) (metrics and
+OSDC logs) has its own server, `grafana-<group>-mcp-server`
+(`grafana-mcp-servers.yaml`: Grafana's mcp-grafana 2.10.0 pinned by digest, write tools
+off, the group's tool categories only, both query guardrails enforced). Each queries
+pytorchci.grafana.net as its group's service account, which Grafana lets query only that
+group's datasources (Secret `grafana-<group>-token`, minted by an admin and read only by
+the server), and takes calls only with its caller token (Secret
+`grafana-<group>-mcp-token`, minted by deploy.sh).
 
 The gateway and both servers run two replicas behind a disruption budget. Neither server keeps
 an MCP session between calls (GitHub's by design, ClickHouse's with

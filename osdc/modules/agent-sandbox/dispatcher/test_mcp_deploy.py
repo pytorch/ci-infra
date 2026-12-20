@@ -316,3 +316,133 @@ def test_only_the_server_and_the_gateway_read_the_clickhouse_caller_token():
     service = one("clickhouse-mcp-server.yaml", "Service", "clickhouse-mcp-server")
     port = service["spec"]["ports"][0]["port"]
     assert env["CLICKHOUSE_MCP_URL"] == f"http://clickhouse-mcp-server.ai-sandbox.svc.cluster.local:{port}/mcp"
+
+
+# --- The Grafana MCP servers -----------------------------------------------------------
+
+GRAFANA_FILE = "grafana-mcp-servers.yaml"
+
+
+def grafana_groups() -> dict:
+    return yaml.safe_load((MODULE / "grafana" / "groups.yaml").read_text())["groups"]
+
+
+def grafana_deployment(group: str) -> dict:
+    return one(GRAFANA_FILE, "Deployment", f"grafana-{group}-mcp-server")
+
+
+def flag(args: list[str], name: str) -> str:
+    return args[args.index(name) + 1]
+
+
+def test_each_grafana_group_has_its_server_with_its_categories_and_no_writes():
+    """The server's tools are fixed by --enabled-tools."""
+    servers = sorted(d["metadata"]["name"] for d in docs(GRAFANA_FILE) if d["kind"] == "Deployment")
+    assert servers == sorted(f"grafana-{g}-mcp-server" for g in grafana_groups())
+    for group, spec in grafana_groups().items():
+        args = container(grafana_deployment(group))["args"]
+        assert flag(args, "--enabled-tools").split(",") == spec["categories"]
+        assert "--disable-write" in args
+        assert flag(args, "--transport") == "streamable-http"
+        assert flag(args, "--usage-stats") == "disabled"
+
+
+def test_the_grafana_servers_bound_queries():
+    for group in grafana_groups():
+        args = container(grafana_deployment(group))["args"]
+        assert flag(args, "--prometheus-guardrail-mode") == "enforce"
+        assert flag(args, "--loki-guardrail-mode") == "enforce"
+        assert int(flag(args, "--loki-guardrail-max-bytes")) == 10 * 1024**3
+        assert int(flag(args, "--datasource-max-concurrent-queries")) == 4
+
+
+def test_the_grafana_server_image_is_pinned_by_digest():
+    for group in grafana_groups():
+        image = container(grafana_deployment(group))["image"]
+        assert re.fullmatch(r"grafana/mcp-grafana:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", image)
+
+
+def test_each_grafana_server_requires_its_callers_token_and_reads_its_accounts():
+    """The caller token is required, so a server never serves unauthenticated; the account
+    token is optional, so a cluster without it still deploys. Neither is ever an argument."""
+    for group in grafana_groups():
+        deployment = grafana_deployment(group)
+        env = {e["name"]: e for e in container(deployment)["env"]}
+        assert env["MCP_GRAFANA_SERVER_TOKEN"]["valueFrom"] == {
+            "secretKeyRef": {"name": f"grafana-{group}-mcp-token", "key": "token"}
+        }
+        assert env["GRAFANA_SERVICE_ACCOUNT_TOKEN"]["valueFrom"] == {
+            "secretKeyRef": {"name": f"grafana-{group}-token", "key": "token", "optional": True}
+        }
+        assert env["GRAFANA_URL"]["value"] == yaml.safe_load((MODULE / "grafana" / "groups.yaml").read_text())["url"]
+        args = container(deployment)["args"]
+        assert not any("token" in a for a in args if not a.startswith("--"))
+        assert "--server-auth-token" not in args
+        service = one(GRAFANA_FILE, "Service", f"grafana-{group}-mcp-server")
+        (port,) = service["spec"]["ports"]
+        assert (
+            flag(args, "--allowed-hosts") == f"grafana-{group}-mcp-server.ai-sandbox.svc.cluster.local:{port['port']}"
+        )
+        assert flag(args, "--address") == f":{port['port']}"
+
+
+def test_the_grafana_servers_differ_only_by_group():
+    """One shape, so a fix to one is a fix to all."""
+
+    def shape(group: str) -> str:
+        deployment = grafana_deployment(group)
+        text = yaml.safe_dump(deployment).replace(f"grafana-{group}-", "grafana-GROUP-")
+        return text.replace(",".join(grafana_groups()[group]["categories"]), "CATEGORIES")
+
+    shapes = {shape(g) for g in grafana_groups()}
+    assert len(shapes) == 1
+
+
+def test_the_grafana_servers_run_two_pods_on_different_nodes_without_root():
+    for group in grafana_groups():
+        name = f"grafana-{group}-mcp-server"
+        deployment = grafana_deployment(group)
+        assert deployment["spec"]["replicas"] >= 2
+        assert deployment["spec"]["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+        assert one(GRAFANA_FILE, "PodDisruptionBudget", name)["spec"]["minAvailable"] == 1
+        spec = deployment["spec"]["template"]["spec"]
+        assert spec["automountServiceAccountToken"] is False
+        (term,) = spec["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        assert term["labelSelector"] == {"matchLabels": {"app": name}}
+        sc = container(deployment)["securityContext"]
+        assert (sc["runAsNonRoot"], sc["allowPrivilegeEscalation"], sc["readOnlyRootFilesystem"]) == (True, False, True)
+
+
+def test_the_grafana_servers_take_only_the_gateway_and_reach_only_https():
+    names = sorted(f"grafana-{g}-mcp-server" for g in grafana_groups())
+    selector = {"matchExpressions": [{"key": "app", "operator": "In", "values": names}]}
+    ingress = policy("grafana-mcp-servers-ingress")
+    assert ingress["spec"]["podSelector"] == selector
+    (rule,) = ingress["spec"]["ingress"]
+    assert rule["from"] == [{"podSelector": {"matchLabels": {"app": "mcp-gateway"}}}]
+    assert [p["port"] for p in rule["ports"]] == [8000]
+    egress = policy("grafana-mcp-servers-egress")
+    assert egress["spec"]["podSelector"] == selector
+    assert sorted({p["port"] for r in egress["spec"]["egress"] for p in r["ports"]}) == [53, 443]
+    assert "grafana-" not in yaml.safe_dump(policy("sandbox-task-egress")["spec"]["egress"])
+
+
+def test_only_each_grafana_server_reads_its_accounts_token():
+    for group in grafana_groups():
+        readers = sorted(
+            f.name
+            for f in BASE.glob("*.yaml")
+            if f.name != "kustomization.yaml"
+            and any(ref.get("name") == f"grafana-{group}-token" for d in docs(f.name) for ref in _secret_refs(d))
+        )
+        assert readers == [GRAFANA_FILE]
+
+
+def test_kustomize_and_deploy_include_the_grafana_servers():
+    assert GRAFANA_FILE in yaml.safe_load((BASE / "kustomization.yaml").read_text())["resources"]
+    deploy = (MODULE / "deploy.sh").read_text()
+    (groups,) = re.findall(r"^GRAFANA_GROUPS=\(([^)]*)\)$", deploy, re.MULTILINE)
+    assert groups.split() == list(grafana_groups())
+    assert 'kubectl create secret generic "grafana-${group}-mcp-token"' in deploy
+    assert "secret/grafana-${group}-token is missing" in deploy
+    assert 'rollout status "deployment/grafana-${group}-mcp-server"' in deploy
