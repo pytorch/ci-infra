@@ -20,6 +20,36 @@ loki.source.journal "system" {
     relabel_rules = loki.relabel.journal_relabel.rules
 }
 
+// This node's fleet (its node-fleet label), as a stream label on its journal: "none" for a
+// node without one, "unknown" until discovery has found the node. A reader whose access
+// policy hides fleet="ai-sandbox" must hide "unknown" too, or the journal's first lines
+// after Alloy starts could reach it (the agent-sandbox module's Grafana logs group does).
+discovery.kubernetes "node" {
+    role = "node"
+
+    selectors {
+        role  = "node"
+        field = "metadata.name=" + env("NODE_NAME")
+    }
+}
+
+discovery.relabel "node_fleet" {
+    targets = discovery.kubernetes.node.targets
+
+    rule {
+        source_labels = ["__meta_kubernetes_node_label_node_fleet"]
+        regex         = ""
+        target_label  = "fleet"
+        replacement   = "none"
+    }
+
+    rule {
+        source_labels = ["__meta_kubernetes_node_label_node_fleet"]
+        regex         = "(.+)"
+        target_label  = "fleet"
+    }
+}
+
 // Filter journal to only the units we care about
 loki.relabel "journal_relabel" {
     forward_to = []
@@ -42,7 +72,8 @@ loki.process "system_logs" {
 
     stage.static_labels {
         values = {
-            node = env("NODE_NAME"),
+            node  = env("NODE_NAME"),
+            fleet = array.concat(discovery.relabel.node_fleet.output, [{"fleet" = "unknown"}])[0]["fleet"],
         }
     }
 

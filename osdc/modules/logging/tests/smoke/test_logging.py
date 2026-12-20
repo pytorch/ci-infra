@@ -92,6 +92,18 @@ class TestAlloyLogging:
             "ConfigMap missing journal log source (loki.source.journal); system/kubelet logs will not be collected"
         )
 
+    def test_configmap_labels_journal_streams_with_their_fleet(self, logging_ns: str) -> None:
+        """Each journal stream carries its node's fleet, "unknown" until discovery finds it."""
+        result = run_kubectl(["get", "configmap", "alloy-logging-config", "-o", "json"], namespace=logging_ns)
+        config = result.get("data", {}).get("config.alloy", "")
+        assert "__meta_kubernetes_node_label_node_fleet" in config, (
+            "ConfigMap does not read the node's node-fleet label"
+        )
+        assert re.search(
+            r'fleet\s*=\s*array\.concat\(discovery\.relabel\.node_fleet\.output,\s*\[\{"fleet"\s*=\s*"unknown"\}\]\)',
+            config,
+        ), 'ConfigMap missing the fleet stream label (default "unknown")'
+
     def test_configmap_has_level_normalization(self, logging_ns: str) -> None:
         """Verify ConfigMap contains level normalization stage.replace blocks.
 
@@ -256,6 +268,22 @@ class TestLoggingPerSourceVerification:
             self.loki_key,
             max_staleness=600,
             description="journal logs (kubelet.service)",
+        )
+
+    def test_journal_logs_carry_their_fleet(self, resolve_config) -> None:
+        """Verify fresh journal lines carry a discovered fleet label (not "unknown")."""
+        cluster_name = resolve_config("cluster_name", "")
+        if not cluster_name:
+            pytest.skip("cluster_name not set in config")
+
+        logql = f'{{cluster="{cluster_name}", unit="kubelet.service", fleet=~".+", fleet!="unknown"}}'
+        assert_logs_fresh_in_loki(
+            self.read_url,
+            logql,
+            self.loki_user,
+            self.loki_key,
+            max_staleness=600,
+            description="journal logs with their node's fleet",
         )
 
     def test_k8s_events_arriving(self, resolve_config) -> None:
