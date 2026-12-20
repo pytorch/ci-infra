@@ -430,7 +430,7 @@ model IDs work in all three prod regions: us-east-1, us-east-2 and us-west-2 off
 
 ### Before a cluster's first deploy
 
-Four things live outside the deploy and must exist first, or the merge-queue deploy fails:
+Five things live outside the deploy and must exist first, or the merge-queue deploy fails:
 
 1. **The cluster's own gVisor AMI**: `just build-agent-sandbox-ami <cluster>`. The fleet
    selects it by the `Cluster` tag the build records, so clusters sharing a region (all
@@ -446,6 +446,10 @@ Four things live outside the deploy and must exist first, or the merge-queue dep
    (`host` and `password`; see [clickhouse/README.md](clickhouse/README.md)). Without it the
    server still starts, but the ClickHouse integration test fails on the cluster. The server
    reads it only when it starts, so restart it after creating the Secret.
+5. **Each Grafana group's account token**, `secret/grafana-<group>-token` in `ai-sandbox`
+   (`token`; see [grafana/README.md](grafana/README.md)). Without it the group's server still
+   starts, but the Grafana integration test fails on the cluster. Restart the server after
+   creating the Secret.
 
 The Bedrock IRSA role, the images (built and pushed to the cluster's Harbor), the
 sandboxd token, the MCP grant-signing key (`mcp-grant-key`) and the ClickHouse and Grafana MCP
@@ -1106,7 +1110,12 @@ run seven queries through `mcp__clickhouse__run_query`; from their results in
 for its four databases (`currentRoles()`) and to see exactly their tables, all
 `Shared*MergeTree`; a read of `infra_metrics` to be refused; and the user's settings to
 match `clickhouse/user.sql`'s profile, none changeable. Each cluster needs the
-`clickhouse-mcp-server` Secret for it.
+`clickhouse-mcp-server` Secret for it. A task under `osdc-integration-test-mcp-grafana`
+(every Grafana group, `access: read`) has Claude Code query each group's server; from the
+results in `execution_file`, the check requires each group to list only its own datasources
+in `grafana/groups.yaml`, metrics to return `count(up)`, OSDC logs to return this
+cluster's kubelet journal and nothing for `fleet="ai-sandbox"`, `namespace="ai-sandbox"` or
+journal without a `fleet`. Each cluster needs the `grafana-<group>-token` Secrets for it.
 
 ## Limitations (accepted for now, prod included — read before trusting it)
 

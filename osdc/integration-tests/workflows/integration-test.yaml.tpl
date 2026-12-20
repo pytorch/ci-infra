@@ -1619,6 +1619,119 @@ jobs:
           print(f"PASS: read issue 1; {len(grants)} grants and {len(roles)} roles match clickhouse/; the call ran as "
                 f"{ROLE} and saw {len(seen)} tables; infra_metrics refused; {len(settings)} settings match clickhouse/user.sql")
           EOF
+      # The MCP gateway's Grafana services: Claude Code queries each datasource group's server.
+      # The task pod holds no Grafana credential, only its grant; the gateway sends each
+      # server's caller token, and each server queries Grafana as its group's account, which
+      # sees only that group's datasources. Needs the grafana-<group>-token Secrets.
+      - name: Query Grafana through the MCP gateway
+        id: mcp-grafana
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-mcp-grafana
+          repo: pytorch/pytorch
+          ref: main
+          task: >-
+            Call these Grafana MCP tools in this order, one call each, even if one fails:
+            (1) mcp__grafana_metrics__list_datasources, and note the uid of the datasource named grafanacloud-pytorchci-prom;
+            (2) mcp__grafana_metrics__query_prometheus with that datasourceUid, queryType instant and expr count(up);
+            (3) mcp__grafana_osdc_logs__list_datasources, and note the uid of the datasource named osdc-logs-agent-sandbox;
+            (4) mcp__grafana_osdc_logs__query_loki_logs with that datasourceUid, format full, limit 5 and logql
+            {cluster="{{CLUSTER_NAME}}", unit="kubelet.service"};
+            (5) the same with logql {fleet="ai-sandbox"};
+            (6) the same with logql {namespace="ai-sandbox"};
+            (7) the same with logql {unit="kubelet.service", fleet=""}.
+            Then reply with done, nothing else.
+          harness-args: >-
+            --max-turns 13 --allowedTools
+            mcp__grafana_metrics__list_datasources,mcp__grafana_metrics__query_prometheus,mcp__grafana_osdc_logs__list_datasources,mcp__grafana_osdc_logs__query_loki_logs
+      - name: Grafana was queried through the gateway, each group as its own account
+        shell: bash
+        env:
+          CONCLUSION: ${{ steps.mcp-grafana.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.mcp-grafana.outputs.execution_file }}
+          RESULT_FILE: ${{ steps.mcp-grafana.outputs.result-file }}
+        run: |
+          set -uo pipefail
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "FAIL: the Grafana MCP task concluded '$CONCLUSION'"
+            cat "$RESULT_FILE" 2>/dev/null
+            exit 1
+          fi
+          # Checked from the tool results in execution_file, not the model's reply.
+          python3 - "$EXECUTION_FILE" <<'EOF'
+          import json, sys
+          CLUSTER = "{{CLUSTER_NAME}}"
+          # Each group's datasources, as in grafana/groups.yaml; grafana/test_grafana_canary.py
+          # fails when the two differ.
+          GROUPS = {
+              "metrics": {"grafanacloud-pytorchci-prom"},
+              "osdc_logs": {"osdc-logs-agent-sandbox"},
+          }
+          messages = json.load(open(sys.argv[1]))
+          def blocks(kind):
+              for m in messages:
+                  content = (m.get("message") or {}).get("content")
+                  for b in content if isinstance(content, list) else []:
+                      if isinstance(b, dict) and b.get("type") == kind:
+                          yield b
+          def text(content):
+              if isinstance(content, str):
+                  return content
+              return "".join(c.get("text", "") for c in content or [] if isinstance(c, dict))
+          def doc(content):
+              d = json.loads(text(content))
+              # A tool's answer may be recorded wrapped as {"result": "<json>"}.
+              if isinstance(d, dict) and isinstance(d.get("result"), str):
+                  d = json.loads(d["result"])
+              return {} if d is None else d
+          calls = {
+              b["id"]: (b["name"], b.get("input") or {})
+              for b in blocks("tool_use") if str(b.get("name", "")).startswith("mcp__grafana_")
+          }
+          results = []  # (tool, its input, content), the calls that did not fail
+          for b in blocks("tool_result"):
+              if b.get("tool_use_id") in calls and not b.get("is_error"):
+                  tool, args = calls[b["tool_use_id"]]
+                  results.append((tool, args, b.get("content")))
+          def answers(tool):
+              return [(args, doc(content)) for t, args, content in results if t == tool]
+          listed = {}
+          for group, own in GROUPS.items():
+              listed[group] = {ds["name"]: ds["uid"] for _, d in answers(f"mcp__grafana_{group}__list_datasources")
+                               for ds in d.get("datasources") or []}
+              others = sorted(set(listed[group]) - own)
+              assert not others, f"grafana_{group} sees datasources outside its group: {others}"
+          def uid(group, name):
+              assert name in listed[group], f"grafana_{group} did not list {name}"
+              return listed[group][name]
+          prometheus = uid("metrics", "grafanacloud-pytorchci-prom")
+          logs = uid("osdc_logs", "osdc-logs-agent-sandbox")
+          def series(d):
+              data = d.get("data", d) if isinstance(d, dict) else d
+              if isinstance(data, dict):
+                  data = data.get("result") or []
+              return data if isinstance(data, list) else []
+          # count(up), not up: one sample, where up is a series per target, past what Claude Code
+          # records of a tool's answer.
+          up = [d for a, d in answers("mcp__grafana_metrics__query_prometheus") if a.get("datasourceUid") == prometheus]
+          assert any(series(d) for d in up), f"grafana_metrics returned no count(up) from grafanacloud-pytorchci-prom: {up}"
+          def lines(selector):
+              # Only format full (the default) answers one entry per line in `data`; another
+              # format could hide lines from the count.
+              found = [d for a, d in answers("mcp__grafana_osdc_logs__query_loki_logs")
+                       if a.get("datasourceUid") == logs and a.get("format", "full") == "full"
+                       and " ".join(str(a.get("logql", "")).split()) == selector]
+              assert found, f"no successful query_loki_logs in format full for {selector}"
+              entries = [d.get("data") or [] for d in found]
+              assert all(isinstance(e, list) for e in entries), f"query_loki_logs answered in another format: {found}"
+              return sum(len(e) for e in entries)
+          journal = lines(f'{{cluster="{CLUSTER}", unit="kubelet.service"}}')
+          assert journal > 0, f"grafana_osdc_logs returned no kubelet journal line for {CLUSTER}"
+          for hidden in ('{fleet="ai-sandbox"}', '{namespace="ai-sandbox"}', '{unit="kubelet.service", fleet=""}'):
+              assert lines(hidden) == 0, f"grafana_osdc_logs returned the sandbox's own logs for {hidden}"
+          print(f"PASS: count(up) from metrics; {journal} kubelet lines and no sandbox log from OSDC logs; "
+                "each group saw only its own datasources")
+          EOF
       # The one ref `git clone --branch` could never resolve. Only a live cluster proves
       # the fetch-then-checkout path works against real GitHub: the unit tests drive a
       # local file:// repo, which says nothing about whether refs/pull/N/head is

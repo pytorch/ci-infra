@@ -1,0 +1,26 @@
+# The MCP gateway's Grafana services in this module's integration test: `test-agent-sandbox`
+# in osdc/integration-tests/workflows/integration-test.yaml.tpl has Claude Code query each
+# datasource group's server: metrics returns `count(up)`, OSDC logs returns this
+# cluster's kubelet journal and no line from the sandbox, and each group lists only its own
+# datasources. So the signed grants, the gateway, the
+# caller tokens, the servers and each group's Grafana account are proven end to end with no
+# Grafana credential in the task pod. Same client as osdc-integration-test; the model is
+# the dispatcher's default. Needs the grafana-<group>-token Secrets on the cluster.
+name: osdc-integration-test-mcp-grafana
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch-canary
+      repository_id: "398371105"
+      repository_owner_id: "21003710"
+  triggers: [pull_request]
+  workflows: [.github/workflows/integration-test.yaml]
+sandbox:
+  repos: [pytorch/pytorch]
+  harness: claude-code
+  harness_args: [--disallowedTools, Bash]
+  mcp_services:
+    grafana_metrics:
+      access: read
+    grafana_osdc_logs:
+      access: read
