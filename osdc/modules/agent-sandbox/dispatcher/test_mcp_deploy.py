@@ -88,7 +88,7 @@ def test_the_gateway_reaches_the_servers_and_github_only():
     text = yaml.safe_dump(rules)
     assert "github-mcp-server" in text
     assert "clickhouse-mcp-server" in text
-    assert sorted({p["port"] for r in rules for p in r["ports"]}) == [53, 443, 8082, 8083]
+    assert sorted({p["port"] for r in rules for p in r["ports"]}) == [53, 443, 8000, 8082, 8083]
 
 
 def test_the_app_secret_is_optional_and_only_the_gateway_mounts_it():
@@ -446,3 +446,30 @@ def test_kustomize_and_deploy_include_the_grafana_servers():
     assert 'kubectl create secret generic "grafana-${group}-mcp-token"' in deploy
     assert "secret/grafana-${group}-token is missing" in deploy
     assert 'rollout status "deployment/grafana-${group}-mcp-server"' in deploy
+
+
+def test_only_each_grafana_server_and_the_gateway_read_its_caller_token():
+    """No task pod can read the token a server requires; the gateway mounts each optionally,
+    so the other services never wait on one."""
+    gateway = one("mcp-gateway.yaml", "Deployment", "mcp-gateway")
+    volumes = {v["name"]: v for v in gateway["spec"]["template"]["spec"]["volumes"]}
+    mounts = {m["name"]: m for m in container(gateway)["volumeMounts"]}
+    for group in grafana_groups():
+        secret = f"grafana-{group}-mcp-token"
+        readers = sorted(
+            f.name
+            for f in BASE.glob("*.yaml")
+            if f.name != "kustomization.yaml"
+            and any(ref.get("name") == secret for d in docs(f.name) for ref in _secret_refs(d))
+        )
+        assert readers == [GRAFANA_FILE, "mcp-gateway.yaml"]
+        assert volumes[secret]["secret"] == {"secretName": secret, "optional": True}
+        assert mounts[secret]["mountPath"] == f"/var/run/secrets/grafana-{group}-mcp"
+
+
+def test_the_gateway_reaches_the_grafana_servers():
+    rules = policy("mcp-gateway-egress")["spec"]["egress"]
+    names = sorted(f"grafana-{g}-mcp-server" for g in grafana_groups())
+    selector = {"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": names}]}}
+    (rule,) = [r for r in rules if selector in r.get("to", [])]
+    assert [p["port"] for p in rule["ports"]] == [8000]

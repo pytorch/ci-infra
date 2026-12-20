@@ -69,13 +69,22 @@ HARNESSES = frozenset({"builtin", "claude-code", "pi"})
 # server is deployed with: a grant may name only those (github: github-mcp-server.yaml's
 # --toolsets). clickhouse has none: run_query takes any SQL, so what limits it is the
 # ClickHouse role each call runs with, for the databases its grant's tables name (below).
+# Each Grafana group of grafana/groups.yaml has none either: its server's own flags fix its
+# tools, and its Grafana account the datasources it reaches.
 # They reach a task only through the MCP gateway (mcp-gateway/).
-MCP_SERVICES = {"github": frozenset({"issues", "pull_requests", "repos"}), "clickhouse": frozenset()}
+MCP_SERVICES = {
+    "github": frozenset({"issues", "pull_requests", "repos"}),
+    "clickhouse": frozenset(),
+    "grafana_metrics": frozenset(),
+    "grafana_osdc_logs": frozenset(),
+}
 # Each service's grant fields: (the keys its grant may carry, the keys it must). A field is
 # there only if something enforces it (docs/adding-an-mcp-service.md, step 4).
 MCP_GRANT_FIELDS = {
     "github": (frozenset({"repos", "toolsets", "access", "exclude_tools"}), frozenset({"repos", "toolsets"})),
     "clickhouse": (frozenset({"access", "tables"}), frozenset({"tables"})),
+    "grafana_metrics": (frozenset({"access"}), frozenset()),
+    "grafana_osdc_logs": (frozenset({"access"}), frozenset()),
 }
 # The databases a clickhouse grant may name, each as `<database>.*`: those of
 # clickhouse/grants.sql, which has one ClickHouse role per set of them (roles.sql). The

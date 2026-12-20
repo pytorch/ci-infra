@@ -722,12 +722,51 @@ def test_a_long_query_is_cut_in_the_log(clickhouse, capsys):
 
 
 @pytest.mark.parametrize(
+    ("service", "tool", "argument"),
+    [
+        ("grafana_metrics", "query_prometheus", "expr"),
+        ("grafana_osdc_logs", "query_loki_logs", "logql"),
+        ("grafana_osdc_logs", "query_loki_stats", "logql"),
+        ("grafana_osdc_logs", "query_loki_patterns", "logql"),
+        ("grafana_osdc_logs", "analyze_loki_labels", "selector"),
+    ],
+)
+def test_a_grafana_query_tools_query_is_logged(service, tool, argument):
+    """Every task queries as its group's one Grafana account, so the gateway's line says whose
+    query it was."""
+    body = json.dumps({**CALL, "params": {"name": tool, "arguments": {argument: "up"}}}).encode()
+    assert gateway._sql(service, tool, body) == {"sql": "up", "sql_truncated": False}
+
+
+@pytest.mark.parametrize(
+    ("service", "tool", "arguments", "logged"),
+    [
+        (
+            "grafana_metrics",
+            "query_prometheus_histogram",
+            {"metric": "m", "percentile": 99, "labels": 'job="a"', "rateInterval": "5m", "stepSeconds": 60},
+            {"metric": "m", "percentile": 99, "labels": 'job="a"', "rateInterval": "5m"},
+        ),
+    ],
+)
+def test_a_query_built_from_several_arguments_is_logged_whole(service, tool, arguments, logged):
+    """The histogram tool builds its PromQL from several arguments: logging one alone would not
+    say what ran."""
+    body = json.dumps({**CALL, "params": {"name": tool, "arguments": arguments}}).encode()
+    line = gateway._sql(service, tool, body)
+    assert json.loads(line["sql"]) == logged
+    assert line["sql_truncated"] is False
+
+
+@pytest.mark.parametrize(
     ("service", "tool", "arguments"),
     [
         ("github", "run_query", {"query": "SELECT 1"}),
+        ("grafana_metrics", "search_dashboards", {"query": "ci"}),
         ("clickhouse", "list_tables", {"database": "default"}),
         ("clickhouse", "run_query", {"query": 1}),
         ("clickhouse", "run_query", "SELECT 1"),
+        ("grafana_metrics", "query_prometheus_histogram", {"stepSeconds": 60}),
     ],
 )
 def test_only_a_clickhouse_querys_sql_is_logged(service, tool, arguments):

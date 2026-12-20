@@ -1185,7 +1185,7 @@ match `clickhouse/user.sql`'s profile, none changeable. Each cluster needs the
 
 ## MCP services
 
-Secret-backed data sources (GitHub and ClickHouse now; Grafana and CloudWatch next) are
+Secret-backed data sources (GitHub, ClickHouse and Grafana now; CloudWatch next) are
 exposed as **vetted MCP servers** behind one gateway, the only way a task reaches them,
 that holds their credentials (or, for a server that keeps its own, the token it requires
 of callers) while the servers expose only read-only tools — the same principle as the
@@ -1203,7 +1203,7 @@ expired and it grants the service (403 otherwise, before the body is read). It r
 every header the task sent but the protocol's own with the service's credential and, for
 GitHub, the grant's toolsets and tool exclusions, for ClickHouse, its tables, and forwards the call. `GET /<service>/check` tells a task, before its
 harness runs, whether the service's credential can be had for its grant. Each call is
-logged with its task (a ClickHouse query with its SQL, cut to 4096 characters), and a task
+logged with its task (a ClickHouse or Grafana query with its text, cut to 4096 characters), and a task
 stops at 300 calls. A request carries one JSON-RPC
 message (400 otherwise), so a batch cannot pass many calls as one.
 
@@ -1237,7 +1237,11 @@ off, the group's tool categories only, both query guardrails enforced). Each que
 pytorchci.grafana.net as its group's service account, which Grafana lets query only that
 group's datasources (Secret `grafana-<group>-token`, minted by an admin and read only by
 the server), and takes calls only with its caller token (Secret
-`grafana-<group>-mcp-token`, minted by deploy.sh).
+`grafana-<group>-mcp-token`, minted by deploy.sh, which the gateway sends). A manifest grants
+a group by its service, `grafana_metrics` or `grafana_osdc_logs`, with `access` only; its
+tools appear as `mcp__grafana_<group>__<tool>`. There is no Grafana ClickHouse group: the
+`clickhouse` service already reads the same tables, with per-task database grants; one can be
+added later if a task needs Grafana's own SQL.
 
 The gateway and both servers run two replicas behind a disruption budget. Neither server keeps
 an MCP session between calls (GitHub's by design, ClickHouse's with
@@ -1256,11 +1260,13 @@ dispatcher and the gateway; the gateway also accepts a `previous-key` in it, so 
 rotate without failing running tasks, in the three steps deploy.sh describes) and
 `mcp-gateway-github-app` (created by hand per
 cluster; deploy.sh prints the command when it is missing, and the gateway still starts
-without it), and `clickhouse-mcp-token` (minted by deploy.sh).
+without it), and `clickhouse-mcp-token` and each `grafana-<group>-mcp-token` (minted by
+deploy.sh).
 
 For a task whose grant has `mcp_services`, the dispatcher signs its grant once the sandbox
 is ready: its task id, pod IP, services (each with the fields its service defines: GitHub's
-repos, toolsets, access and tool exclusions, ClickHouse's access and tables) and an
+repos, toolsets, access and tool exclusions, ClickHouse's access and tables, a Grafana
+group's access) and an
 expiry of the task deadline plus the claim grace (`dispatcher/mcp_grant.py`). The task gets
 it as `SANDBOX_MCP_TOKEN`, beside the service names in `SANDBOX_MCP_SERVICES`. The grant is
 no service credential: it opens nothing but the gateway, only from the task's own pod IP,
