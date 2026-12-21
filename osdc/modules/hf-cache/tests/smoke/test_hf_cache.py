@@ -258,6 +258,68 @@ class TestHfCacheSandboxFleet:
         )
 
 
+HF_CACHE_TAINT = "node-init.osdc.io/hf-cache"
+RUNNER_FLEET = "c7i-runner"
+
+
+def _excluded_fleets(ds: dict) -> set[str]:
+    """node-fleet values a mount DaemonSet's affinity excludes (NotIn, in every term)."""
+    terms = (
+        ds["spec"]["template"]["spec"]
+        .get("affinity", {})
+        .get("nodeAffinity", {})
+        .get("requiredDuringSchedulingIgnoredDuringExecution", {})
+        .get("nodeSelectorTerms", [])
+    )
+    per_term = [
+        {
+            v
+            for e in t.get("matchExpressions", [])
+            if e.get("key") == "node-fleet" and e.get("operator") == "NotIn"
+            for v in e.get("values", [])
+        }
+        for t in terms
+    ]
+    return set.intersection(*per_term) if per_term else set()
+
+
+def _tainted_fleets(all_nodepools: dict) -> set[str]:
+    """node-fleet of every live NodePool whose nodes start with the hf-cache taint."""
+    fleets = set()
+    for np in all_nodepools.get("items", []):
+        tmpl = np.get("spec", {}).get("template", {})
+        keys = {t.get("key") for t in tmpl.get("spec", {}).get("startupTaints", []) or []}
+        if HF_CACHE_TAINT in keys:
+            fleets.add(tmpl.get("metadata", {}).get("labels", {}).get("node-fleet", ""))
+    return fleets
+
+
+class TestHfCacheTaintMountLockstep:
+    """Every node that starts with the hf-cache taint must get a mount, the only thing that
+    removes it; otherwise the node stays tainted and nothing schedules there. The mount
+    excludes the runner-pod fleet (c7i-runner) only once its NodePools stopped carrying the
+    taint (deploy.sh checks the live NodePools before rendering the exclusion)."""
+
+    @pytest.mark.parametrize("ds_name", sorted(MOUNT_TIERS))
+    def test_no_tainted_fleet_is_excluded_from_the_mount(
+        self, all_daemonsets: dict, all_nodepools: dict, ds_name: str
+    ) -> None:
+        ds = filter_daemonsets(all_daemonsets, namespace=NAMESPACE, name=ds_name)
+        assert ds, f"DaemonSet '{ds_name}' not found in {NAMESPACE}."
+        stranded = _excluded_fleets(ds[0]) & _tainted_fleets(all_nodepools)
+        assert not stranded, (
+            f"{ds_name} excludes fleet(s) {sorted(stranded)} whose NodePools still carry {HF_CACHE_TAINT}: "
+            "new nodes there keep a taint nothing removes. Deploy nodepools, then re-deploy hf-cache."
+        )
+
+    def test_runner_pod_fleet_gets_no_taint(self, all_nodepools: dict) -> None:
+        """generate_nodepools.py skips the hf-cache taint on c7i-runner (runner pods never mount
+        the cache). A tainted c7i-runner NodePool means nodepools wasn't re-deployed yet."""
+        assert RUNNER_FLEET not in _tainted_fleets(all_nodepools), (
+            f"{RUNNER_FLEET} NodePools still carry {HF_CACHE_TAINT}; re-deploy the nodepools module."
+        )
+
+
 class TestHfCacheTaintGate:
     """The startup-taint gate: lib ConfigMap + RBAC must exist so the taint is removable."""
 
