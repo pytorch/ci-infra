@@ -1,5 +1,6 @@
 """Smoke tests for base Kubernetes resources (DaemonSets, StorageClass, nodes)."""
 
+import hashlib
 import json
 
 import pytest
@@ -85,6 +86,44 @@ class TestBaseDaemonSets:
     def test_nfsd_mitigation(self):
         """Fail-closed CVE-2026-99362 block: every node needs its own verified, Ready pod."""
         assert_daemonset_every_node_ready(NAMESPACE, "nfsd-mitigation", init_container_name="disable-nfsd")
+
+    def test_tls_mitigation(self):
+        """Fail-closed CVE-2026-145930 block: every Linux node needs its own verified, Ready pod."""
+        assert_daemonset_every_node_ready(NAMESPACE, "tls-mitigation", init_container_name="disable-tls")
+
+    def test_registry_mirror_waits_for_tls_mitigation(self, all_daemonsets):
+        """The CVE-2026-145930 gate: the registry-mirror startup taint stays until tls-mitigation verified the node."""
+        marker = "/run/osdc-tls-mitigation/verified"
+        by_name = {
+            d["metadata"]["name"]: d for d in all_daemonsets.get("items", []) if d["metadata"]["namespace"] == NAMESPACE
+        }
+        assert "tls-mitigation" in by_name, "tls-mitigation DaemonSet not found"
+        assert "registry-mirror-config" in by_name, "registry-mirror-config DaemonSet not found"
+        spec = by_name["registry-mirror-config"]["spec"]["template"]["spec"]
+        (init,) = [c for c in spec["initContainers"] if c["name"] == "configure-mirrors"]
+        args = init["args"][0]
+        wait = f"until [ -f {marker} ]; do"
+        assert wait in args, (
+            "registry-mirror-config removes its startup taint without waiting for tls-mitigation: "
+            "apply base/kubernetes/registry-mirror-config.yaml from the same commit as tls-mitigation.yaml"
+        )
+        assert args.index(wait) < args.index("taint_remover.py"), "the wait must come before the taint removal"
+        mounts = {m["name"]: m.get("mountPath") for m in init.get("volumeMounts", [])}
+        assert mounts.get("tls-mitigation-marker") == "/run/osdc-tls-mitigation"
+        # A tls-mitigation revision that never writes the marker would keep every new node tainted.
+        script = run_kubectl(["get", "configmap", "tls-mitigation-script"], namespace=NAMESPACE)
+        disable_tls = script.get("data", {}).get("disable-tls.sh", "")
+        assert 'MARKER_DIR="${HOST_ROOT}/run/osdc-tls-mitigation"' in disable_tls, (
+            "the live tls-mitigation script does not write the marker registry-mirror-config waits for: "
+            "apply tls-mitigation.yaml and registry-mirror-config.yaml from one commit"
+        )
+        assert 'MARKER_FILE="${MARKER_DIR}/verified"' in disable_tls
+        assert ': >"$MARKER_FILE"' in disable_tls, "the live tls-mitigation script never creates the marker"
+        # The init container runs the script only when it matches this annotation.
+        annotations = by_name["tls-mitigation"]["spec"]["template"]["metadata"].get("annotations", {})
+        assert hashlib.sha256(disable_tls.encode()).hexdigest() == annotations.get(
+            "tls-mitigation.osdc.io/script-sha256"
+        ), "ConfigMap tls-mitigation-script and DaemonSet tls-mitigation differ: apply tls-mitigation.yaml whole"
 
 
 # ============================================================================
