@@ -123,7 +123,7 @@ data:
     fi
 
     # Never unloads: a loaded tls fails the node, which is replaced.
-    assert_tls_not_loaded() {
+    assert_tls_not_in_lsmod() {
       local loaded_modules module rest
       loaded_modules="$(lsmod)" || fail "lsmod failed; cannot tell whether tls is loaded"
       while read -r module rest; do
@@ -131,6 +131,8 @@ data:
           fail "tls is already loaded (lsmod: '${module} ${rest}'). Nothing on OSDC loads it, so code on this node may already have used the bug; unloading it cannot undo that"
         fi
       done <<<"$loaded_modules"
+    }
+    assert_no_sys_module() {
       if [ -e "$SYS_MODULE_DIR" ]; then
         fail "/sys/module/tls is present; tls is loaded"
       fi
@@ -139,6 +141,7 @@ data:
     # =========================================================================
     # Step 2: tls must not be built in or loaded
     # =========================================================================
+    assert_tls_not_in_lsmod
     kernel_release="$(uname -r)" || fail "uname -r failed"
     modules_builtin="${HOST_ROOT}/lib/modules/${kernel_release}/modules.builtin"
     if [ ! -f "$modules_builtin" ]; then
@@ -153,7 +156,7 @@ data:
     if [ "$tls_builtin" = true ]; then
       fail "tls is built into kernel ${kernel_release}; a modprobe override cannot block it"
     fi
-    assert_tls_not_loaded
+    assert_no_sys_module
     echo "[2/3] tls is not built into kernel ${kernel_release} and not loaded."
 
     # =========================================================================
@@ -234,7 +237,8 @@ data:
     done
 
     # A load that started before the override was written may have finished since.
-    assert_tls_not_loaded
+    assert_tls_not_in_lsmod
+    assert_no_sys_module
 
     echo ""
     echo "=== tls mitigation verified ==="
@@ -267,7 +271,7 @@ spec:
         # sha256 of disable-tls.sh, enforced by test_tls_mitigation.py, so
         # every script change rolls the DaemonSet and re-runs the check on each
         # node. The init container refuses a mounted script with another hash.
-        tls-mitigation.osdc.io/script-sha256: "28ff1bfd7e77f030db53309b342d32f2f46cbb990fe7c3a3266397da343f7c3c"
+        tls-mitigation.osdc.io/script-sha256: "bbfc61d2931e27728027691543122532bcf334db7681ac992a6646b089b4db30"
 
     spec:
       hostPID: true
@@ -298,7 +302,12 @@ spec:
             - |
               set -euo pipefail
               cp /scripts/disable-tls.sh /tmp/disable-tls.sh
-              echo "${SCRIPT_SHA256}  /tmp/disable-tls.sh" | sha256sum -c -
+              echo "${SCRIPT_SHA256}  /tmp/disable-tls.sh" | sha256sum -c - || {
+                echo "FAILED: the mounted disable-tls.sh does not match this pod's script-sha256 annotation." >&2
+                echo "The ConfigMap and DaemonSet are at different revisions: apply tls-mitigation.yaml whole" >&2
+                echo "(both objects). Replacing the node does not fix this." >&2
+                exit 1
+              }
               /proc/1/root/usr/bin/nsenter -t 1 -m -- /bin/bash < /tmp/disable-tls.sh
 
           env:

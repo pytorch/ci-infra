@@ -135,25 +135,24 @@ class TestManifest:
 
 @pytest.mark.skipif(shutil.which("sha256sum") is None, reason="needs sha256sum")
 class TestInitCommand:
-    """The init container's own command, with its paths moved under tmp_path."""
+    """The init container's own command, its paths moved to relative ones under tmp_path."""
 
     def run(self, tmp_path: Path, mounted: str, sha: str) -> tuple[subprocess.CompletedProcess[str], Path]:
         (tmp_path / "mounted.sh").write_text(mounted)
         nsenter = tmp_path / "nsenter"
-        nsenter.write_text('#!/bin/bash\ncat >"$RAN"\n')
+        nsenter.write_text("#!/bin/bash\ncat >ran.sh\n")
         nsenter.chmod(0o755)
         command = (
             _pod_spec()["initContainers"][0]["args"][0]
-            .replace("/tmp/disable-tls.sh", str(tmp_path / "copy.sh"))
-            .replace("/scripts/disable-tls.sh", str(tmp_path / "mounted.sh"))
-            .replace("/proc/1/root/usr/bin/nsenter", str(nsenter))
+            .replace("/tmp/disable-tls.sh", "./copy.sh")
+            .replace("/scripts/disable-tls.sh", "./mounted.sh")
+            .replace("/proc/1/root/usr/bin/nsenter", "./nsenter")
         )
-        ran = tmp_path / "ran.sh"
-        env = {**os.environ, "SCRIPT_SHA256": sha, "RAN": str(ran)}
+        env = {**os.environ, "SCRIPT_SHA256": sha}
         result = subprocess.run(
-            ["bash", "-c", command], capture_output=True, text=True, env=env, timeout=30, check=False
+            ["bash", "-c", command], cwd=tmp_path, capture_output=True, text=True, env=env, timeout=30, check=False
         )
-        return result, ran
+        return result, tmp_path / "ran.sh"
 
     def test_current_script_runs(self, tmp_path: Path) -> None:
         result, ran = self.run(tmp_path, _script(), _annotation())
@@ -163,6 +162,8 @@ class TestInitCommand:
     def test_stale_mounted_script_never_runs(self, tmp_path: Path) -> None:
         result, ran = self.run(tmp_path, _script() + "# older\n", _annotation())
         assert result.returncode != 0
+        assert "does not match this pod's script-sha256 annotation" in result.stderr
+        assert "Replacing the node does not fix this" in result.stderr
         assert not ran.exists()
 
     def test_missing_hash_never_runs(self, tmp_path: Path) -> None:
@@ -191,6 +192,7 @@ case "$1" in
     echo "alias tcp-ulp-tls tls"
     echo "softdep ext4 pre: crc32c"
     echo "softdep cifs "
+    echo "blacklist floppy"
     ;;
   --show-depends)
     if [ "${{STUB_DEPENDS_FAIL:-}}" = "$2" ]; then exit 1; fi
@@ -365,6 +367,11 @@ class TestScriptFailsClosed:
         assert OVERRIDE in node.conf.read_text().splitlines()
         _assert_never_unloads(node)
 
+    def test_loaded_tls_reported_before_missing_modules_builtin(self, node: Node) -> None:
+        node.lsmod.write_text(LSMOD_HEADER + "tls 155648 1 bonding\n")
+        node.builtin.unlink()
+        _assert_fails(node.run(), "tls is already loaded (lsmod: 'tls 155648 1 bonding')")
+
     def test_tls_loaded_during_verification(self, node: Node) -> None:
         result = node.run(STUB_LOAD_LATE="1")
         assert "modprobe refuses tcp-ulp-tls." in result.stdout
@@ -438,9 +445,24 @@ class TestScriptFailsClosed:
     def test_effective_resolution_not_refused(self, node: Node, env: dict[str, str], message: str) -> None:
         _assert_fails(node.run(**env), message)
 
-    def test_blacklist_never_excuses_tls_itself(self, node: Node) -> None:
-        node.add_rule("blacklist tls")
-        _assert_fails(node.run(STUB_DEPENDS_tls=" "), "--show-depends tls does not run 'install /bin/false'")
+    @pytest.mark.parametrize(
+        ("rule", "env", "name"),
+        [
+            ("blacklist tls", {"STUB_DEPENDS_tls": " "}, "tls"),
+            (
+                "blacklist tls",
+                {"STUB_DEPENDS_tcp_ulp_tls": f"insmod /lib/modules/{KERNEL}/kernel/drivers/net/dummy.ko "},
+                "tcp-ulp-tls",
+            ),
+            ("blacklist tl*", {"STUB_DEPENDS_tcp_ulp_tls": " "}, "tcp-ulp-tls"),
+            ("blacklist tls extra", {"STUB_DEPENDS_tcp_ulp_tls": " "}, "tcp-ulp-tls"),
+        ],
+    )
+    def test_blacklist_excuses_only_an_empty_alias_lookup(
+        self, node: Node, rule: str, env: dict[str, str], name: str
+    ) -> None:
+        node.add_rule(rule)
+        _assert_fails(node.run(**env), f"--show-depends {name} does not run 'install /bin/false'")
 
     def test_lsmod_fails(self, node: Node) -> None:
         node.bin.joinpath("lsmod").write_text("#!/bin/bash\nexit 1\n")
