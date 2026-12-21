@@ -45,11 +45,11 @@
 # Dashboards owned by other components
 /grafana/claude_billing.json                                     @georgehong @huydhn @jathu
 /grafana/macos_runners.json                                      @jeanschmidt @huydhn @malfet
-/grafana/dgx_b200.json                                           @nWEIdia @huydhn @atalman
+/grafana/dgx_b200.json                                           @huydhn @atalman
 
 # Multi-tenant B200 hosts
-/multi-tenant/                                                   @nWEIdia @huydhn @atalman
-/.github/workflows/multi-tenant-*.yml                            @nWEIdia @huydhn @atalman
+/multi-tenant/                                                   @huydhn @atalman
+/.github/workflows/multi-tenant-*.yml                            @huydhn @atalman
 
 # GPU dev servers (gpu-dev)
 /gpu-dev/                                                        @huydhn @jathu
