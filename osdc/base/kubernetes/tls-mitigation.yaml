@@ -1,0 +1,329 @@
+# tls Module Mitigation DaemonSet (CVE-2026-145930, "Dirty Wrap")
+#
+# Page-cache write in the Linux kernel TLS implementation (kTLS,
+# net/tls/tls_sw.c): a local unprivileged user who sets up a kTLS socket and
+# splices a read-only file into it can change the cached contents of that file,
+# which gives root on the host from inside a container. Fixed in kernel6.12
+# 6.12.120-145.220, kernel 6.1.193-244.422 and kernel6.18 6.18.65-135.195
+# (ALAS2023-2026-3660, ALAS2023-2026-3658, ALAS2023-2026-3661). OSDC uses
+# no kTLS.
+#
+# AL2023 ships tls as a loadable module (CONFIG_TLS=m, autoload alias
+# tcp-ulp-tls). On kernel6.12 only bonding and the mlx5 drivers depend on it;
+# OSDC nodes use neither (ENA/EFA NICs), so `install tls /bin/false` refuses
+# every load path: setsockopt(TCP_ULP, "tls"), modprobe tls, and loading
+# bonding, which an unprivileged user namespace triggers by creating a bond
+# device.
+#
+# The script writes /etc/modprobe.d/disable-tls.conf, then verifies on the
+# host that tls is not loaded, not built in, and that modprobe refuses it
+# for tls and tcp-ulp-tls. kmod gives a matching softdep rule precedence over
+# an install rule, so the check rejects tls softdep rules and reads the
+# effective resolution with `modprobe --show-depends`.
+#
+# Same shape as nfsd-mitigation.yaml:
+#   - No startup taint, no taint-remover, no ServiceAccount or RBAC. Karpenter
+#     hashes startupTaints into each NodePool, so adding or removing one would
+#     drift and replace every Karpenter node on rollout and again on removal.
+#     A new node may run workloads before this pod finishes, and a failing pod
+#     never takes a node out of service.
+#   - Fail closed: the init container exits non-zero when the block cannot be
+#     verified, so the pod never becomes Ready. A Ready pod means the block was
+#     verified on that node when the pod started. The per-node smoke check
+#     names nodes without one.
+#
+# Unlike nfsd-mitigation.yaml, a loaded tls is never unloaded. Nothing on OSDC
+# loads it, so a loaded tls means unexpected hardware or code that may already
+# have used the bug: unloading it or dropping caches cannot undo a changed page
+# of a mapped file or a host already taken over. The script fails and the node
+# is replaced:
+#   - Karpenter node: kubectl cordon, kubectl drain, kubectl delete node
+#     (Karpenter deletes its NodeClaim and provisions a replacement).
+#   - Base (ASG-managed) node: kubectl cordon, kubectl drain, then
+#     aws autoscaling terminate-instance-in-auto-scaling-group
+#       --instance-id <id> --no-should-decrement-desired-capacity
+#   Then re-run the deploy workflow.
+#
+# REMOVE this DaemonSet once every node of every OSDC cluster runs kernel6.12
+# 6.12.120-145.220+ (or kernel 6.1.193-244.422+, kernel6.18 6.18.65-135.195+):
+# base nodes, the Karpenter and BuildKit fleets, and custom-AMI fleets such as
+# the gVisor agent-sandbox AMI after a rebake from a fixed EKS image. An AMI pin
+# bump alone is not enough. In order:
+#   1. Delete this file, its kustomization.yaml entry, its unit and smoke
+#      tests and its docs; merge and deploy.
+#   2. deploy-base applies with `kubectl apply -k` and never prunes, so delete
+#      the live objects on every cluster:
+#        kubectl -n kube-system delete daemonset/tls-mitigation \
+#          configmap/tls-mitigation-script --ignore-not-found
+#   3. The override file stays on each node until the node is replaced.
+# Track: https://explore.alas.aws.amazon.com/CVE-2026-145930.html
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tls-mitigation-script
+  namespace: kube-system
+data:
+  disable-tls.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    echo "=== tls Mitigation (CVE-2026-145930) ==="
+    echo "Node: $(hostname 2>/dev/null || echo 'unknown')"
+    echo "Date: $(date)"
+    echo ""
+
+    # TLS_MITIGATION_ROOT is set only by the offline unit tests; the
+    # DaemonSet passes no environment, so on a node every path is the host's.
+    HOST_ROOT="${TLS_MITIGATION_ROOT:-}"
+    MODPROBE_DIR="${HOST_ROOT}/etc/modprobe.d"
+    MODPROBE_FILE="${MODPROBE_DIR}/disable-tls.conf"
+    SYS_MODULE_DIR="${HOST_ROOT}/sys/module/tls"
+
+    DESIRED_CONTENT='# CVE-2026-145930 (Dirty Wrap): page-cache write in the kernel TLS module.
+    # Refuses every load of tls, through its tcp-ulp-tls alias and its dependents too.
+    # Managed by the tls-mitigation DaemonSet (osdc/base/kubernetes/tls-mitigation.yaml).
+    install tls /bin/false
+    '
+
+    fail() {
+      echo "" >&2
+      echo "FAILED: $*" >&2
+      echo "This node is NOT mitigated against CVE-2026-145930." >&2
+      echo "Replace the node: cordon, drain and delete it (Karpenter or its ASG" >&2
+      echo "replaces it). Never unload tls in place." >&2
+      exit 1
+    }
+
+    tmp_file=""
+    cleanup() {
+      if [ -n "$tmp_file" ]; then
+        rm -f -- "$tmp_file"
+      fi
+    }
+    trap cleanup EXIT
+
+    # =========================================================================
+    # Step 1: write the override whenever its content differs
+    # =========================================================================
+    mkdir -p -- "$MODPROBE_DIR"
+    current_content=""
+    if [ -f "$MODPROBE_FILE" ] && [ ! -L "$MODPROBE_FILE" ]; then
+      current_content="$(cat -- "$MODPROBE_FILE"; printf x)"
+      current_content="${current_content%x}"
+    fi
+    if [ -f "$MODPROBE_FILE" ] && [ ! -L "$MODPROBE_FILE" ] && [ "$current_content" = "$DESIRED_CONTENT" ]; then
+      echo "[1/3] $MODPROBE_FILE is up to date."
+    else
+      if [ -d "$MODPROBE_FILE" ]; then
+        fail "$MODPROBE_FILE is a directory"
+      fi
+      # The temp name does not end in .conf, so modprobe never reads a partial file.
+      tmp_file="$(mktemp -- "${MODPROBE_DIR}/.disable-tls.tmp.XXXXXX")"
+      printf '%s' "$DESIRED_CONTENT" >"$tmp_file"
+      chmod 0644 "$tmp_file"
+      mv -f -- "$tmp_file" "$MODPROBE_FILE"
+      tmp_file=""
+      echo "[1/3] Wrote $MODPROBE_FILE."
+    fi
+
+    # =========================================================================
+    # Step 2: tls must not be loaded (never unloaded: the node is replaced)
+    # =========================================================================
+    loaded_modules="$(lsmod)" || fail "lsmod failed; cannot tell whether tls is loaded"
+    tls_row=""
+    while read -r module rest; do
+      if [ "$module" = "tls" ]; then
+        tls_row="$module $rest"
+      fi
+    done <<<"$loaded_modules"
+    if [ -n "$tls_row" ]; then
+      fail "tls is already loaded (lsmod: '${tls_row}'). Nothing on OSDC loads it, so code on this node may already have used the bug; unloading it cannot undo that"
+    fi
+    echo "[2/3] tls is not loaded."
+
+    # =========================================================================
+    # Step 3: verify the block on the host
+    # =========================================================================
+    echo "[3/3] Verifying..."
+    kernel_release="$(uname -r)" || fail "uname -r failed"
+    modules_builtin="${HOST_ROOT}/lib/modules/${kernel_release}/modules.builtin"
+    if [ ! -f "$modules_builtin" ]; then
+      fail "$modules_builtin not found; cannot prove tls is not built into the kernel"
+    fi
+    tls_builtin=false
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        tls.ko | tls.ko.* | */tls.ko | */tls.ko.*) tls_builtin=true ;;
+      esac
+    done <"$modules_builtin"
+    if [ "$tls_builtin" = true ]; then
+      fail "tls is built into kernel ${kernel_release}; a modprobe override cannot block it"
+    fi
+    echo "  tls is not built into kernel ${kernel_release}."
+
+    if [ -e "$SYS_MODULE_DIR" ]; then
+      fail "/sys/module/tls is present; tls is loaded"
+    fi
+    echo "  /sys/module/tls is absent."
+
+    showconfig="$(modprobe --showconfig)" || fail "modprobe --showconfig failed"
+    override_found=false
+    while IFS= read -r line; do
+      read -r -a words <<<"$line"
+      rule="${words[0]:-}"
+      if [ "$rule" != "install" ] && [ "$rule" != "softdep" ]; then
+        continue
+      fi
+      pattern="${words[1]:-}"
+      # kmod matches install and softdep rules as fnmatch(3) patterns; a rule
+      # for the alias the kernel requests (tcp-ulp-tls, shown as tcp_ulp_tls)
+      # is refused too. The pattern stays unquoted so [[ ]] matches it as a
+      # glob; its parentheses are escaped because [[ ]] always applies extglob
+      # syntax, which fnmatch(3) treats as literal characters.
+      glob="${pattern//(/\\(}"
+      glob="${glob//)/\\)}"
+      if [[ tls == $glob || tcp_ulp_tls == $glob || tcp-ulp-tls == $glob ]]; then
+        if [ "$rule" = "softdep" ]; then
+          fail "modprobe config holds a tls softdep rule, which overrides the install block: '${line}'"
+        fi
+        if [ "${#words[@]}" -ne 3 ] || [ "${words[2]}" != "/bin/false" ]; then
+          fail "modprobe config holds another tls install rule: '${line}'"
+        fi
+        if [ "$pattern" = "tls" ]; then
+          override_found=true
+        fi
+      fi
+    done <<<"$showconfig"
+    if [ "$override_found" != true ]; then
+      fail "modprobe --showconfig does not hold 'install tls /bin/false'"
+    fi
+    echo "  modprobe config holds the override and no tls softdep."
+
+    for name in tls tcp-ulp-tls; do
+      depends="$(modprobe --show-depends "$name")" || fail "modprobe --show-depends ${name} failed"
+      refused=false
+      while IFS= read -r line; do
+        read -r -a words <<<"$line"
+        case "${words[0]:-}" in
+          insmod)
+            case "${words[1]##*/}" in
+              tls.ko | tls.ko.*) fail "modprobe --show-depends ${name} would load tls: '${line}'" ;;
+            esac
+            ;;
+          install)
+            if [ "${#words[@]}" -ne 2 ] || [ "${words[1]}" != "/bin/false" ]; then
+              fail "modprobe --show-depends ${name} runs another install command: '${line}'"
+            fi
+            refused=true
+            ;;
+        esac
+      done <<<"$depends"
+      if [ "$refused" != true ]; then
+        fail "modprobe --show-depends ${name} does not run 'install /bin/false'"
+      fi
+      echo "  modprobe refuses ${name}."
+    done
+
+    echo ""
+    echo "=== tls mitigation verified ==="
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tls-mitigation
+  namespace: kube-system
+  labels:
+    app: tls-mitigation
+    app.kubernetes.io/name: tls-mitigation
+    app.kubernetes.io/component: node-configuration
+spec:
+  selector:
+    matchLabels:
+      app: tls-mitigation
+
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: "25%"
+
+  template:
+    metadata:
+      labels:
+        app: tls-mitigation
+      annotations:
+        # sha256 of disable-tls.sh, enforced by test_tls_mitigation.py, so
+        # every script change rolls the DaemonSet and re-runs the check on each node.
+        tls-mitigation.osdc.io/script-sha256: "cc694ada8cd785a8e572eb8afb339ba15c0ce0338fa61fc08974f28b85d744a0"
+
+    spec:
+      hostPID: true
+      automountServiceAccountToken: false
+
+      priorityClassName: system-node-critical
+
+      # Run on ALL Linux nodes (base infra + Karpenter-managed: ARC, BuildKit, GPU, H100, B200, gVisor)
+      tolerations:
+        - operator: Exists
+
+      # Linux-only: this mitigates a Linux kernel CVE via a Linux image. Every
+      # Linux node needs it; Windows nodes can't run it, so it is kept off them
+      # by the nodeSelector below.
+      nodeSelector:
+        kubernetes.io/os: linux
+
+      initContainers:
+        - name: disable-tls
+          # AL2023 userland: the host's nsenter is glibc-linked and does not run from a musl image.
+          image: public.ecr.aws/amazonlinux/amazonlinux:2023@sha256:3e7b0ffe7af430d7af252a12ecb419209afb008e3a3552fab7474ae3e513bbda
+          command: ["/bin/bash", "-c"]
+          args:
+            # hostPID exposes PID 1; nsenter -m runs the script in the host's
+            # mount namespace so modprobe, lsmod and /etc/modprobe.d are the
+            # host's. stdin is read from the ConfigMap mount before the switch.
+            - |
+              set -euo pipefail
+              /proc/1/root/usr/bin/nsenter -t 1 -m -- /bin/bash < /scripts/disable-tls.sh
+
+          securityContext:
+            privileged: true
+
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+
+      containers:
+        - name: sleep
+          image: public.ecr.aws/docker/library/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+          command:
+            - /bin/sh
+            - -c
+            - "echo 'tls mitigation verified. Sleeping...'; trap 'exit 0' TERM INT; sleep infinity & wait"
+
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 50m
+              memory: 64Mi
+
+      volumes:
+        - name: scripts
+          configMap:
+            name: tls-mitigation-script
+            defaultMode: 0755

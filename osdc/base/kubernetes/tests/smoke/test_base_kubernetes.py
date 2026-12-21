@@ -86,6 +86,10 @@ class TestBaseDaemonSets:
         """Fail-closed CVE-2026-99362 block: every node needs its own verified, Ready pod."""
         assert_daemonset_every_node_ready(NAMESPACE, "nfsd-mitigation", init_container_name="disable-nfsd")
 
+    def test_tls_mitigation(self):
+        """Fail-closed CVE-2026-145930 block: every Linux node needs its own verified, Ready pod."""
+        assert_daemonset_every_node_ready(NAMESPACE, "tls-mitigation", init_container_name="disable-tls")
+
 
 # ============================================================================
 # NodeLocal DNSCache Services

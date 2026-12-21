@@ -182,6 +182,20 @@ Unlike algif and DirtyFrag:
 
 **TODO — REMOVE this DaemonSet** once every node of every OSDC cluster runs kernel6.12 6.12.115-140.213+ (or kernel 6.1.190-237.446+): base nodes, the Karpenter and BuildKit fleets, and custom-AMI fleets such as the gVisor agent-sandbox AMI after a rebake from a fixed EKS image. An AMI pin bump alone is not enough. Watch ALAS2023-2026-3539, ALAS2023-2026-3540 and https://explore.alas.aws.amazon.com/CVE-2026-99362.html.
 
+### tls Module Mitigation (TEMPORARY — CVE-2026-145930 "Dirty Wrap")
+
+**File**: `base/kubernetes/tls-mitigation.yaml`
+
+Writes `/etc/modprobe.d/disable-tls.conf` (`install tls /bin/false`) on every Linux node (`nodeSelector: kubernetes.io/os: linux`; tolerates everything), then verifies on the host that `tls` is not loaded (`lsmod`, `/sys/module/tls`), that it is not built into the running kernel, that `modprobe --showconfig` holds the override with no other `install` rule and no `softdep` rule matching `tls` or its `tcp-ulp-tls` alias, and that `modprobe --show-depends tls` and `modprobe --show-depends tcp-ulp-tls` both resolve to `install /bin/false` with no `insmod` of `tls.ko`. kmod gives a matching `softdep` precedence over `install`, which is why the `--showconfig` check alone is not enough. Mitigates CVE-2026-145930, a page-cache write in the kernel TLS module (kTLS) that gives an unprivileged user in a container root on the host. OSDC uses no kTLS; on kernel6.12 only `bonding` and the `mlx5` drivers depend on `tls`, and OSDC nodes use ENA/EFA, never Mellanox NICs, so blocking `tls` also blocks a `bonding` autoload from an unprivileged user namespace.
+
+Same shape as nfsd (no startup taint, no RBAC, fail closed, per-node smoke check `test_tls_mitigation`), with these points:
+
+- **Why no startup taint.** Karpenter hashes a NodePool's `startupTaints`, so adding one (and removing it at retirement) would drift and replace every Karpenter node in every cluster. New runner nodes stay tainted at boot until the existing startup taints clear, and this `system-node-critical` pod runs in that window, but nothing makes a node wait for it; BuildKit and base nodes have no such window.
+- **A failing pod does not quarantine its node.** It leaves the node schedulable with no taint and no alert; the smoke check at the next deploy (or `kubectl -n kube-system get ds tls-mitigation`) names it, and an operator replaces it.
+- **A loaded `tls` is never unloaded.** Nothing on OSDC loads it, so a loaded `tls` means unexpected hardware or code that may already have used the bug; unloading it or dropping caches cannot undo a changed page of a mapped file. The script writes the override first, so new loads are refused, then fails, printing the `lsmod` row, and the node is replaced as for nfsd (cordon, drain, delete the Karpenter node, or terminate the base node in its ASG).
+
+**TODO — REMOVE this DaemonSet** once every Linux node of every OSDC cluster runs kernel6.12 6.12.120-145.220+ (or kernel 6.1.193-244.422+, kernel6.18 6.18.65-135.195+): base nodes, the Karpenter and BuildKit fleets, and custom-AMI fleets such as the gVisor agent-sandbox AMI after a rebake. In order: delete the manifest, its `kustomization.yaml` entry, its tests and these docs, merge and deploy; then, because `deploy-base` runs `kubectl apply -k` without pruning, run `kubectl -n kube-system delete daemonset/tls-mitigation configmap/tls-mitigation-script --ignore-not-found` on every cluster. The override file stays on each node until the node is replaced. Watch ALAS2023-2026-3660, ALAS2023-2026-3658, ALAS2023-2026-3661 and https://explore.alas.aws.amazon.com/CVE-2026-145930.html.
+
 ## Taint Summary
 
 | Taint Key | Type | Effect | Scope | Removed By |
@@ -243,4 +257,5 @@ This ensures DaemonSet pods schedule on nodes immediately at provisioning time, 
 | `base/kubernetes/algif-mitigation.yaml` | TEMPORARY: blacklists algif_aead module to mitigate CVE-2026-31431 (remove when AL2023 AMI has kernel 6.12.85+) |
 | `base/kubernetes/dirtyfrag-mitigation.yaml` | TEMPORARY: blacklists esp4/esp6/rxrpc + drops page cache to mitigate CVE-2026-43284 + CVE-2026-43500 (remove when AL2023 AMI has kernel 6.1.170+ or 6.12.83+) |
 | `base/kubernetes/nfsd-mitigation.yaml` | TEMPORARY: blocks the nfsd module, fail-closed, no startup taint, to mitigate CVE-2026-99362 (remove when every node runs kernel6.12 6.12.115-140.213+ or kernel 6.1.190-237.446+) |
+| `base/kubernetes/tls-mitigation.yaml` | TEMPORARY: blocks the tls (kTLS) module, fail-closed, no startup taint, never unloads, to mitigate CVE-2026-145930 (remove when every Linux node runs kernel6.12 6.12.120-145.220+ or kernel 6.1.193-244.422+) |
 | `modules/arc-runners/scripts/python/validate_runner_qos.py` | Deploy-time validation (checks hooks init container exists) |
