@@ -430,6 +430,57 @@ def test_trusted_files_must_be_plain_paths(region, match):
         manifest.parse(mutated("sandbox.trusted_files", region), "example")
 
 
+def _with_checkout(checkout=True, trusted_files=None, harness_name="claude-code", harness_args=None):
+    doc = mutated("sandbox.harness", harness_name)
+    doc["sandbox"]["trusted_checkout"] = checkout
+    if trusted_files is not None:
+        doc["sandbox"]["trusted_files"] = trusted_files
+    if harness_args is not None:
+        doc["sandbox"]["harness_args"] = harness_args
+    return doc
+
+
+def test_a_trusted_checkout_is_on_or_off():
+    assert manifest.parse(_with_checkout(), "example").trusted_checkout is True
+    assert manifest.parse(_with_checkout(harness_name="pi"), "example").trusted_checkout is True
+    assert manifest.parse(_with_checkout(False, harness_name="builtin"), "example").trusted_checkout is False
+    assert manifest.parse(GOOD, "example").trusted_checkout is False
+
+
+def test_a_trusted_checkout_needs_a_harness_that_can_read_it():
+    with pytest.raises(ManifestError, match="built-in agent cannot read it"):
+        manifest.parse(mutated("sandbox.trusted_checkout", True), "example")
+
+
+@pytest.mark.parametrize("value", ["trusted", "true", 1, None, ["trusted"]])
+def test_a_trusted_checkout_must_be_a_boolean(value):
+    with pytest.raises(ManifestError, match="expected true or false"):
+        manifest.parse(_with_checkout(value), "example")
+
+
+@pytest.mark.parametrize("to", ["trusted", "trusted/x.md", "trusted/a/b"])
+def test_no_trusted_file_may_land_in_the_checkout(to):
+    with pytest.raises(ManifestError, match="would land in ~/trusted"):
+        manifest.parse(_with_checkout(trusted_files=[{"path": "a", "to": to}]), "example")
+    # Without the checkout the same destination is allowed.
+    doc = mutated("sandbox.trusted_files", [{"path": "a", "to": to}])
+    assert manifest.parse(doc, "example").trusted_files == (manifest.TrustedFile("a", to),)
+
+
+def test_a_trusted_checkout_beside_trusted_files_is_fine():
+    m = manifest.parse(_with_checkout(trusted_files=[{"path": "a", "to": "trusted-skills"}]), "example")
+    assert m.trusted_checkout is True
+    assert m.trusted_files == (manifest.TrustedFile("a", "trusted-skills"),)
+
+
+def test_the_manifests_harness_args_may_not_load_from_the_trusted_checkout():
+    args = ["--append-system-prompt-file", "/home/sandbox/trusted/prompt.md"]
+    with pytest.raises(ManifestError, match="may not load from the trusted checkout"):
+        manifest.parse(_with_checkout(harness_args=args), "example")
+    args = ["--append-system-prompt-file", "/home/sandbox/skills/prompt.md"]
+    assert manifest.parse(_with_checkout(harness_args=args), "example").harness_args == tuple(args)
+
+
 def test_the_deadline_defaults_to_900_seconds_and_may_rise_to_35_minutes():
     assert manifest.parse(GOOD, "example").deadline_s == manifest.DEFAULT_DEADLINE_S == 900
     m = manifest.parse(mutated("sandbox.deadline_seconds", manifest.MAX_DEADLINE_S), "example")

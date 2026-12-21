@@ -204,6 +204,7 @@ sandbox:
   trusted_files:             # optional: from the DEFAULT branch, to a place under $HOME
     - path: .agents/skills/pr-review
       to: .claude/skills/pr-review
+  # trusted_checkout: true    # optional, claude-code or pi: the whole DEFAULT branch at ~/trusted
   # mcp_services:            # optional: MCP services the task may use (claude-code, pi)
   #   github:
   #     repos: [pytorch/pytorch]                # 1..16 repositories of ONE owner
@@ -646,6 +647,22 @@ are copied (a symlink or submodule is refused), at most 512 files and 8 MiB in a
 before any is read, within two minutes, and a task whose
 trusted files cannot be installed stops with `errors.trusted_files` rather than run
 without them.
+
+`sandbox.trusted_checkout: true` checks the **whole** default branch out at
+`~/trusted` (`/home/sandbox/trusted`), for an agent that
+searches what the repository has accepted: a review's `REVIEW.md` guides wherever they
+live, say. It is the default branch's current tip, a git worktree of the same repository
+written from the same fetch, so the checkout under review is untouched; the file caps
+above do not apply to it (pytorch main, 21,838 files and 253 MB, took 1.37–2.10s over
+three runs in one task pod, after the fetch). Symlinks are written as plain files holding
+their target, submodules are left empty, and it shares the trusted files' two minutes and
+their `errors.trusted_files`. It is written before them, so a trusted file installed at a
+git config or attributes path cannot change it. Only `claude-code` and `pi` can read it (the built-in
+agent's tools see the checkout under review alone); what the agent may read in it is up
+to its harness arguments, as for the checkout under review. A trusted file may not land
+there, and the harness flags that load a file as instructions, code or a schema
+(`--system-prompt-file`, `-e`, `--skill`, `--result-schema` and the like) take a path
+under `/home/sandbox` as before, but not one inside the checkout.
 
 ## Agent harnesses
 

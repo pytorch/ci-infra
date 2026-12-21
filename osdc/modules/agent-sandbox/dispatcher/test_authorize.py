@@ -367,9 +367,42 @@ def test_the_grant_carries_the_manifests_deadline():
     assert authorize_fn(claims(), request(), custom).deadline_s == 2100
 
 
+def test_the_grant_carries_the_manifests_trusted_checkout():
+    assert authorize_fn(claims(), request(), MANIFESTS).trusted_checkout is False
+    custom = {
+        **MANIFESTS,
+        "ciforge-experiments": dataclasses.replace(
+            MANIFESTS["ciforge-experiments"], harness="claude-code", trusted_checkout=True
+        ),
+    }
+    assert authorize_fn(claims(), request(), custom).trusted_checkout is True
+
+
 def _claude_code_manifests():
     m = dataclasses.replace(MANIFESTS["ciforge-experiments"], harness="claude-code")
     return {**MANIFESTS, m.name: m}
+
+
+def test_a_callers_harness_args_may_not_load_from_the_trusted_checkout():
+    m = dataclasses.replace(MANIFESTS["ciforge-experiments"], harness="claude-code", trusted_checkout=True)
+    custom = {**MANIFESTS, m.name: m}
+    bad = request(harness_args=("--append-system-prompt-file", "/home/sandbox/trusted/x.md"))
+    with pytest.raises(authorize.Denied, match="may not load from the trusted checkout"):
+        authorize_fn(claims(), bad, custom)
+    ok = request(harness_args=("--append-system-prompt-file", "/home/sandbox/skills/x.md"))
+    assert authorize_fn(claims(), ok, custom).trusted_checkout is True
+
+
+def test_a_manifests_last_flag_cannot_take_a_callers_path_into_the_checkout():
+    m = dataclasses.replace(
+        MANIFESTS["ciforge-experiments"], harness="pi", harness_args=("--result-schema",), trusted_checkout=True
+    )
+    custom = {**MANIFESTS, m.name: m}
+    bad = request(harness_args=("/home/sandbox/trusted/schema.json",))
+    with pytest.raises(Denied, match="may not load from the trusted checkout"):
+        authorize_fn(claims(), bad, custom)
+    ok = request(harness_args=("/home/sandbox/schemas/schema.json",))
+    assert authorize_fn(claims(), ok, custom).harness_args == ("--result-schema", "/home/sandbox/schemas/schema.json")
 
 
 def test_a_claude_code_manifest_carries_the_harness_args():

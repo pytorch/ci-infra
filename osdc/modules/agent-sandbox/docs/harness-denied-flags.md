@@ -28,7 +28,10 @@ A flag is refused in both forms, `--flag value` and `--flag=value`, with HTTP 40
 Claude's system prompt, so they take only a path under `/home/sandbox`, where the
 manifest's trusted files from the default branch land: a file from the checkout or the
 input files there would put text from the pull request where the trusted rules go. The
-text form `--append-system-prompt` is not a file and is allowed.
+text form `--append-system-prompt` is not a file and is allowed. Under a manifest with
+`trusted_checkout: true`, these flags, pi's `-e`, `--extension` and `--skill`, and the path
+form of pi's `--result-schema` may not name anything in `/home/sandbox/trusted`: that holds
+every file of the default branch, not only the ones the manifest chose to load.
 
 Allowed on purpose: `--tools`, `--allowedTools`, `--disallowedTools`, `--max-turns`,
 `--effort`, `--add-dir`, `--append-system-prompt`, `--json-schema`.

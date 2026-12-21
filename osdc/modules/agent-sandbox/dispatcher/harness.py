@@ -114,6 +114,18 @@ TRUSTED_PATH_FLAGS = {
 ATTACHING_HARNESSES = frozenset({"pi"})
 
 
+# Where a manifest's `trusted_checkout` puts the whole default branch, under TRUSTED_ROOT
+# (agent/sandbox.py TRUSTED_CHECKOUT_DIR is the pod's copy). The flags that load a file as
+# instructions, code or a schema may not read from it: it holds every file of the default
+# branch, not the ones a manifest named.
+CHECKOUT_DIR = "trusted"
+TRUSTED_CHECKOUT = f"{TRUSTED_ROOT}/{CHECKOUT_DIR}"
+CHECKOUT_PATH_FLAGS = {
+    "claude-code": TRUSTED_PATH_FLAGS["claude-code"],
+    "pi": TRUSTED_PATH_FLAGS["pi"] | {"--result-schema"},
+}
+
+
 def _trusted_path(path: str) -> bool:
     return path.startswith(TRUSTED_ROOT + "/") and os.path.normpath(path) == path
 
@@ -135,9 +147,10 @@ def check_args(value: object, where: str = "'harness_args'") -> tuple[str, ...]:
     return tuple(value)
 
 
-def check_denied(harness: str, args: tuple[str, ...]) -> None:
+def check_denied(harness: str, args: tuple[str, ...], checkout: bool = False) -> None:
     """ValueError naming the first argument `harness` refuses, in `--flag value` or
-    `--flag=value` form."""
+    `--flag=value` form. With `checkout` (the manifest's trusted_checkout), the flags in
+    CHECKOUT_PATH_FLAGS may not name a path in TRUSTED_CHECKOUT."""
     flags = DENIED_FLAGS.get(harness, frozenset())
     values = DENIED_VALUES.get(harness, {})
     path_flags = TRUSTED_PATH_FLAGS.get(harness, frozenset())
@@ -153,6 +166,10 @@ def check_denied(harness: str, args: tuple[str, ...]) -> None:
             value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
             if not _trusted_path(value):
                 raise ValueError(f"{name} takes only a path under {TRUSTED_ROOT}, not {value!r}")
+        if checkout and name in CHECKOUT_PATH_FLAGS.get(harness, ()):
+            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+            if (os.path.normpath(value) + "/").startswith(TRUSTED_CHECKOUT + "/"):
+                raise ValueError(f"{name} may not load from the trusted checkout, not {value!r}")
         if name in values:
             value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
             if value in values[name]:

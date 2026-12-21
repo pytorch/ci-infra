@@ -33,6 +33,7 @@ SPEC_ENV = {
     "SANDBOX_DEADLINE": "deadline",
     "SANDBOX_EFFECTS": "effects",
     "SANDBOX_TRUSTED_FILES": "trusted_files",
+    "SANDBOX_TRUSTED_CHECKOUT": "trusted_checkout",
     "SANDBOX_HARNESS": "harness",
     "SANDBOX_HARNESS_ARGS": "harness_args",
     "SANDBOX_TASK_FILE": "task_file",
