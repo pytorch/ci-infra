@@ -298,6 +298,11 @@ Two delegations are deployed. `ciforge-pinned`, above, serves experiments in
 pytorch/ciforge. `pytorch-pinned` serves pytorch/pytorch workflows on `issue_comment` and
 `workflow_dispatch`, and its pinned files may grant only the `github` MCP service.
 
+`delegate.denied_ref_prefixes`, optional, lists git refs a run may not read a pinned
+manifest from: a request whose token's `ref` starts with one, or carries no `ref`, is a
+`403` before any read. `pytorch-pinned` denies `refs/tags/ciflow/`, which pytorchbot
+pushes at PR-authored commits.
+
 The dispatcher has no internet egress, so the file comes through git-proxy, from a
 separate port that serves one file directly under `.github/agent-sandbox/`, at a full
 commit sha, of a repository on its contents allowlist (`pytorch/ciforge` and
@@ -341,10 +346,14 @@ access to `pytorch/pytorch`. Protecting the client's `main` would not narrow tha
   `pytorch-pinned` only `github`;
 - effects are applied with the calling job's own token, which writes only where that job
   already could;
-- a delegation admits only triggers whose commit a writer chose: `push`,
-  `workflow_dispatch` and `schedule`, which only a writer can cause, and `issue_comment`,
-  which GitHub runs from the default branch's latest commit. So a pull request cannot write
-  the manifest it is judged by. PR-triggered review keeps using `ciforge-pr-review`;
+- a delegation admits only triggers whose commit a writer chose: `push`, `workflow_dispatch`
+  and `schedule`, which only a writer can cause, and `issue_comment`, which GitHub runs from
+  the default branch's latest commit. So a `pull_request` run cannot read a manifest its
+  pull request wrote. PR-triggered review keeps using `ciforge-pr-review`. A `GITHUB_TOKEN`
+  can also dispatch a workflow, at any branch or tag. `denied_ref_prefixes` removes the
+  direct route, where a bot creates refs at PR commits; a run that creates its own branch to
+  dispatch at already has a write token and the repository's secrets, more than a sandbox
+  run is granted, so that route is accepted;
 - the client workflow decides who may start an `issue_comment` run: any GitHub user can
   comment, so the workflow must check the commenter and treat comment and pull request text
   as untrusted input, and a delegation's review should confirm it does.

@@ -16,3 +16,6 @@ delegate:
   path: .github/agent-sandbox
   # The cherry-pick review reads GitHub; nothing else.
   mcp_services: [github]
+  # pytorchbot pushes ciflow/* tags at PR-authored commits; a workflow on one could
+  # dispatch this one at the same tag. This removes only that direct route (README).
+  denied_ref_prefixes: [refs/tags/ciflow/]

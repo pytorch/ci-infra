@@ -185,6 +185,10 @@ def _pinned(delegation, name: str, claims: dict):
     if not manifest_schema.NAME_RE.fullmatch(name):
         raise Denied(f"pinned manifest name {name!r} does not match {manifest_schema.NAME_RE.pattern}")
     client = admit(delegation, claims)
+    if delegation.denied_ref_prefixes:
+        ref = claims.get("ref")
+        if not isinstance(ref, str) or ref.startswith(delegation.denied_ref_prefixes):
+            raise Denied(f"delegation {delegation.name} does not read a pinned manifest from ref {ref!r}")
     # The commit of the file the calling job is defined in. admit() has put that file
     # inside the client repository, so the manifest is read from the same tree.
     sha = claims.get("job_workflow_sha")
