@@ -304,9 +304,23 @@ spec:
             # clears the taint. Declared in
             # modules/nodepools/scripts/python/generate_nodepools.py. Idempotent:
             # silent no-op when the taint isn't present.
+            #
+            # The taint is also the CVE-2026-145930 gate: it stays until
+            # tls-mitigation.yaml has verified the tls block on this node and
+            # written its per-boot marker. The wait has no timeout, so this
+            # container never restarts and rewrites /etc/hosts while it waits.
+            # Remove the wait and its mount together with tls-mitigation.yaml.
             - |
               set -euo pipefail
               /scripts/configure-mirrors.sh
+              waited=0
+              until [ -f /run/osdc-tls-mitigation/verified ]; do
+                if [ $((waited % 60)) -eq 0 ]; then
+                  echo "Waiting ${waited}s for tls-mitigation to verify the tls block on this node (/run/osdc-tls-mitigation/verified); node-init.osdc.io/registry-mirror stays until then. See the disable-tls log of this node's tls-mitigation pod."
+                fi
+                sleep 2
+                waited=$((waited + 2))
+              done
               python3 /scripts/taint-remover/taint_remover.py node-init.osdc.io/registry-mirror
 
           env:
@@ -343,6 +357,9 @@ spec:
               mountPath: /var/lib/registry-mirror-config
             - name: etc-hosts
               mountPath: /etc/hosts
+            - name: tls-mitigation-marker
+              mountPath: /run/osdc-tls-mitigation
+              readOnly: true
 
       containers:
         - name: sleep
@@ -381,6 +398,11 @@ spec:
           hostPath:
             path: /etc/hosts
             type: File
+
+        - name: tls-mitigation-marker
+          hostPath:
+            path: /run/osdc-tls-mitigation
+            type: DirectoryOrCreate
 
 ---
 apiVersion: v1

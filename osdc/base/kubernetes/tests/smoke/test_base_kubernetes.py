@@ -90,6 +90,22 @@ class TestBaseDaemonSets:
         """Fail-closed CVE-2026-145930 block: every Linux node needs its own verified, Ready pod."""
         assert_daemonset_every_node_ready(NAMESPACE, "tls-mitigation", init_container_name="disable-tls")
 
+    def test_registry_mirror_waits_for_tls_mitigation(self, all_daemonsets):
+        """The CVE-2026-145930 gate: the registry-mirror startup taint stays until tls-mitigation verified the node."""
+        by_name = {
+            d["metadata"]["name"]: d for d in all_daemonsets.get("items", []) if d["metadata"]["namespace"] == NAMESPACE
+        }
+        assert "tls-mitigation" in by_name, "tls-mitigation DaemonSet not found"
+        assert "registry-mirror-config" in by_name, "registry-mirror-config DaemonSet not found"
+        spec = by_name["registry-mirror-config"]["spec"]["template"]["spec"]
+        (init,) = [c for c in spec["initContainers"] if c["name"] == "configure-mirrors"]
+        assert "/run/osdc-tls-mitigation/verified" in init["args"][0], (
+            "registry-mirror-config removes its startup taint without waiting for tls-mitigation: "
+            "apply base/kubernetes/registry-mirror-config.yaml from the same commit as tls-mitigation.yaml"
+        )
+        mounts = {m["name"]: m.get("mountPath") for m in init.get("volumeMounts", [])}
+        assert mounts.get("tls-mitigation-marker") == "/run/osdc-tls-mitigation"
+
 
 # ============================================================================
 # NodeLocal DNSCache Services

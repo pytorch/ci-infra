@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ import yaml
 _OSDC = Path(__file__).resolve().parents[4]
 _MANIFEST = _OSDC / "base" / "kubernetes" / "tls-mitigation.yaml"
 _KUSTOMIZATION = _OSDC / "base" / "kubernetes" / "kustomization.yaml"
+_MIRROR = _OSDC / "base" / "kubernetes" / "registry-mirror-config.yaml"
 sys.path.insert(0, str(_OSDC / "scripts" / "python"))
 
 from daemonset_overhead import discover_daemonsets  # noqa: E402
@@ -29,16 +31,17 @@ KERNEL = "6.12.115-140.210.amzn2023.x86_64"
 OVERRIDE = "install tls /bin/false"
 TLS_KO = f"/lib/modules/{KERNEL}/kernel/net/tls/tls.ko"
 ANNOTATION = "tls-mitigation.osdc.io/script-sha256"
+MARKER = "/run/osdc-tls-mitigation/verified"
 LSMOD_HEADER = "Module                  Size  Used by\n"
 NO_TLS_LSMOD = LSMOD_HEADER + "overlay               200704  12\n"
 
 
-def _docs() -> list[dict]:
-    return [d for d in yaml.safe_load_all(_MANIFEST.read_text()) if d]
+def _docs(manifest: Path = _MANIFEST) -> list[dict]:
+    return [d for d in yaml.safe_load_all(manifest.read_text()) if d]
 
 
-def _doc(kind: str) -> dict:
-    matches = [d for d in _docs() if d["kind"] == kind]
+def _doc(kind: str, manifest: Path = _MANIFEST) -> dict:
+    matches = [d for d in _docs(manifest) if d["kind"] == kind]
     assert len(matches) == 1, f"expected one {kind}, found {len(matches)}"
     return matches[0]
 
@@ -124,7 +127,8 @@ class TestManifest:
     def test_kustomization_lists_manifest_without_transformers(self) -> None:
         kustomization = yaml.safe_load(_KUSTOMIZATION.read_text())
         assert "tls-mitigation.yaml" in kustomization["resources"]
-        # No patches, generators or other transformers: the manual rollout applies this file alone.
+        # No patches, generators or other transformers: the manual rollout applies this file and
+        # registry-mirror-config.yaml alone.
         assert set(kustomization) <= {"apiVersion", "kind", "resources"}
 
     def test_overhead_discovered(self) -> None:
@@ -170,6 +174,69 @@ class TestInitCommand:
         result, ran = self.run(tmp_path, _script(), "")
         assert result.returncode != 0
         assert not ran.exists()
+
+
+# ============================================================================
+# The gate: registry-mirror-config keeps its startup taint until the marker exists
+# ============================================================================
+
+
+def _mirror_spec() -> dict:
+    return _doc("DaemonSet", _MIRROR)["spec"]["template"]["spec"]
+
+
+class TestRegistryMirrorGate:
+    def test_gate_in_lockstep_with_tls_mitigation(self) -> None:
+        (init,) = _mirror_spec()["initContainers"]
+        args = init["args"][0]
+        tls_deployed = "tls-mitigation.yaml" in yaml.safe_load(_KUSTOMIZATION.read_text())["resources"]
+        # A wait with no tls-mitigation behind it would keep every new node tainted.
+        assert (MARKER in args) == tls_deployed
+        if tls_deployed:
+            assert args.index("/scripts/configure-mirrors.sh") < args.index(MARKER) < args.index("taint_remover.py")
+            assert {"name": "tls-mitigation-marker", "mountPath": "/run/osdc-tls-mitigation", "readOnly": True} in (
+                init["volumeMounts"]
+            )
+            assert {
+                "name": "tls-mitigation-marker",
+                "hostPath": {"path": "/run/osdc-tls-mitigation", "type": "DirectoryOrCreate"},
+            } in _mirror_spec()["volumes"]
+
+    def test_runs_on_the_same_nodes_as_tls_mitigation(self) -> None:
+        mirror, tls = _mirror_spec(), _pod_spec()
+        assert (mirror["nodeSelector"], mirror["tolerations"]) == (tls["nodeSelector"], tls["tolerations"])
+
+    def _start(self, tmp_path: Path) -> subprocess.Popen[str]:
+        remover = tmp_path / "remover"
+        remover.write_text('#!/bin/bash\necho "$*" >removed\n')
+        remover.chmod(0o755)
+        command = (
+            _mirror_spec()["initContainers"][0]["args"][0]
+            .replace("/scripts/configure-mirrors.sh", "true")
+            .replace(MARKER, "./verified")
+            .replace("python3 /scripts/taint-remover/taint_remover.py", "./remover")
+            .replace("sleep 2", "sleep 0.1")
+        )
+        return subprocess.Popen(["bash", "-c", command], cwd=tmp_path, stdout=subprocess.PIPE, text=True)
+
+    def test_marker_present_removes_the_taint(self, tmp_path: Path) -> None:
+        (tmp_path / "verified").touch()
+        proc = self._start(tmp_path)
+        assert proc.wait(timeout=10) == 0
+        assert (tmp_path / "removed").read_text() == "node-init.osdc.io/registry-mirror\n"
+
+    def test_taint_stays_until_the_marker_appears(self, tmp_path: Path) -> None:
+        proc = self._start(tmp_path)
+        try:
+            time.sleep(1)
+            assert proc.poll() is None
+            assert not (tmp_path / "removed").exists()
+            (tmp_path / "verified").touch()
+            assert proc.wait(timeout=10) == 0
+        finally:
+            proc.kill()
+        assert "Waiting 0s for tls-mitigation" in proc.stdout.read()
+        assert (tmp_path / "removed").read_text() == "node-init.osdc.io/registry-mirror\n"
 
 
 # ============================================================================
@@ -234,6 +301,7 @@ class Node:
         self.modprobe_d = self.root / "etc" / "modprobe.d"
         self.conf = self.modprobe_d / "disable-tls.conf"
         self.sys_tls = self.root / "sys" / "module" / "tls"
+        self.marker = self.root / MARKER.lstrip("/")
         self.builtin = self.root / "lib" / "modules" / KERNEL / "modules.builtin"
         self.bin.mkdir()
         for name, body in (("modprobe", _MODPROBE_STUB), ("lsmod", _LSMOD_STUB), ("uname", _UNAME_STUB)):
@@ -279,9 +347,10 @@ def _assert_never_unloads(node: Node) -> None:
         assert call.split()[0] in ("--showconfig", "--show-depends"), call
 
 
-def _assert_fails(result: subprocess.CompletedProcess[str], message: str) -> None:
+def _assert_fails(node: Node, result: subprocess.CompletedProcess[str], message: str) -> None:
     assert result.returncode != 0, result.stdout
     assert message in result.stderr, result.stderr
+    assert not node.marker.exists()
 
 
 class TestScriptMitigates:
@@ -295,6 +364,7 @@ class TestScriptMitigates:
         assert "modprobe refuses tls." in result.stdout
         assert "modprobe refuses tcp-ulp-tls." in result.stdout
         assert "tls mitigation verified" in result.stdout
+        assert node.marker.is_file()
         _assert_never_unloads(node)
 
     def test_rerun_leaves_file_untouched(self, node: Node) -> None:
@@ -360,8 +430,10 @@ class TestScriptFailsClosed:
     @pytest.mark.parametrize("row", ["tls 155648 0", "tls 155648 3", "tls 155648 1 bonding", "tls 155648 1 mlx5_core"])
     def test_loaded_tls_is_never_unloaded(self, node: Node, row: str) -> None:
         node.lsmod.write_text(LSMOD_HEADER + row + "\n")
+        node.marker.parent.mkdir(parents=True)
+        node.marker.touch()
         result = node.run()
-        _assert_fails(result, f"tls is already loaded (lsmod: '{row}')")
+        _assert_fails(node, result, f"tls is already loaded (lsmod: '{row}')")
         assert "kubectl delete node" in result.stderr
         assert "terminate the EC2 instance in its ASG" in result.stderr
         assert OVERRIDE in node.conf.read_text().splitlines()
@@ -370,17 +442,17 @@ class TestScriptFailsClosed:
     def test_loaded_tls_reported_before_missing_modules_builtin(self, node: Node) -> None:
         node.lsmod.write_text(LSMOD_HEADER + "tls 155648 1 bonding\n")
         node.builtin.unlink()
-        _assert_fails(node.run(), "tls is already loaded (lsmod: 'tls 155648 1 bonding')")
+        _assert_fails(node, node.run(), "tls is already loaded (lsmod: 'tls 155648 1 bonding')")
 
     def test_tls_loaded_during_verification(self, node: Node) -> None:
         result = node.run(STUB_LOAD_LATE="1")
         assert "modprobe refuses tcp-ulp-tls." in result.stdout
-        _assert_fails(result, "tls is already loaded (lsmod: 'tls 155648 0')")
+        _assert_fails(node, result, "tls is already loaded (lsmod: 'tls 155648 0')")
         assert "tls mitigation verified" not in result.stdout
 
     def test_sys_module_present_while_lsmod_omits_it(self, node: Node) -> None:
         node.sys_tls.mkdir(parents=True)
-        _assert_fails(node.run(), "/sys/module/tls is present")
+        _assert_fails(node, node.run(), "/sys/module/tls is present")
 
     # The last case has no newline after its final line.
     @pytest.mark.parametrize(
@@ -388,15 +460,15 @@ class TestScriptFailsClosed:
     )
     def test_built_in(self, node: Node, entry: str) -> None:
         node.builtin.write_text(f"kernel/fs/ext4/ext4.ko\n{entry}")
-        _assert_fails(node.run(), "built into kernel")
+        _assert_fails(node, node.run(), "built into kernel")
 
     def test_missing_modules_builtin(self, node: Node) -> None:
         node.builtin.unlink()
-        _assert_fails(node.run(), "modules.builtin not found")
+        _assert_fails(node, node.run(), "modules.builtin not found")
 
     def test_override_missing_from_showconfig(self, node: Node) -> None:
         node.bin.joinpath("modprobe").write_text('#!/bin/bash\necho "alias tcp-ulp-tls tls"\n')
-        _assert_fails(node.run(), "does not hold 'install tls /bin/false'")
+        _assert_fails(node, node.run(), "does not hold 'install tls /bin/false'")
 
     @pytest.mark.parametrize(
         ("rule", "message"),
@@ -419,7 +491,7 @@ class TestScriptFailsClosed:
     )
     def test_rule_defeats_the_override(self, node: Node, rule: str, message: str) -> None:
         node.add_rule(rule)
-        _assert_fails(node.run(), message)
+        _assert_fails(node, node.run(), message)
 
     @pytest.mark.parametrize(
         ("env", "message"),
@@ -443,7 +515,7 @@ class TestScriptFailsClosed:
         ],
     )
     def test_effective_resolution_not_refused(self, node: Node, env: dict[str, str], message: str) -> None:
-        _assert_fails(node.run(**env), message)
+        _assert_fails(node, node.run(**env), message)
 
     @pytest.mark.parametrize(
         ("rule", "env", "name"),
@@ -462,12 +534,12 @@ class TestScriptFailsClosed:
         self, node: Node, rule: str, env: dict[str, str], name: str
     ) -> None:
         node.add_rule(rule)
-        _assert_fails(node.run(**env), f"--show-depends {name} does not run 'install /bin/false'")
+        _assert_fails(node, node.run(**env), f"--show-depends {name} does not run 'install /bin/false'")
 
     def test_lsmod_fails(self, node: Node) -> None:
         node.bin.joinpath("lsmod").write_text("#!/bin/bash\nexit 1\n")
-        _assert_fails(node.run(), "lsmod failed")
+        _assert_fails(node, node.run(), "lsmod failed")
 
     def test_override_path_is_directory(self, node: Node) -> None:
         node.conf.mkdir(parents=True)
-        _assert_fails(node.run(), "is a directory")
+        _assert_fails(node, node.run(), "is a directory")
