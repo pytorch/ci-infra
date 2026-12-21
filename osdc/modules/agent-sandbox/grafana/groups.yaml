@@ -1,0 +1,22 @@
+# The Grafana datasource groups a capability manifest can grant, one at a time, each as its
+# own MCP service (grafana_<group>, with _ for -). Each group has a Grafana service account,
+# agent-sandbox-<group>, that may query only the datasources listed here (by name), and
+# read dashboards and folders. service_accounts.py makes Grafana match this file;
+# check_accounts.py checks it with each group's token. Each group's server offers only its
+# categories (--enabled-tools).
+url: https://pytorchci.grafana.net
+# The fixed roles every group's account holds, so the search and dashboard tools work.
+# Dashboard JSON can show another datasource's query text but cannot run it.
+dashboard_roles: [fixed:dashboards:reader, fixed:folders:reader]
+# The stack's own Loki datasource, which no group may query. check_accounts.py reads it with
+# the admin token to show the sandbox's journal is there, so a logs group seeing none of it
+# means its access policy hides it.
+logs_control: grafanacloud-pytorchci-logs
+groups:
+  metrics:
+    datasources: [grafanacloud-pytorchci-prom]
+    categories: [search, dashboard, datasource, prometheus]
+  # A Loki datasource whose access-policy token hides the sandbox's own logs (README.md).
+  osdc-logs:
+    datasources: [osdc-logs-agent-sandbox]
+    categories: [search, dashboard, datasource, loki]
