@@ -92,6 +92,7 @@ class TestBaseDaemonSets:
 
     def test_registry_mirror_waits_for_tls_mitigation(self, all_daemonsets):
         """The CVE-2026-145930 gate: the registry-mirror startup taint stays until tls-mitigation verified the node."""
+        marker = "/run/osdc-tls-mitigation/verified"
         by_name = {
             d["metadata"]["name"]: d for d in all_daemonsets.get("items", []) if d["metadata"]["namespace"] == NAMESPACE
         }
@@ -99,12 +100,22 @@ class TestBaseDaemonSets:
         assert "registry-mirror-config" in by_name, "registry-mirror-config DaemonSet not found"
         spec = by_name["registry-mirror-config"]["spec"]["template"]["spec"]
         (init,) = [c for c in spec["initContainers"] if c["name"] == "configure-mirrors"]
-        assert "/run/osdc-tls-mitigation/verified" in init["args"][0], (
+        args = init["args"][0]
+        assert marker in args, (
             "registry-mirror-config removes its startup taint without waiting for tls-mitigation: "
             "apply base/kubernetes/registry-mirror-config.yaml from the same commit as tls-mitigation.yaml"
         )
+        assert args.index(marker) < args.index("taint_remover.py"), "the wait must come before the taint removal"
         mounts = {m["name"]: m.get("mountPath") for m in init.get("volumeMounts", [])}
         assert mounts.get("tls-mitigation-marker") == "/run/osdc-tls-mitigation"
+        # A tls-mitigation revision that never writes the marker would keep every new node tainted.
+        script = run_kubectl(["get", "configmap", "tls-mitigation-script"], namespace=NAMESPACE)
+        disable_tls = script.get("data", {}).get("disable-tls.sh", "")
+        assert 'MARKER_DIR="${HOST_ROOT}/run/osdc-tls-mitigation"' in disable_tls, (
+            "the live tls-mitigation script does not write the marker registry-mirror-config waits for: "
+            "apply tls-mitigation.yaml and registry-mirror-config.yaml from one commit"
+        )
+        assert 'MARKER_FILE="${MARKER_DIR}/verified"' in disable_tls
 
 
 # ============================================================================
