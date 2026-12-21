@@ -11,7 +11,7 @@ RUN apt-get update \
         python3-jwt \
     && rm -rf /var/lib/apt/lists/*
 
-COPY gateway.py gateway_grants.py gateway_credentials.py github_app.py clickhouse_token.py /usr/local/lib/mcp-gateway/
+COPY gateway.py gateway_grants.py gateway_credentials.py github_app.py clickhouse_token.py grafana_token.py /usr/local/lib/mcp-gateway/
 
 USER 1000
 EXPOSE 8080

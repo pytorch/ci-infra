@@ -593,3 +593,27 @@ def test_pi_manifests_may_grant_mcp():
 def test_claude_code_manifests_may_grant_mcp():
     m = manifest.parse(_with_mcp(GITHUB_GRANT), "example")
     assert m.mcp_services[0].name == "github"
+
+
+def _grafana_services() -> list[str]:
+    groups = yaml.safe_load((MODULE / "grafana" / "groups.yaml").read_text())["groups"]
+    return ["grafana_" + g.replace("-", "_") for g in groups]
+
+
+def test_each_grafana_group_is_a_service_granted_by_name():
+    """A group's datasources are fixed by its Grafana account, so its grant carries only access."""
+    for service in _grafana_services():
+        assert manifest.MCP_SERVICES[service] == frozenset()
+        assert manifest.MCP_GRANT_FIELDS[service] == (frozenset({"access"}), frozenset())
+
+
+def test_a_manifest_grants_grafana_groups_one_at_a_time(monkeypatch):
+    monkeypatch.setattr(manifest, "MCP_HARNESSES", frozenset({"claude-code"}))
+    m = manifest.parse(_with_mcp({"grafana_metrics": {"access": "read"}, "grafana_osdc_logs": {}}), "example")
+    assert [s.name for s in m.mcp_services] == ["grafana_metrics", "grafana_osdc_logs"]
+    for grant, message in (
+        ({"grafana": {}}, "unknown MCP service"),
+        ({"grafana_metrics": {"tables": ["ci.*"]}}, "unknown key"),
+    ):
+        with pytest.raises(ManifestError, match=message):
+            manifest.parse(_with_mcp(grant), "example")

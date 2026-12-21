@@ -16,7 +16,7 @@ and forwards the call to the service's URL.
 reachable from task pods only (NetworkPolicy mcp-gateway-ingress).
 
 Each call is logged as one JSON line (task, service, JSON-RPC method, tool, status,
-outcome, duration; never results, and no arguments but a ClickHouse query's SQL, LOGGED_SQL),
+outcome, duration; never results, and no arguments but a query's, LOGGED_SQL),
 whatever happens to it, and a task past
 MCP_CALL_CAP calls gets 429. The cap counts calls, not their cost: for ClickHouse, whose
 hourly quota every task shares (clickhouse/user.sql), one task's calls can still use up
@@ -38,6 +38,7 @@ from urllib.parse import urljoin, urlsplit
 
 import clickhouse_token
 import github_app
+import grafana_token
 from gateway_credentials import Credentials, NotConfigured, Refused
 from gateway_grants import Calls, Grant, ServiceGrant, verify
 
@@ -54,10 +55,22 @@ GITHUB_MCP_URL = os.environ.get("GITHUB_MCP_URL", "http://github-mcp-server.ai-s
 CLICKHOUSE_MCP_URL = os.environ.get(
     "CLICKHOUSE_MCP_URL", "http://clickhouse-mcp-server.ai-sandbox.svc.cluster.local:8083/mcp"
 )
-# The tool calls whose SQL is logged, by (service, tool): the argument that holds it.
-# Every task queries as the same ClickHouse user (clickhouse/user.sql), so this is the only
-# record of which task ran which query. Cut to MAX_LOGGED_SQL characters.
-LOGGED_SQL = {("clickhouse", "run_query"): "query"}
+# The Grafana datasource groups (grafana/groups.yaml), each served as grafana_<group> by its
+# own server, which takes calls with its own caller token.
+GRAFANA_GROUPS = ("metrics", "osdc-logs")
+# The tool calls whose query is logged, by (service, tool): the argument that holds it, or
+# the arguments it is built from, logged together as JSON. Every task queries as the same
+# ClickHouse user (clickhouse/user.sql), or its Grafana group's one account, so this is the
+# only record of which task ran which query. Cut to MAX_LOGGED_SQL characters.
+LOGGED_SQL: dict[tuple[str, str], str | tuple[str, ...]] = {
+    ("clickhouse", "run_query"): "query",
+    ("grafana_metrics", "query_prometheus"): "expr",
+    ("grafana_metrics", "query_prometheus_histogram"): ("metric", "labels", "percentile", "rateInterval"),
+    ("grafana_osdc_logs", "query_loki_logs"): "logql",
+    ("grafana_osdc_logs", "query_loki_stats"): "logql",
+    ("grafana_osdc_logs", "query_loki_patterns"): "logql",
+    ("grafana_osdc_logs", "analyze_loki_labels"): "selector",
+}
 MAX_LOGGED_SQL = 4096
 MAX_BODY_BYTES = 1024 * 1024
 UPSTREAM_TIMEOUT_S = 60
@@ -144,13 +157,19 @@ UPSTREAM_HEADERS: dict[str, dict[str, str]] = {
 
 
 def _sql(service: str, tool: str, body: bytes) -> dict[str, str | bool]:
-    """The call's SQL for the log when LOGGED_SQL names its tool, cut to MAX_LOGGED_SQL
+    """The call's query for the log when LOGGED_SQL names its tool, cut to MAX_LOGGED_SQL
     characters; empty otherwise, or when the argument is not a string."""
     argument = LOGGED_SQL.get((service, tool))
     if argument is None:
         return {}
     arguments = json.loads(body).get("params", {}).get("arguments")
-    sql = arguments.get(argument) if isinstance(arguments, dict) else None
+    if not isinstance(arguments, dict):
+        return {}
+    if isinstance(argument, tuple):
+        parts = {name: arguments[name] for name in argument if name in arguments}
+        sql = json.dumps(parts, sort_keys=True) if parts else None
+    else:
+        sql = arguments.get(argument)
     if not isinstance(sql, str):
         return {}
     return {"sql": sql[:MAX_LOGGED_SQL], "sql_truncated": len(sql) > MAX_LOGGED_SQL}
@@ -413,6 +432,17 @@ def service_table() -> dict[str, tuple[str, Credentials]]:
             CLICKHOUSE_MCP_URL,
             clickhouse_token.ClickHouseToken(health_url=urljoin(CLICKHOUSE_MCP_URL, "/health")),
         ),
+        **{
+            "grafana_" + group.replace("-", "_"): (
+                f"http://grafana-{group}-mcp-server.ai-sandbox.svc.cluster.local:8000/mcp",
+                grafana_token.GrafanaToken(
+                    group,
+                    f"/var/run/secrets/grafana-{group}-mcp",
+                    health_url=f"http://grafana-{group}-mcp-server.ai-sandbox.svc.cluster.local:8000/healthz",
+                ),
+            )
+            for group in GRAFANA_GROUPS
+        },
     }
 
 

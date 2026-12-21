@@ -94,6 +94,12 @@ spec:
             - name: clickhouse-mcp-token
               mountPath: /var/run/secrets/clickhouse-mcp
               readOnly: true
+            - name: grafana-metrics-mcp-token
+              mountPath: /var/run/secrets/grafana-metrics-mcp
+              readOnly: true
+            - name: grafana-osdc-logs-mcp-token
+              mountPath: /var/run/secrets/grafana-osdc-logs-mcp
+              readOnly: true
           readinessProbe:
             tcpSocket:
               port: mcp
@@ -133,6 +139,16 @@ spec:
         - name: clickhouse-mcp-token
           secret:
             secretName: clickhouse-mcp-token
+            optional: true
+        # Minted by deploy.sh, one per Grafana group, which its server requires of callers.
+        # Optional for the same reason: a task granted that group then fails its check.
+        - name: grafana-metrics-mcp-token
+          secret:
+            secretName: grafana-metrics-mcp-token
+            optional: true
+        - name: grafana-osdc-logs-mcp-token
+          secret:
+            secretName: grafana-osdc-logs-mcp-token
             optional: true
 ---
 apiVersion: policy/v1

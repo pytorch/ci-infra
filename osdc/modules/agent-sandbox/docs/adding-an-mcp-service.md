@@ -1,7 +1,7 @@
 # Adding an MCP service
 
-An MCP service is how a sandbox task reads a credential-backed system (GitHub and
-ClickHouse today; Grafana next) without a credential in its pod. The task calls the MCP
+An MCP service is how a sandbox task reads a credential-backed system (GitHub,
+ClickHouse and Grafana today) without a credential in its pod. The task calls the MCP
 gateway at `/<service>/mcp` with the grant the dispatcher signed for it; the gateway
 verifies the grant, attaches the service's credential and forwards the call to the
 service's MCP server, which runs read-only. This
@@ -119,14 +119,3 @@ checked in the run's `execution_file`, as `osdc-integration-test-mcp-github` rea
 pytorch/pytorch issue 1 with `mcp__github__issue_read`. The step runs on every cluster
 that deploys this module, prod included, so create the service's Secret on each of them
 before the PR merges, or the first deploy after it fails its integration test.
-
-## Worked outlines
-
-**Grafana** (`grafana/mcp-grafana`). `-t streamable-http`, with `--disable-write` so write
-tools are skipped. The credential is a service account with the Viewer role. Its
-streamable HTTP mode takes the token per request (`X-Grafana-Service-Account-Token`), so
-the gateway can hold it and the server then holds no credential; it needs the gateway to
-send that header (step 3). `--enabled-tools` is set once per server, so a grant of tool
-groups needs the gateway to filter `tools/list` and `tools/call` by tool name (it already
-reads the name for its log), or one service-account token per group. `access: read` is
-that Viewer service account.
