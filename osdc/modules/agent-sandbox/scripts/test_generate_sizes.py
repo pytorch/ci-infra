@@ -240,6 +240,7 @@ def _standing_pods() -> list[tuple[int, dict]]:
         "mcp-gateway.yaml",
         "github-mcp-server.yaml",
         "clickhouse-mcp-server.yaml",
+        "grafana-mcp-servers.yaml",
     ):
         for doc in _documents(name):
             if doc["kind"] == "Deployment":

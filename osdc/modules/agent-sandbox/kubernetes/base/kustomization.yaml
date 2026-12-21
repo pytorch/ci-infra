@@ -32,6 +32,7 @@ resources:
   - mcp-gateway.yaml
   - github-mcp-server.yaml
   - clickhouse-mcp-server.yaml
+  - grafana-mcp-servers.yaml
   - networkpolicy.yaml
 
 # Capability manifests (see dispatcher/manifest.py). The name hash suffix rolls the

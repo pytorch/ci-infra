@@ -1,0 +1,326 @@
+# Grafana's official MCP server (grafana/mcp-grafana), one Deployment per datasource group of
+# grafana/groups.yaml, behind the MCP gateway. Each queries pytorchci.grafana.net as its
+# group's service account (agent-sandbox-<group>), which Grafana lets query only that
+# group's datasources and read dashboards: Grafana is the real limit, not these flags. The
+# two differ only in the group's name, tool categories and Secrets (test_mcp_deploy.py).
+#
+# Each takes calls only with its caller token, Secret grafana-<group>-mcp-token, which
+# deploy.sh mints and only it and the gateway read; required, so a server never serves
+# unauthenticated. Its account token, Secret grafana-<group>-token, is minted by an admin
+# (grafana/README.md); optional, so a cluster without it still deploys and the server fails
+# each call instead. Both are read when a pod starts, so a restart picks up a new one.
+#
+# Write tools off (--disable-write). Both query guardrails enforce, Loki's byte budget at 10 GiB, and 4 concurrent queries per
+# datasource per pod. No usage statistics leave the pod.
+#
+# 2.10.0 (released 2026-12-18), pinned by its multi-arch index digest, checked 2026-12-19.
+# Upgrading is a reviewed change of these lines. Stateless streamable HTTP is the server's
+# own, so either replica answers any call.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: grafana-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana-metrics-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: grafana-metrics-mcp-server
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: grafana-metrics-mcp-server
+  template:
+    metadata:
+      labels:
+        app: grafana-metrics-mcp-server
+        osdc.io/module: agent-sandbox
+    spec:
+      serviceAccountName: grafana-mcp-server
+      automountServiceAccountToken: false
+      nodeSelector:
+        role: base-infrastructure
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["ai-sandbox"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: grafana-metrics-mcp-server
+              matchLabelKeys:
+                - pod-template-hash
+      tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: server
+          image: grafana/mcp-grafana:2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d
+          args:
+            - --transport
+            - streamable-http
+            - --address
+            - ":8000"
+            - --enabled-tools
+            - search,dashboard,datasource,prometheus
+            - --disable-write
+            - --prometheus-guardrail-mode
+            - enforce
+            - --loki-guardrail-mode
+            - enforce
+            - --loki-guardrail-max-bytes
+            - "10737418240"
+            - --datasource-max-concurrent-queries
+            - "4"
+            - --log-tool-calls
+            - --usage-stats
+            - disabled
+            - --allowed-hosts
+            - grafana-metrics-mcp-server.ai-sandbox.svc.cluster.local:8000
+          env:
+            - name: GRAFANA_URL
+              value: https://pytorchci.grafana.net
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-metrics-token
+                  key: token
+                  optional: true
+            - name: MCP_GRAFANA_SERVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-metrics-mcp-token
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+              ephemeral-storage: "256Mi"
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: grafana-metrics-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: grafana-metrics-mcp-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana-metrics-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: grafana-metrics-mcp-server
+spec:
+  type: ClusterIP
+  selector:
+    app: grafana-metrics-mcp-server
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana-osdc-logs-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: grafana-osdc-logs-mcp-server
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: grafana-osdc-logs-mcp-server
+  template:
+    metadata:
+      labels:
+        app: grafana-osdc-logs-mcp-server
+        osdc.io/module: agent-sandbox
+    spec:
+      serviceAccountName: grafana-mcp-server
+      automountServiceAccountToken: false
+      nodeSelector:
+        role: base-infrastructure
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-fleet
+                    operator: NotIn
+                    values: ["ai-sandbox"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: grafana-osdc-logs-mcp-server
+              matchLabelKeys:
+                - pod-template-hash
+      tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: server
+          image: grafana/mcp-grafana:2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d
+          args:
+            - --transport
+            - streamable-http
+            - --address
+            - ":8000"
+            - --enabled-tools
+            - search,dashboard,datasource,loki
+            - --disable-write
+            - --prometheus-guardrail-mode
+            - enforce
+            - --loki-guardrail-mode
+            - enforce
+            - --loki-guardrail-max-bytes
+            - "10737418240"
+            - --datasource-max-concurrent-queries
+            - "4"
+            - --log-tool-calls
+            - --usage-stats
+            - disabled
+            - --allowed-hosts
+            - grafana-osdc-logs-mcp-server.ai-sandbox.svc.cluster.local:8000
+          env:
+            - name: GRAFANA_URL
+              value: https://pytorchci.grafana.net
+            - name: GRAFANA_SERVICE_ACCOUNT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-osdc-logs-token
+                  key: token
+                  optional: true
+            - name: MCP_GRAFANA_SERVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-osdc-logs-mcp-token
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+              ephemeral-storage: "256Mi"
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: grafana-osdc-logs-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: grafana-osdc-logs-mcp-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana-osdc-logs-mcp-server
+  namespace: ai-sandbox
+  labels:
+    osdc.io/module: agent-sandbox
+    app: grafana-osdc-logs-mcp-server
+spec:
+  type: ClusterIP
+  selector:
+    app: grafana-osdc-logs-mcp-server
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000
+      targetPort: http
