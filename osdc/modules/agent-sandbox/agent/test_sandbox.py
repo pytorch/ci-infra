@@ -16,6 +16,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 
 import pytest
 import sandbox
@@ -71,6 +72,8 @@ def workspace(tmp_path, monkeypatch):
     """The pod's /workspace/repo and home directory, on this machine."""
     monkeypatch.setattr(sandbox, "REPO_DIR", str(tmp_path / "workspace" / "repo"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # A fetch that fails is retried; the tests that expect a failure should not sleep.
+    monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (0,))
     return tmp_path
 
 
@@ -196,6 +199,32 @@ class TestTrustedFiles:
                 "org/repo", str(dest), [{"path": ".agents/skills/pr-review", "to": "s"}], str(tmp_path / "h")
             )
 
+    def test_no_retry_sleeps_past_the_budget(self, origin, tmp_path, monkeypatch):
+        """A retry that could not start before TRUSTED_TIMEOUT_S is not waited for."""
+        clock = [0.0]
+
+        def no_sleep(seconds):
+            pytest.fail(f"slept {seconds}s past the budget")
+
+        # Only sandbox's view of time: subprocess sleeps through the real module.
+        monkeypatch.setattr(sandbox, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=no_sleep))
+        monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (20,))
+        dest = tmp_path / "checkout"
+        sandbox.clone_repo("org/repo", "pr", str(dest))
+        real_run, fetches = subprocess.run, []
+
+        def run(args, **kw):
+            if "fetch" in args:
+                fetches.append(kw["timeout"])
+                clock[0] = sandbox.TRUSTED_TIMEOUT_S - 3
+                raise subprocess.CalledProcessError(128, args, stderr="fatal: unable to access")
+            return real_run(args, **kw)
+
+        monkeypatch.setattr(sandbox.subprocess, "run", run)
+        with pytest.raises(subprocess.CalledProcessError):
+            sandbox.install_trusted_files("org/repo", str(dest), [{"path": "tool.txt", "to": "t"}], str(tmp_path / "h"))
+        assert fetches == [sandbox.CLONE_TIMEOUT_S]
+
     def test_a_private_repository_is_read_through_the_proxy(self, tmp_path, monkeypatch):
         repo = _git_repo(tmp_path / "origin" / "org" / "repo.git", ["skill.md"])
         _insteadof(
@@ -277,6 +306,53 @@ class TestCloneRepo:
     def test_missing_ref_raises(self, local_github, tmp_path):
         with pytest.raises(subprocess.CalledProcessError):
             sandbox.clone_repo("org/repo", "no-such-branch", str(tmp_path / "dest"))
+
+    def _fail_first_fetches(self, monkeypatch, n, fail):
+        """Make the first `n` fetches fail with `fail(args, kw)`; count every fetch."""
+        real_run, fetches = subprocess.run, []
+
+        def run(args, **kw):
+            if "fetch" in args:
+                fetches.append(args)
+                if len(fetches) <= n:
+                    fail(args, kw)
+            return real_run(args, **kw)
+
+        monkeypatch.setattr(sandbox.subprocess, "run", run)
+        return fetches
+
+    def test_a_failed_fetch_is_retried(self, local_github, tmp_path, monkeypatch):
+        """2026-12-18: GitHub refused connections for minutes, with good fetches between."""
+
+        def refused(args, kw):
+            raise subprocess.CalledProcessError(128, args, stderr="fatal: unable to access 'https://github.com/'")
+
+        fetches = self._fail_first_fetches(monkeypatch, 1, refused)
+        assert sandbox.clone_repo("org/repo", "main", str(tmp_path / "dest")) == 3
+        assert len(fetches) == 2
+
+    def test_the_last_error_is_raised_once_every_attempt_failed(self, local_github, tmp_path, monkeypatch):
+        monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (20,))
+        slept = []
+        monkeypatch.setattr(sandbox, "time", SimpleNamespace(monotonic=time.monotonic, sleep=slept.append))
+        fetches = self._fail_first_fetches(monkeypatch, 0, None)
+        with pytest.raises(subprocess.CalledProcessError) as caught:
+            sandbox.clone_repo("org/repo", "no-such-branch", str(tmp_path / "dest"))
+        assert "no-such-branch" in caught.value.stderr
+        assert len(fetches) == 2
+        assert slept == [20]
+
+    def test_a_fetch_killed_at_its_timeout_does_not_block_the_retry(self, local_github, tmp_path, monkeypatch):
+        """subprocess.run SIGKILLs git at the timeout, and git leaves shallow.lock behind:
+        the next fetch would fail with "File exists" (checked against a real kill)."""
+
+        def killed(args, kw):
+            (tmp_path / "dest" / ".git" / "shallow.lock").write_text("")
+            raise subprocess.TimeoutExpired(args, kw["timeout"])
+
+        fetches = self._fail_first_fetches(monkeypatch, 1, killed)
+        assert sandbox.clone_repo("org/repo", "main", str(tmp_path / "dest")) == 3
+        assert len(fetches) == 2
 
     def test_checks_out_a_pull_request_head_ref(self, local_github, tmp_path):
         """The ref a review needs, and the reason `git clone --branch` had to go: it
