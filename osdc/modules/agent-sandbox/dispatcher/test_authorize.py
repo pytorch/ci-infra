@@ -59,6 +59,90 @@ def test_a_pr_triggered_client_is_admitted_where_its_manifest_allows_it():
     assert grant.model == "us.anthropic.claude-opus-5-5"
 
 
+# pytorch's review_sandbox job: hardened-pr-review-run.yml on the default branch, started
+# by workflow_run. Each stage's arguments are representative of the job's (the same flags,
+# shorter values), not a copy: these tests check the manifest, not the caller.
+PYTORCH_REVIEW = claims(
+    repository="pytorch/pytorch",
+    repository_id="65600975",
+    workflow_ref="pytorch/pytorch/.github/workflows/hardened-pr-review-run.yml@refs/heads/main",
+    job_workflow_ref="pytorch/pytorch/.github/workflows/hardened-pr-review-run.yml@refs/heads/main",
+    event_name="workflow_run",
+)
+PYTORCH_REVIEW_STAGES = {
+    "a": (
+        "--effort", "high",
+        "--allowedTools", "Skill,Read(~/.claude/skills/pr-review/**),Glob(//home/sandbox/trusted/**),"
+        "Read(//home/sandbox/trusted/**/REVIEW.md),Read(//workspace/repo/**),Agent",
+        "--disallowedTools", "Bash,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,ScheduleWakeup",
+        "--max-turns", "60",
+        "--append-system-prompt", "## Offline\nThis review has no Bash, gh, git or network.",
+    ),
+    "b": (
+        "--effort", "medium",
+        "--allowedTools", "Read(//workspace/repo/**),Read(//workspace/inputs/stage-a-review.md)",
+        "--disallowedTools", "Bash,Agent,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,ScheduleWakeup",
+        "--max-turns", "30",
+        "--json-schema", '{"type":"object"}',
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("stage", sorted(PYTORCH_REVIEW_STAGES))
+def test_pytorchs_review_gets_its_skills_guides_and_denies(stage):
+    body = request(
+        manifest="pytorch-pr-review",
+        repo="pytorch/pytorch",
+        ref="8f93c6b1562c9190ae646141a03d7074a5c48361",
+        harness_args=PYTORCH_REVIEW_STAGES[stage],
+    )
+    grant = authorize_fn(PYTORCH_REVIEW, body, MANIFESTS)
+    assert grant.harness == "claude-code"
+    assert grant.model == "us.anthropic.claude-opus-5-5", "the caller passes no --model"
+    assert grant.trusted_checkout is True
+    assert {(f.path, f.to) for f in grant.trusted_files} == {
+        (".agents/skills/pr-review", ".claude/skills/pr-review"),
+        (".agents/skills/cuda-streams", ".claude/skills/cuda-streams"),
+    }
+    assert grant.harness_args[:2] == (
+        "--disallowedTools",
+        "Bash,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,ScheduleWakeup,Read(//proc/**),Read(~/.aws/**)",
+    )
+    assert grant.harness_args[2:] == PYTORCH_REVIEW_STAGES[stage]
+    assert grant.deadline_s == 2100
+    # The job publishes the review itself; the run only reads.
+    assert grant.effects == ()
+    assert grant.mcp_services == ()
+
+
+def test_pytorchs_review_manifest_admits_one_repo_trigger_workflow_and_runner_kind():
+    m = MANIFESTS["pytorch-pr-review"]
+    assert [(c.repository, c.repository_id, c.repository_owner_id) for c in m.clients] == [
+        ("pytorch/pytorch", "65600975", "21003710")
+    ]
+    assert m.triggers == {"workflow_run"}
+    assert m.workflows == {".github/workflows/hardened-pr-review-run.yml"}
+    assert m.runner_environments == {"self-hosted"}
+    assert m.sandbox_repos == ("pytorch/pytorch",)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"event_name": "pull_request"}, "not a trigger"),
+        ({"event_name": "pull_request_target"}, "not a trigger"),
+        ({"workflow_ref": "pytorch/pytorch/.github/workflows/lint.yml@refs/heads/main"}, "workflow is not listed"),
+        ({"repository": "pytorch/test-infra", "repository_id": "1"}, "not a client"),
+        # The workflow's other jobs with an OIDC token run on GitHub's runners.
+        ({"runner_environment": "github-hosted"}, "runner"),
+    ],
+)
+def test_pytorchs_review_manifest_admits_only_the_review_workflow_run(overrides, reason):
+    assert authorize_fn(PYTORCH_REVIEW, request(manifest="pytorch-pr-review"), MANIFESTS).caller == "pytorch/pytorch"
+    with pytest.raises(Denied, match=reason):
+        authorize_fn({**PYTORCH_REVIEW, **overrides}, request(manifest="pytorch-pr-review"), MANIFESTS)
+
+
 def test_the_grant_is_frozen():
     grant = authorize_fn(claims(), request(), MANIFESTS)
     with pytest.raises(dataclasses.FrozenInstanceError):
