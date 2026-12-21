@@ -73,7 +73,7 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "REPO_DIR", str(tmp_path / "workspace" / "repo"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     # A fetch that fails is retried; the tests that expect a failure should not sleep.
-    monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (0, 0))
+    monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (0,))
     return tmp_path
 
 
@@ -208,7 +208,7 @@ class TestTrustedFiles:
 
         # Only sandbox's view of time: subprocess sleeps through the real module.
         monkeypatch.setattr(sandbox, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=no_sleep))
-        monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (5, 20))
+        monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (20,))
         dest = tmp_path / "checkout"
         sandbox.clone_repo("org/repo", "pr", str(dest))
         real_run, fetches = subprocess.run, []
@@ -327,20 +327,20 @@ class TestCloneRepo:
         def refused(args, kw):
             raise subprocess.CalledProcessError(128, args, stderr="fatal: unable to access 'https://github.com/'")
 
-        fetches = self._fail_first_fetches(monkeypatch, 2, refused)
+        fetches = self._fail_first_fetches(monkeypatch, 1, refused)
         assert sandbox.clone_repo("org/repo", "main", str(tmp_path / "dest")) == 3
-        assert len(fetches) == 3
+        assert len(fetches) == 2
 
     def test_the_last_error_is_raised_once_every_attempt_failed(self, local_github, tmp_path, monkeypatch):
-        monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (5, 20))
+        monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (20,))
         slept = []
         monkeypatch.setattr(sandbox, "time", SimpleNamespace(monotonic=time.monotonic, sleep=slept.append))
         fetches = self._fail_first_fetches(monkeypatch, 0, None)
         with pytest.raises(subprocess.CalledProcessError) as caught:
             sandbox.clone_repo("org/repo", "no-such-branch", str(tmp_path / "dest"))
         assert "no-such-branch" in caught.value.stderr
-        assert len(fetches) == 3
-        assert slept == [5, 20]
+        assert len(fetches) == 2
+        assert slept == [20]
 
     def test_a_fetch_killed_at_its_timeout_does_not_block_the_retry(self, local_github, tmp_path, monkeypatch):
         """subprocess.run SIGKILLs git at the timeout, and git leaves shallow.lock behind:

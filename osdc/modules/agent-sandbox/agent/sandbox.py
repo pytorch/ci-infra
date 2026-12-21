@@ -51,8 +51,11 @@ MODEL_CALL_TIMEOUT_S = agent_loop.MAX_CALL_S
 GIT_STEP_TIMEOUT_S = 30
 # Sleeps between the attempts of a fetch. GitHub's errors come in bursts with good
 # fetches in between (2026-12-18: refused connections, curl 92 and stalls), and a task
-# that fetched once lost its whole run to one of them.
-FETCH_RETRY_DELAYS_S = (5, 20)
+# that fetched once lost its whole run to one of them. One retry, not more: the checkout
+# and base fetches have no budget of their own, and a fetch that stalls on every attempt
+# takes CLONE_TIMEOUT_S each. Two attempts (260s) leave a 900s task room to report the
+# git error before sandboxd stops it; three (385s) did not always.
+FETCH_RETRY_DELAYS_S = (20,)
 # The proxy's response is caller-influenced (the prompt is), so bound it.
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_ERROR_BODY_BYTES = 8 * 1024
