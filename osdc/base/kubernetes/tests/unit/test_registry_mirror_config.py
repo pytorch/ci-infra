@@ -8,8 +8,10 @@ the mitigation cannot remove one side of the gate without the other.
 
 from __future__ import annotations
 
+import os
 import select
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -69,9 +71,9 @@ def test_runs_on_the_same_nodes_as_tls_mitigation() -> None:
 
 
 @pytest.fixture
-def start_gate(tmp_path: Path) -> Iterator[Callable[[], subprocess.Popen[str]]]:
+def start_gate(tmp_path: Path) -> Iterator[Callable[[], subprocess.Popen[bytes]]]:
     """Run the real init command with the mirror script, marker and remover moved under tmp_path."""
-    procs: list[subprocess.Popen[str]] = []
+    procs: list[subprocess.Popen[bytes]] = []
     remover = tmp_path / "remover"
     remover.write_text('#!/bin/bash\necho "$*" >removed\n')
     remover.chmod(0o755)
@@ -83,8 +85,8 @@ def start_gate(tmp_path: Path) -> Iterator[Callable[[], subprocess.Popen[str]]]:
         .replace("sleep 2", "sleep 0.1")
     )
 
-    def start() -> subprocess.Popen[str]:
-        proc = subprocess.Popen(["bash", "-c", command], cwd=tmp_path, stdout=subprocess.PIPE, text=True)
+    def start() -> subprocess.Popen[bytes]:
+        proc = subprocess.Popen(["bash", "-c", command], cwd=tmp_path, stdout=subprocess.PIPE)
         procs.append(proc)
         return proc
 
@@ -92,23 +94,42 @@ def start_gate(tmp_path: Path) -> Iterator[Callable[[], subprocess.Popen[str]]]:
     for proc in procs:
         proc.kill()
         proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
+
+
+def _read_until(proc: subprocess.Popen[bytes], text: str, timeout: float = 10) -> str:
+    """Read the process's stdout until it holds text, failing at the deadline instead of blocking."""
+    assert proc.stdout is not None
+    out = b""
+    deadline = time.monotonic() + timeout
+    while text.encode() not in out:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"no {text!r} within {timeout}s; got {out!r}"
+        ready, _, _ = select.select([proc.stdout], [], [], remaining)
+        if ready:
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            assert chunk, f"stdout closed before {text!r}; got {out!r}"
+            out += chunk
+    return out.decode()
 
 
 @needs_gate
-def test_marker_present_removes_the_taint(tmp_path: Path, start_gate: Callable[[], subprocess.Popen[str]]) -> None:
+def test_marker_present_removes_the_taint(tmp_path: Path, start_gate: Callable[[], subprocess.Popen[bytes]]) -> None:
     (tmp_path / "verified").touch()
     assert start_gate().wait(timeout=10) == 0
     assert (tmp_path / "removed").read_text() == f"{TAINT}\n"
 
 
 @needs_gate
-def test_taint_stays_until_the_marker_appears(tmp_path: Path, start_gate: Callable[[], subprocess.Popen[str]]) -> None:
+def test_taint_stays_until_the_marker_appears(
+    tmp_path: Path, start_gate: Callable[[], subprocess.Popen[bytes]]
+) -> None:
     proc = start_gate()
-    assert proc.stdout is not None
-    ready, _, _ = select.select([proc.stdout], [], [], 10)
-    assert ready, "the wait printed nothing"
-    assert "Waiting 0s for tls-mitigation" in proc.stdout.readline()
-    assert proc.poll() is None
+    _read_until(proc, "Waiting 0s for tls-mitigation")
+    # Several 0.1s polls pass with no marker, and the taint stays.
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.wait(timeout=0.5)
     assert not (tmp_path / "removed").exists()
     (tmp_path / "verified").touch()
     assert proc.wait(timeout=10) == 0

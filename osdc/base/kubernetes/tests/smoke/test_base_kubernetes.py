@@ -1,5 +1,6 @@
 """Smoke tests for base Kubernetes resources (DaemonSets, StorageClass, nodes)."""
 
+import hashlib
 import json
 
 import pytest
@@ -101,11 +102,12 @@ class TestBaseDaemonSets:
         spec = by_name["registry-mirror-config"]["spec"]["template"]["spec"]
         (init,) = [c for c in spec["initContainers"] if c["name"] == "configure-mirrors"]
         args = init["args"][0]
-        assert marker in args, (
+        wait = f"until [ -f {marker} ]; do"
+        assert wait in args, (
             "registry-mirror-config removes its startup taint without waiting for tls-mitigation: "
             "apply base/kubernetes/registry-mirror-config.yaml from the same commit as tls-mitigation.yaml"
         )
-        assert args.index(marker) < args.index("taint_remover.py"), "the wait must come before the taint removal"
+        assert args.index(wait) < args.index("taint_remover.py"), "the wait must come before the taint removal"
         mounts = {m["name"]: m.get("mountPath") for m in init.get("volumeMounts", [])}
         assert mounts.get("tls-mitigation-marker") == "/run/osdc-tls-mitigation"
         # A tls-mitigation revision that never writes the marker would keep every new node tainted.
@@ -116,6 +118,12 @@ class TestBaseDaemonSets:
             "apply tls-mitigation.yaml and registry-mirror-config.yaml from one commit"
         )
         assert 'MARKER_FILE="${MARKER_DIR}/verified"' in disable_tls
+        assert ': >"$MARKER_FILE"' in disable_tls, "the live tls-mitigation script never creates the marker"
+        # The init container runs the script only when it matches this annotation.
+        annotations = by_name["tls-mitigation"]["spec"]["template"]["metadata"].get("annotations", {})
+        assert hashlib.sha256(disable_tls.encode()).hexdigest() == annotations.get(
+            "tls-mitigation.osdc.io/script-sha256"
+        ), "ConfigMap tls-mitigation-script and DaemonSet tls-mitigation differ: apply tls-mitigation.yaml whole"
 
 
 # ============================================================================

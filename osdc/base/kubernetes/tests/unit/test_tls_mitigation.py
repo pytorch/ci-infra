@@ -25,12 +25,13 @@ sys.path.insert(0, str(_OSDC / "scripts" / "python"))
 
 from daemonset_overhead import discover_daemonsets  # noqa: E402
 
+# The marker registry-mirror-config waits for, from the gate's permanent tests.
+from test_registry_mirror_config import MARKER  # noqa: E402
+
 KERNEL = "6.12.115-140.210.amzn2023.x86_64"
 OVERRIDE = "install tls /bin/false"
 TLS_KO = f"/lib/modules/{KERNEL}/kernel/net/tls/tls.ko"
 ANNOTATION = "tls-mitigation.osdc.io/script-sha256"
-# Read by registry-mirror-config before it removes its startup taint (test_registry_mirror_config.py).
-MARKER = "/run/osdc-tls-mitigation/verified"
 LSMOD_HEADER = "Module                  Size  Used by\n"
 NO_TLS_LSMOD = LSMOD_HEADER + "overlay               200704  12\n"
 
