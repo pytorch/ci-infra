@@ -1,0 +1,15 @@
+# A private clone in this module's integration test: `test-agent-sandbox` in
+# osdc/integration-tests/workflows/integration-test.yaml.tpl clones pytorch/ciforge under it,
+# so a task's signed grant is proven to get it through git-proxy. The built-in agent, which
+# has no tool that runs commands. Same client as osdc-integration-test.
+name: osdc-integration-test-private-clone
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch-canary
+      repository_id: "398371105"
+      repository_owner_id: "21003710"
+  triggers: [pull_request]
+  workflows: [.github/workflows/integration-test.yaml]
+sandbox:
+  repos: [pytorch/ciforge]

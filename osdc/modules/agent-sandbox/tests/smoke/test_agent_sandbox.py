@@ -377,6 +377,16 @@ class TestGitProxy:
                 "the dispatcher must not mount the git credential; only git-proxy may"
             )
 
+    def test_git_proxy_refuses_a_fetch_without_a_tasks_grant(self) -> None:
+        """Every fetch needs the fetching task's signed grant, so a fetch with none (here
+        from the proxy's own pod) is refused rather than served from the allowlist."""
+        url = "http://[::1]:8080/pytorch/ciforge.git/info/refs?service=git-upload-pack"
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            run_kubectl(
+                ["exec", "deploy/git-proxy", "--", "wget", "-q", "-O", "/dev/null", url], NAMESPACE, json_output=False
+            )
+        assert "403" in refused.value.stderr, f"expected a 403 from git-proxy; got {refused.value.stderr!r}"
+
 
 class TestPostrun:
     """The post-run service, which writes each finished task to the run-record bucket."""
