@@ -20,7 +20,7 @@ CALL = {
     "jsonrpc": "2.0",
     "id": 3,
     "method": "tools/call",
-    "params": {"name": "issue_read", "arguments": {"secret_arg": "XYZZY"}},
+    "params": {"name": "issue_read", "arguments": {"owner": "pytorch", "repo": "pytorch", "secret_arg": "XYZZY"}},
 }
 
 
@@ -466,6 +466,117 @@ def test_a_refused_batch_is_logged_and_not_counted(start, monkeypatch, capsys):
     lines = log_lines(capsys)  # written after the answer goes out, so wait for it
     assert [(line["task_id"], line["status"]) for line in lines] == [(TASK, 400)]
     assert gw.call()[0] == 200
+
+
+# --- Which repositories ------------------------------------------------------------------
+
+
+def github_call(tool, **arguments):
+    return {**CALL, "id": "call-7", "params": {"name": tool, "arguments": arguments}}
+
+
+def refusal(gw, body):
+    """The JSON-RPC error a call outside the grant gets, after checking nothing was sent."""
+    status, _, answer = gw.call(body=body)
+    assert status == 200
+    assert Upstream.seen == []
+    doc = json.loads(answer)
+    assert (doc["id"], doc["error"]["code"]) == (body["id"], -32602)
+    return doc["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        github_call("issue_read", method="get", owner="PyTorch", repo="pytorch", issue_number=1),
+        github_call("search_issues", owner="pytorch", repo="pytorch", query="cuda graph crash"),
+        github_call("search_pull_requests", owner="pytorch", repo="pytorch", query="is:open label:x"),
+        {**CALL, "method": "resources/read", "params": {"uri": "repo://pytorch/pytorch/contents/README.md"}},
+        {**CALL, "method": "resources/read", "params": {"uri": "ui://github/issue"}},
+        {**CALL, "method": "tools/list", "params": {}},
+    ],
+    ids=["tool", "search-issues", "search-prs", "repo-resource", "other-resource", "tools-list"],
+)
+def test_a_call_within_the_grants_repositories_is_forwarded(start, body):
+    gw = start()
+    assert gw.call(body=body)[0] == 200
+    assert [json.loads(sent) for _, _, _, sent in Upstream.seen] == [body]
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (github_call("issue_read", method="get", owner="triton-lang", repo="triton"), "triton-lang/triton is outside"),
+        (github_call("issue_read", method="get", issue_number=1), "must name one of this task's repositories"),
+        (github_call("issue_read", owner="pytorch", repo=["pytorch"]), "must name one of this task's repositories"),
+        (github_call("search_issues", query="cuda graph crash"), "must name one of this task's repositories"),
+        (github_call("search_issues", owner="pytorch", repo="pytorch", query="crash repo:a/b"), "leave repo:"),
+        (github_call("search_issues", owner="pytorch", repo="pytorch", query="(ORG:a crash)"), "leave repo:"),
+        (github_call("search_pull_requests", owner="pytorch", repo="pytorch", query="-user:a"), "leave repo:"),
+        (github_call("search_issues", owner="pytorch", repo="pytorch", query="cuda \u00e9repo:a/b"), "leave repo:"),
+        (github_call("search_issues", owner="pytorch", repo="pytorch", query="x OR kernel OR myfield.txt"), "field."),
+        (github_call("search_code", owner="pytorch", repo="pytorch", query="secret"), "only search_issues"),
+        (
+            {
+                **CALL,
+                "method": "completion/complete",
+                "params": {
+                    "ref": {"type": "ref/resource", "uri": "repo://{owner}/{repo}/refs/heads/{branch}/contents"},
+                    "argument": {"name": "branch", "value": ""},
+                    "context": {"arguments": {"owner": "torvalds", "repo": "linux"}},
+                },
+            },
+            "completions are not served",
+        ),
+        (
+            {**CALL, "method": "resources/read", "params": {"uri": "repo://torvalds/linux/contents/README"}},
+            "outside this task's repositories",
+        ),
+        (
+            {**CALL, "method": "resources/read", "params": {"uri": "repo://pytorch/pytorch-evil/contents/x"}},
+            "outside this task's repositories",
+        ),
+    ],
+    ids=[
+        "other-repo",
+        "no-repo",
+        "repo-not-a-string",
+        "unscoped-search",
+        "repo-qualifier",
+        "org-qualifier",
+        "user-qualifier",
+        "non-ascii-before-qualifier",
+        "advanced-search",
+        "search-ignoring-repo",
+        "completion",
+        "other-repo-resource",
+        "prefix-of-a-repo-resource",
+    ],
+)
+def test_a_call_past_the_grants_repositories_is_refused(start, body, reason):
+    gw = start()
+    assert reason in refusal(gw, body)
+
+
+def test_a_refusal_is_logged_and_not_counted(start, monkeypatch, capsys):
+    monkeypatch.setattr(gateway, "MCP_CALL_CAP", 1)
+    gw = start()
+    capsys.readouterr()
+    refusal(gw, github_call("issue_read", owner="triton-lang", repo="triton"))
+    ((line,),) = [log_lines(capsys)]
+    assert {k: line[k] for k in ("tool", "status", "outcome")} == {
+        "tool": "issue_read",
+        "status": 200,
+        "outcome": "outside the grant",
+    }
+    assert gw.call()[0] == 200
+
+
+def test_another_service_is_not_held_to_repositories(start):
+    gw = start()
+    body = github_call("query", sql="SELECT 1")
+    assert gw.call("/grafana/mcp", body=body, token=grant({"grafana": {}}))[0] == 200
+    assert len(Upstream.seen) == 1
 
 
 def test_oversized_body_is_413(start):
