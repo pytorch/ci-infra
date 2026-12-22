@@ -1,6 +1,6 @@
 """Unit tests for the Harbor image build steps of the deploy.sh scripts that
-build their own image: base/node-compactor, base/kubernetes/image-cache-janitor
-and modules/zombie-cleanup.
+build their own image: base/node-compactor, base/kubernetes/image-cache-janitor,
+modules/zombie-cleanup and modules/harbor-cache-recovery.
 
 Each test copies the component into a throwaway upstream tree (real
 harbor-image.sh, stubbed kubectl-apply.sh and mise-activate.sh) and runs the
@@ -53,6 +53,18 @@ find "$DIR/docker" "$DIR/scripts/python" \\
 find "$DIR/docker" "$DIR/scripts/python" \\
   \\( -name '*.py' -o -name 'Dockerfile' -o -name 'pyproject.toml' \\) \\
   ! -name 'test_*' ! -name 'conftest.py' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
+""",
+    },
+    "harbor-cache-recovery": {
+        "path": "modules/harbor-cache-recovery",
+        "args": ["test-cluster", "test-cluster-name", "us-east-1"],
+        "applies": 2,
+        "per_arch": False,
+        "hashes_sources": True,
+        "legacy_tag": """\
+find "$DIR/docker" "$DIR/scripts/python" \\
+  \\( -name '*.py' -o -name 'Dockerfile' -o -name 'pyproject.toml' \\) \\
+  ! -name 'test_*' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
 """,
     },
 }

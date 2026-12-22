@@ -20,6 +20,8 @@ UPSTREAM_ROOT="${OSDC_UPSTREAM:-$REPO_ROOT}"
 source "$UPSTREAM_ROOT/scripts/mise-activate.sh"
 # shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/kubectl-apply.sh"
+# shellcheck source=/dev/null
+source "$UPSTREAM_ROOT/scripts/harbor-image.sh"
 
 CFG="$UPSTREAM_ROOT/scripts/cluster-config.py"
 
@@ -52,7 +54,7 @@ HARBOR_URL=$(uv run "$CFG" "$CLUSTER" harbor_cache_recovery.harbor_url "http://h
 # --- Compute content-based image tag ---
 TAG=$(find "$MODULE_DIR/docker" "$MODULE_DIR/scripts/python" \
   \( -name '*.py' -o -name 'Dockerfile' -o -name 'pyproject.toml' \) \
-  ! -name 'test_*' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12)
+  ! -name 'test_*' -print0 | hash_files_content)
 
 IMAGE="harbor:30002/osdc/harbor-cache-recovery"
 
@@ -99,8 +101,13 @@ fi
 
 # --- Build + push only if image doesn't already exist ---
 crane auth login localhost:8081 -u admin -p "$HARBOR_ADMIN_PW" --insecure
-if crane manifest "localhost:8081/osdc/harbor-cache-recovery:${TAG}" --insecure >/dev/null 2>&1; then
+IMAGE_RC=0
+harbor_image_exists "localhost:8081/osdc/harbor-cache-recovery:${TAG}" || IMAGE_RC=$?
+if ((IMAGE_RC == 0)); then
   echo "  Image osdc/harbor-cache-recovery:${TAG} already exists — skipping build."
+elif ((IMAGE_RC != 1)); then
+  echo "ERROR: could not check whether osdc/harbor-cache-recovery:${TAG} exists in Harbor; not rebuilding it." >&2
+  exit 1
 else
   echo "Building harbor-cache-recovery image (tag: ${TAG})..."
   BUILD_CONTEXT=$(mktemp -d)
