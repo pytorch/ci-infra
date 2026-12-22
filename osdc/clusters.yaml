@@ -350,6 +350,8 @@ clusters:
         - osdc_gha_prod
     base:
       vpc_cidr: "10.4.0.0/16"
+      nat_gateway_mode: regional
+      nat_gateway_retain_previous: true  # keeps the zonal NATs until the cutover is verified
     node_compactor:
       min_node_age_seconds: 300
     buildkit:
@@ -408,6 +410,8 @@ clusters:
         - osdc_gha_prod
     base:
       vpc_cidr: "10.4.0.0/16"
+      nat_gateway_mode: regional
+      nat_gateway_retain_previous: true  # keeps the zonal NATs until the cutover is verified
     harbor:
       ecr_pullthrough: true
     node_compactor:
