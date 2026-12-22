@@ -7,6 +7,11 @@ it to the task as SANDBOX_MCP_TOKEN. The task's harness sends it to the gateway 
 call. It opens nothing but the gateway, only from that pod's IP, only for that grant, and
 only until it expires.
 
+A task that clones a private repository (kube.PRIVATE_REPOS) gets the repository in the
+same grant as `git_repo`, and its fetches present the grant to git-proxy, which has the
+gateway check it the same way (mcp-gateway/gateway.py, /git-grant). Such a grant may name
+no services.
+
 Format: `v1.<payload>.<signature>`, base64url without padding; the payload is the grant as
 JSON, the signature HMAC-SHA256 over `v1.<payload>`.
 """
@@ -51,13 +56,15 @@ def _service(s) -> dict:
     return grant
 
 
-def sign(task_id: str, pod_ip: str, services: tuple, expires_at: int) -> str:
-    """The signed grant for a task's MCP services. GrantError without a key."""
+def sign(task_id: str, pod_ip: str, services: tuple, expires_at: int, git_repo: str = "") -> str:
+    """The signed grant for a task's MCP services and private clone. GrantError without a key."""
     doc = {
         "task_id": task_id,
         "pod_ip": pod_ip,
         "services": {s.name: _service(s) for s in services},
         "expires_at": expires_at,
     }
+    if git_repo:
+        doc["git_repo"] = git_repo
     signed = f"{VERSION}.{_b64(json.dumps(doc, separators=(',', ':')).encode())}"
     return f"{signed}.{_b64(hmac.new(_key(), signed.encode(), hashlib.sha256).digest())}"

@@ -81,3 +81,9 @@ def test_the_gateway_verifies_a_clickhouse_grant(key_file):
     token = mcp_grant.sign("abc123abc123", "fd00::42", (service,), 2_000)
     grant = gateway_grants.verify(token, [KEY.encode()], "fd00::42", now=1_000)
     assert grant.services == {"clickhouse": gateway_grants.ServiceGrant(tables=("default.*", "ci.*"))}
+
+
+def test_a_private_clone_grant_names_its_repository_and_may_name_no_services(key_file):
+    token = mcp_grant.sign("abc123abc123", "fd00::42", (), 2_000, "pytorch/ciforge")
+    grant = gateway_grants.verify(token, [KEY.encode()], "fd00::42", now=1_000)
+    assert (grant.services, grant.git_repo) == ({}, "pytorch/ciforge")

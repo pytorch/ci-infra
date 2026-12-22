@@ -13,8 +13,10 @@ and forwards the call to the service's URL. A GitHub call must stay within the g
 repositories (_outside_repos): the token can read any public one.
 
 `GET /<service>/check` answers whether the service's credential can be had for the grant
-(204, or the reason), so a task finds out before its harness runs. One listener, :8080,
-reachable from task pods only (NetworkPolicy mcp-gateway-ingress).
+(204, or the reason), so a task finds out before its harness runs. `GET /git-grant` is
+git-proxy's check before it fetches a private repository: 204 when the grant it forwards
+names that repository and is the fetching pod's own. One listener, :8080, reachable from
+task pods and git-proxy only (NetworkPolicy mcp-gateway-ingress).
 
 Each call is logged as one JSON line (task, service, JSON-RPC method, tool, status,
 outcome, duration; never results, and no arguments but a query's, LOGGED_SQL),
@@ -91,6 +93,8 @@ REQUEST_DEADLINE_S = 60
 MAX_CONNECTIONS = int(os.environ.get("MAX_CONNECTIONS", "256"))
 MAX_CONNECTIONS_PER_ADDRESS = int(os.environ.get("MAX_CONNECTIONS_PER_ADDRESS", "32"))
 SERVICE_PATH_RE = re.compile(r"/([a-z][a-z0-9_-]{0,31})/(mcp|check)")
+# The repository in the URI of a fetch git-proxy is asked to allow.
+GIT_URI_RE = re.compile(r"/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\.git/")
 # Request headers a task may send through: the protocol's own. Everything else (an
 # Authorization, X-MCP-* narrowing, cookies) is dropped, so nothing can widen a grant.
 # Mcp-Method, Mcp-Name and Mcp-Param-* are required from MCP 2026-07-28 on; the server
@@ -277,7 +281,21 @@ class McpHandler(BaseHTTPRequestHandler):
         self._proxy()
 
     def do_GET(self) -> None:
+        if self.path == "/git-grant":
+            self._git_grant()
+            return
         self._proxy()
+
+    def _git_grant(self) -> None:
+        """git-proxy's auth_request for one fetch: 204 when the grant it forwards is the
+        fetching pod's own, unexpired, and names the repository being fetched; else 403.
+        git-proxy sets all three headers, so a caller's own copies do not reach here."""
+        task = verify(
+            self.headers.get("X-Sandbox-Grant", "").strip(), _keys(), self.headers.get("X-Sandbox-Source", "")
+        )
+        m = GIT_URI_RE.match(self.headers.get("X-Original-URI", ""))
+        allowed = task is not None and task.git_repo and m is not None and m.group(1).lower() == task.git_repo.lower()
+        self._answer(204 if allowed else 403)
 
     def do_DELETE(self) -> None:
         self._proxy()
