@@ -36,7 +36,6 @@ locals {
         for idx in range(var.nat_eips_per_az) : {
           key = format("%s-%02d", az, idx)
           az  = az
-          idx = idx
         }
       ]
     ]) : pair.key => pair

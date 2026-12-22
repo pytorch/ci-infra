@@ -226,7 +226,11 @@ class TestVPCNatGateway:
                     {
                         "name": "probe",
                         "image": PROBE_IMAGE,
-                        "command": ["/bin/sh", "-c", f"wget -q -T 15 -O - '{PROBE_URL}' | head -c 256"],
+                        "command": [
+                            "/bin/sh",
+                            "-c",
+                            f"wget -q -T 15 -O /tmp/refs '{PROBE_URL}' && head -c 256 /tmp/refs",
+                        ],
                         "resources": {
                             "requests": {"cpu": "50m", "memory": "32Mi"},
                             "limits": {"cpu": "200m", "memory": "64Mi"},
@@ -255,7 +259,9 @@ class TestVPCNatGateway:
                 env=_proxy_bypass_env(),
             )
         assert phase == "Succeeded", f"GitHub egress probe {name} ended in phase {phase!r}. logs: {logs!r}"
-        assert "git-upload-pack" in logs, f"No git-upload-pack ref advertisement from {PROBE_URL}. logs: {logs!r}"
+        assert "# service=git-upload-pack" in logs, (
+            f"No git-upload-pack ref advertisement from {PROBE_URL}. logs: {logs!r}"
+        )
 
     @staticmethod
     def _await_probe(name: str) -> tuple[str, str]:
