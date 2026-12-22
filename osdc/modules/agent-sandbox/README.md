@@ -67,7 +67,10 @@ action retries.
 
 ## Endpoints
 
-- `GET /healthz` → `{"status":"ok","in_flight":int,"capacity":int}`
+- `GET /healthz` → `{"status":"ok","in_flight":int,"capacity":int,"draining":bool,"generation":str}`.
+  Each replica reads `sandbox-drain` from a projected ConfigMap. During maintenance it
+  reports zero capacity and returns 429 for new tasks without cancelling admitted work.
+  A missing or malformed projection blocks admission and returns 503 on the probe.
 - `POST /run` body `{"manifest"?,"repo"?,"ref"?,"pr"?,"base"?,"task"?,"task_file"?,"wait"?}` → an
   envelope the dispatcher builds,
   `{"task_id":str,"state":"done","errors":{…},"effects"?:[…],"inputs":[…],"outputs":[…],"result":{…}}`.

@@ -5,8 +5,8 @@ lifecycle above it can be read without knowing how a claim is spelled, and this 
 be reviewed as one thing — the security boundary for every task pod.
 
 Access is stdlib urllib against the in-cluster API with the projected SA token, the same
-shape as base/kubernetes/node-taint-remover. RBAC is namespaced to sandboxclaims in
-ai-sandbox.
+shape as base/kubernetes/node-taint-remover. RBAC covers namespaced sandboxclaims and a
+startup GET of the sandbox-drain ConfigMap in ai-sandbox.
 
 A task's pod comes from its size's SandboxTemplate, `sandbox-<size>` (rendered from defs/ by
 scripts/generate_sizes.py); a claim only names that size's warm pool and an expiry, and the

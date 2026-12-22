@@ -35,11 +35,13 @@ import os
 
 import http_api
 import kube
+import tasks
 
 PORT = int(os.environ.get("PORT", "8080"))
 
 
 def main() -> None:
+    tasks.check_drain_mount()
     loaded = http_api.manifests()
     server = http_api.HTTPServerV6(("::", PORT), http_api.Handler)
     print(
