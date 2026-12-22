@@ -487,10 +487,8 @@ clusters:
       - logging
 
   meta-prod-aws-uw2:
-    # us-west-2 Meta prod: the shared CPU, GPU (nodepools) and BuildKit fleets, but no
-    # H100/B200 capacity reservation, so no nodepools-h100/-b200 or their runner modules.
-    # Same mt-* labels as the other prod clusters in its own runner group, so GitHub routes
-    # jobs to whichever cluster has capacity (docs/prod-cluster-ha-us-west-1.md).
+    # Shared CPU, GPU and BuildKit fleets, no H100/B200 reservation (no nodepools-h100/-b200).
+    # Same mt-* labels in its own runner group (docs/prod-cluster-ha-us-west-1.md).
     cluster_name: meta-prod-aws-uw2
     region: us-west-2
     state_bucket: ciforge-tfstate-meta-prod-aws-uw2
@@ -567,6 +565,8 @@ clusters:
       # EKS cluster and base node group AZs. The last two add g6 capacity for
       # Karpenter nodes; use1-az3 is skipped because it offers no g6. At most 6.
       availability_zones: [use1-az6, use1-az1, use1-az2, use1-az4, use1-az5]
+      nat_gateway_mode: regional
+      nat_gateway_retain_previous: true  # keeps the zonal NATs until the cutover is verified
     node_compactor:
       min_node_age_seconds: 300
     arc-runners:

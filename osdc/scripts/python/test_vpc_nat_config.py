@@ -29,7 +29,7 @@ cluster_config = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cluster_config)
 
 NAT_VARIABLES = ("nat_gateway_mode", "nat_eips_per_az", "nat_gateway_retain_previous")
-REGIONAL_CLUSTERS = {"meta-prod-aws-ue1", "meta-prod-aws-ue2", "meta-prod-aws-uw2"}
+REGIONAL_CLUSTERS = {"lf-prod-aws-ue1", "meta-prod-aws-ue1", "meta-prod-aws-ue2", "meta-prod-aws-uw2"}
 
 
 def _nat_tfvars(capsys, base: dict, defaults: dict | None = None) -> dict[str, str]:
