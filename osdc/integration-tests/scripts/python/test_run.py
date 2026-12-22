@@ -2080,13 +2080,13 @@ class TestMain:
         assert mock_prepare.call_args.kwargs["canary_repo"] == CANARY_REPO
 
 
-# ── region-gated GPU blocks (hf-cache large-read on L4/g6) ─────────────────
+# ── region-gated GPU blocks (hf-cache large-read on A10G/g5) ─────────────────
 
 
 @pytest.fixture
 def hf_cache_template(tmp_path):
     """Template with an HF_CACHE block whose large-read job is nested in a
-    region-gated HF_CACHE_GPU block, plus a g6 fleet def excluded in us-west-1."""
+    region-gated HF_CACHE_GPU block, plus a g5 fleet def excluded in us-west-1."""
     upstream = tmp_path / "upstream"
     wf_dir = upstream / "integration-tests" / "workflows"
     wf_dir.mkdir(parents=True)
@@ -2101,7 +2101,7 @@ def hf_cache_template(tmp_path):
         "      - run: echo cpu\n"
         "  # BEGIN_HF_CACHE_GPU\n"
         "  hf-cache-gpu-job:\n"
-        '    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86aavx2-29-113-l4"] }\n'
+        '    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86aavx2-11-41-a10g"] }\n'
         "    steps:\n"
         "      - run: echo gpu\n"
         "  # END_HF_CACHE_GPU\n"
@@ -2110,7 +2110,7 @@ def hf_cache_template(tmp_path):
     (wf_dir / "integration-test.yaml.tpl").write_text(template)
     defs_dir = upstream / "modules" / "nodepools" / "defs"
     defs_dir.mkdir(parents=True)
-    (defs_dir / "g6.yaml").write_text("fleet:\n  name: g6\n  exclude_regions:\n    - us-west-1\n")
+    (defs_dir / "g5.yaml").write_text("fleet:\n  name: g5\n  exclude_regions:\n    - us-west-1\n")
     return upstream
 
 
@@ -2138,10 +2138,10 @@ class TestRegionGatedHfCacheGpu:
             cluster_modules=["arc-runners", "hf-cache"],
             region="us-west-1",
         )
-        # CPU job survives; the L4 job (and its runner label) is gone.
+        # CPU job survives; the A10G job (and its runner label) is gone.
         assert "hf-cache-cpu-job" in result
         assert "hf-cache-gpu-job" not in result
-        assert "l-x86aavx2-29-113-l4" not in result
+        assert "l-x86aavx2-11-41-a10g" not in result
         assert "BEGIN_" not in result
         assert "END_" not in result
 
@@ -2172,7 +2172,7 @@ class TestRegionGatedHfCacheGpu:
 
 class TestRegionExcludedBlocks:
     def test_excluded_region_returns_tag(self, hf_cache_template):
-        assert region_excluded_blocks(hf_cache_template, "us-west-1") == {"HF_CACHE_GPU"}
+        assert region_excluded_blocks(hf_cache_template, "us-west-1") == {"HF_CACHE_GPU", "OOM_KILL_GPU"}
 
     def test_available_region_returns_empty(self, hf_cache_template):
         assert region_excluded_blocks(hf_cache_template, "us-east-2") == set()
