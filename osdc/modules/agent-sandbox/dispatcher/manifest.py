@@ -121,6 +121,11 @@ DELEGATION_TRIGGERS = frozenset({"push", "workflow_dispatch", "schedule", "issue
 # A delegating manifest has no sandbox, model or capabilities of its own: the pinned file
 # supplies them, so a region here would be one nobody applies.
 DELEGATION_KEYS = {"name", "owner", "clients", "delegate"}
+# delegate.denied_ref_prefixes: git refs a run may not read a pinned manifest from, for a
+# ref a bot creates at a commit nobody with write access chose (pytorch's ciflow/* tags).
+# A workflow on such a ref could dispatch another at it with GITHUB_TOKEN. Only that direct
+# route: it could also dispatch at a branch it creates (README).
+REF_PREFIX_RE = re.compile(r"refs/.+")
 
 
 class ManifestError(ValueError):
@@ -253,6 +258,7 @@ class Delegation:
     path: str
     # The MCP services a pinned file may grant (delegate.mcp_services); none by default.
     mcp_services: frozenset[str] = frozenset()
+    denied_ref_prefixes: tuple[str, ...] = ()
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -473,10 +479,15 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             raise ManifestError(
                 f"{name}.clients.triggers: a delegating manifest admits only {sorted(DELEGATION_TRIGGERS)}"
             )
-        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path", "mcp_services"}, {"path"})
+        delegate = _mapping(
+            top["delegate"], f"{name}.delegate", {"path", "mcp_services", "denied_ref_prefixes"}, {"path"}
+        )
         mcp_services = _string_list(delegate.get("mcp_services", []), f"{name}.delegate.mcp_services", allow_empty=True)
         if unknown := sorted(set(mcp_services) - MCP_SERVICES.keys()):
             raise ManifestError(f"{name}.delegate.mcp_services: unknown services {unknown}")
+        denied = _string_list(
+            delegate.get("denied_ref_prefixes", []), f"{name}.delegate.denied_ref_prefixes", REF_PREFIX_RE, True
+        )
         return Delegation(
             name=name,
             owner=_string(top["owner"], f"{name}.owner"),
@@ -486,6 +497,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             runner_environments=runners,
             path=_string(delegate["path"], f"{name}.delegate.path", TRUSTED_PATH_RE),
             mcp_services=frozenset(mcp_services),
+            denied_ref_prefixes=tuple(denied),
         )
 
     model = ""

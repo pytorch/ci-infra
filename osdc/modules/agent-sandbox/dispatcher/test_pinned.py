@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import datetime
 import json
 import re
@@ -161,7 +162,45 @@ def test_a_delegation_takes_only_a_path():
         manifest.parse(document, "example")
 
 
+def test_a_delegation_may_deny_ref_prefixes():
+    document = copy.deepcopy(DELEGATION)
+    document["delegate"]["denied_ref_prefixes"] = ["refs/tags/ciflow/"]
+    assert manifest.parse(document, "example").denied_ref_prefixes == ("refs/tags/ciflow/",)
+
+
+def test_a_denied_ref_prefix_must_be_a_full_ref():
+    document = copy.deepcopy(DELEGATION)
+    document["delegate"]["denied_ref_prefixes"] = ["tags/ciflow/"]
+    with pytest.raises(manifest.ManifestError, match="denied_ref_prefixes"):
+        manifest.parse(document, "example")
+
+
+def test_the_pytorch_delegation_denies_ciflow_tags():
+    assert MANIFESTS["pytorch-pinned"].denied_ref_prefixes == ("refs/tags/ciflow/",)
+
+
 # --- authorization through a delegation --------------------------------------------------
+
+
+@pytest.fixture
+def ciflow_denied(monkeypatch):
+    delegation = dataclasses.replace(MANIFESTS["ciforge-pinned"], denied_ref_prefixes=("refs/tags/ciflow/",))
+    monkeypatch.setitem(MANIFESTS, "ciforge-pinned", delegation)
+
+
+@pytest.mark.parametrize("ref", ["refs/tags/ciflow/trunk/123", None])
+def test_a_denied_ref_is_refused_before_any_read(ciflow_denied, ref):
+    repo = Repo()
+    claims = {**PINNED_CLAIMS, "ref": ref}
+    if ref is None:
+        del claims["ref"]
+    with pytest.raises(Denied, match="does not read a pinned manifest from ref"):
+        run(repo, claims=claims)
+    assert repo.reads == []
+
+
+def test_a_ref_outside_the_denied_prefixes_is_read(ciflow_denied):
+    assert run(claims={**PINNED_CLAIMS, "ref": "refs/heads/main"}).manifest_sha == SHA
 
 
 def test_a_pinned_manifest_grants_what_it_says():
