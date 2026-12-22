@@ -79,19 +79,7 @@ fi
 
 # Helm does not update CRDs on `helm upgrade` — only on initial install.
 # CRDs are in a separate chart (karpenter-crd), not the main karpenter chart.
-# On first migration, existing CRDs owned by the `karpenter` release must be
-# relabeled so `karpenter-crd` can adopt them.
-KARPENTER_CRDS=$(kubectl get crds -o name 2>/dev/null \
-  | grep -E "karpenter\.(sh|k8s\.aws)" || true)
-if [ -n "$KARPENTER_CRDS" ]; then
-  for crd in $KARPENTER_CRDS; do
-    kubectl label "$crd" app.kubernetes.io/managed-by=Helm --overwrite
-    kubectl annotate "$crd" \
-      meta.helm.sh/release-name=karpenter-crd \
-      meta.helm.sh/release-namespace=karpenter --overwrite
-  done
-fi
-
+#
 # Skip the CRD chart when it's already deployed at this version, unless
 # HELM_FORCE_UPGRADE=1. A failed release isn't listed by --deployed, so it
 # gets re-applied.
@@ -100,6 +88,20 @@ INSTALLED_CRD_CHART=$(helm list -n karpenter --filter '^karpenter-crd$' --deploy
 if [[ "${HELM_FORCE_UPGRADE:-}" != "1" && "$INSTALLED_CRD_CHART" == "karpenter-crd-${KARPENTER_VERSION}" ]]; then
   echo "Karpenter CRDs already at v${KARPENTER_VERSION}. Skipping."
 else
+  # Existing CRDs not yet owned by the `karpenter-crd` release (e.g. installed
+  # by the `karpenter` chart) must carry its Helm ownership metadata, or the
+  # install below refuses to adopt them.
+  KARPENTER_CRDS=$(kubectl get crds -o name 2>/dev/null \
+    | grep -E "karpenter\.(sh|k8s\.aws)" || true)
+  if [ -n "$KARPENTER_CRDS" ]; then
+    for crd in $KARPENTER_CRDS; do
+      kubectl label "$crd" app.kubernetes.io/managed-by=Helm --overwrite
+      kubectl annotate "$crd" \
+        meta.helm.sh/release-name=karpenter-crd \
+        meta.helm.sh/release-namespace=karpenter --overwrite
+    done
+  fi
+
   echo "Updating Karpenter CRDs to v${KARPENTER_VERSION}..."
   helm upgrade --install karpenter-crd \
     "oci://public.ecr.aws/karpenter/karpenter-crd" \
