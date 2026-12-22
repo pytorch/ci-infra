@@ -308,6 +308,7 @@ deploy-base cluster:
     source "{{UPSTREAM}}/scripts/mise-activate.sh"
     source "{{UPSTREAM}}/scripts/state-config.sh"
     : "${STATE_REGION:?state-config.sh did not export STATE_REGION}"
+    source "{{UPSTREAM}}/scripts/kubectl-apply.sh"
     export OSDC_ROOT="{{ROOT}}"
     export OSDC_UPSTREAM="{{UPSTREAM}}"
     export CLUSTERS_YAML="{{CLUSTERS_YAML}}"
@@ -391,7 +392,7 @@ deploy-base cluster:
 
     echo ""
     echo "━━━ BASE: Kubernetes resources ━━━"
-    kubectl apply -k {{UPSTREAM}}/base/kubernetes/
+    kubectl_apply_if_changed -k {{UPSTREAM}}/base/kubernetes/
 
     echo ""
     echo "━━━ BASE: Deploy node-taint-remover shared library ━━━"
@@ -432,6 +433,7 @@ deploy-module cluster module force="":
     source "{{UPSTREAM}}/scripts/mise-activate.sh"
     source "{{UPSTREAM}}/scripts/state-config.sh"
     : "${STATE_REGION:?state-config.sh did not export STATE_REGION}"
+    source "{{UPSTREAM}}/scripts/kubectl-apply.sh"
     export OSDC_ROOT="{{ROOT}}"
     export OSDC_UPSTREAM="{{UPSTREAM}}"
     export CLUSTERS_YAML="{{CLUSTERS_YAML}}"
@@ -515,7 +517,7 @@ deploy-module cluster module force="":
     # Phase 2: Kubernetes resources (if module has them)
     if [[ -f "$MODULE_DIR/kubernetes/kustomization.yaml" ]]; then
         echo "  Applying kubernetes resources for $MODULE..."
-        kubectl apply -k "$MODULE_DIR/kubernetes/"
+        kubectl_apply_if_changed -k "$MODULE_DIR/kubernetes/"
     fi
 
     # Phase 3: Module-specific deploy script (if exists)

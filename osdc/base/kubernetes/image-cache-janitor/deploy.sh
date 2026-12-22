@@ -17,6 +17,8 @@ UPSTREAM_ROOT="${OSDC_UPSTREAM:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 source "$UPSTREAM_ROOT/scripts/kubectl-apply.sh"
 # shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/mise-activate.sh"
+# shellcheck source=/dev/null
+source "$UPSTREAM_ROOT/scripts/harbor-image.sh"
 
 JANITOR_DIR="$SCRIPT_DIR"
 
@@ -77,11 +79,32 @@ fi
 
 # --- Build + push only if image doesn't already exist ---
 crane auth login localhost:8081 -u admin -p "$HARBOR_ADMIN_PW" --insecure
-if crane manifest "localhost:8081/osdc/image-cache-janitor:${TAG}" --insecure >/dev/null 2>&1; then
+IMAGE_RC=0
+harbor_image_exists "localhost:8081/osdc/image-cache-janitor:${TAG}" || IMAGE_RC=$?
+if ((IMAGE_RC == 0)); then
   echo "  Image osdc/image-cache-janitor:${TAG} already exists — skipping build."
+elif ((IMAGE_RC != 1)); then
+  echo "ERROR: could not check whether osdc/image-cache-janitor:${TAG} exists in Harbor; not rebuilding it." >&2
+  exit 1
 else
-  # Build for both amd64 and arm64 (DaemonSet runs on Graviton + Intel nodes)
+  # Build for both amd64 and arm64 (DaemonSet runs on Graviton + Intel nodes).
+  # Every arch is looked up before anything is built, so a lookup error
+  # fails the deploy without a partial build.
+  MISSING_ARCHES=()
   for ARCH in amd64 arm64; do
+    ARCH_RC=0
+    harbor_image_exists "localhost:8081/osdc/image-cache-janitor:${TAG}-${ARCH}" || ARCH_RC=$?
+    if ((ARCH_RC == 0)); then
+      echo "  Image osdc/image-cache-janitor:${TAG}-${ARCH} already exists — reusing it."
+    elif ((ARCH_RC == 1)); then
+      MISSING_ARCHES+=("$ARCH")
+    else
+      echo "ERROR: could not check whether osdc/image-cache-janitor:${TAG}-${ARCH} exists in Harbor; not rebuilding it." >&2
+      exit 1
+    fi
+  done
+
+  for ARCH in ${MISSING_ARCHES[@]+"${MISSING_ARCHES[@]}"}; do
     echo "Building image-cache-janitor image (tag: ${TAG}-${ARCH})..."
     docker build --platform "linux/${ARCH}" \
       -t "image-cache-janitor:${TAG}-${ARCH}" \
