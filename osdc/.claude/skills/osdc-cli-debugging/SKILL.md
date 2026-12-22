@@ -47,20 +47,7 @@ just kubeconfig <cluster>
 
 The just recipe reads `clusters.yaml` to resolve the cluster name and region automatically and delegates to `scripts/kubeconfig-lock.sh` (which serializes concurrent kubeconfig writes via a file lock). It aliases the kubectl context to the **cluster_name** (e.g. `pytorch-arc-cbr-production`, `meta-prod-aws-ue1`, `meta-staging-aws-ue1`) — there is no `eks-...` prefix. Switch contexts with `kubectl config use-context <cluster_name>` or scope a single call with `kubectl --context <cluster_name> ...`. Running `aws eks update-kubeconfig` by hand risks wrong cluster name, wrong region, or wrong kubeconfig context.
 
-**Exception: view-only credentials.** When your AWS credentials are a role in the cluster's `access_config.cluster_viewer_role_names` (e.g. `SSOViewOnly` on the Meta clusters), write a separate kubeconfig instead of touching the default one, taking `cluster_name` and `region` from `clusters.yaml`:
-
-```bash
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_DEFAULT_PROFILE
-VIEWER_KUBECONFIG="$(mktemp -d)/kubeconfig"
-aws --profile <view-only-profile> --region <region> eks update-kubeconfig \
-  --name <cluster_name> --kubeconfig "$VIEWER_KUBECONFIG"
-export KUBECONFIG="$VIEWER_KUBECONFIG"
-kubectl auth whoami -o jsonpath='{.status.userInfo.username}{"\n"}'
-```
-
-The `unset` matters: the kubeconfig's token command picks the profile through `AWS_PROFILE`, which exported access keys and `AWS_DEFAULT_PROFILE` override. Stop unless `whoami` prints the viewer role's assumed-role ARN. Every later kubectl command in this skill then runs in the same shell with that `KUBECONFIG`; a command run in a separate shell invocation needs `--kubeconfig "$VIEWER_KUBECONFIG"` on each call, or it falls back to the default kubeconfig and whatever credentials and cluster it holds.
-
-That role reads pods and logs, workloads, nodes, Karpenter, ARC and the other OSDC CRDs (`AmazonEKSViewPolicy` plus `base/kubernetes/osdc-readonly-rbac.yaml`), but not Secrets: `kubectl exec`, `helm list`/`helm get` and anything else that needs Secrets or writes fails with it. See "Read-only debugging" in `docs/operations.md`.
+**Exception: view-only credentials.** When your AWS credentials are a role in the cluster's `access_config.cluster_viewer_role_names` (e.g. `SSOViewOnly` on the Meta clusters), never run `just kubeconfig`: follow "Read-only debugging" in `docs/operations.md`, which writes a separate kubeconfig and checks the identity before any read. `just kubeconfig`, `just deploy-status` and `just deploy-history` rewrite the kubeconfig with whatever AWS profile is active, so they are operator-only; with the viewer kubeconfig, read the deploy-audit ConfigMaps directly (`kubectl get cm -n osdc-system`, "Debugging recipes" below). The viewer role cannot read Secrets, so `kubectl exec`, `helm list` and `helm get` fail with it.
 
 ## Corporate Proxy Bypass for kubectl / aws / EKS (MANDATORY)
 
@@ -307,7 +294,7 @@ For module state (karpenter, arc, monitoring, etc.) the pattern is the same but 
 - **NEVER** `aws` write operations (create-*, delete-*, modify-*, update-*, put-*, terminate-*, attach-*, detach-*, associate-*, disassociate-*, run-instances, etc.). Only `describe-*`, `list-*`, `get-*`, `head-*` verbs are safe.
 - **NEVER** scale, cordon, drain, or taint nodes directly
 - **NEVER** write to the project's git repo (no `git commit`, `git push`, `git merge`, `git rebase`, `git tag`, branch deletion). Read-only git commands are fine.
-- **NEVER** edit kubeconfig by hand — always go through `just kubeconfig <cluster>` (which uses `scripts/kubeconfig-lock.sh` to serialize concurrent writes), or, for view-only credentials, the separate `--kubeconfig` file described under "Kubeconfig"
+- **NEVER** edit kubeconfig by hand — always go through `just kubeconfig <cluster>` (which uses `scripts/kubeconfig-lock.sh` to serialize concurrent writes), or, for view-only credentials, the separate kubeconfig file "Read-only debugging" in `docs/operations.md` describes
 
 If you need to make a change, find or suggest the appropriate `just` recipe. Don't experiment with the cluster — even on staging.
 

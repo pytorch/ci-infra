@@ -172,7 +172,7 @@ export KUBECONFIG="$VIEWER_KUBECONFIG"
 kubectl auth whoami -o jsonpath='{.status.userInfo.username}{"\n"}'
 ```
 
-Stop unless that prints the viewer role's assumed-role ARN: anything else means other credentials sign the requests. Every command below runs in the same shell, with `KUBECONFIG` still pointing at the viewer file; from another shell, pass `--kubeconfig "$VIEWER_KUBECONFIG"` on every call.
+Stop unless that prints the viewer role's assumed-role ARN: anything else means other credentials sign the requests. Run every command below in that same shell. A new shell keeps neither the `unset` nor the variables: in it, run the `unset` line again, `export KUBECONFIG=<the viewer kubeconfig's full path>` (never an empty path, which falls back to the default kubeconfig), and the `whoami` check before any read. `just kubeconfig`, `just deploy-status` and `just deploy-history` rewrite the kubeconfig with the active AWS profile: do not run them with a viewer kubeconfig.
 
 ```bash
 kubectl get nodes
