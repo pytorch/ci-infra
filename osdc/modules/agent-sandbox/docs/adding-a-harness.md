@@ -125,11 +125,13 @@ harness writes (README, *Choosing the Bedrock model*, *Adding a model*).
 
 Add `kubernetes/base/capabilities/osdc-integration-test-<name>.yaml` (the canary client,
 `harness: <name>`, shell denied) and list it in `kubernetes/base/kustomization.yaml`;
-`dispatcher/test_manifest.py` fails until it is listed. Add a step to `test-agent-sandbox`
-in `osdc/integration-tests/workflows/integration-test.yaml.tpl` that runs one task through
-the action and fails unless the harness read the checkout (a successful read under the
-checkout in `execution_file`) and returned a structured output. The merge queue runs it
-on meta-staging-aws-ue1.
+`dispatcher/test_manifest.py` fails until it is listed. Add a `test-agent-sandbox-<name>`
+job beside `test-agent-sandbox-claude` and `test-agent-sandbox-pi`, inside the
+`AGENT_SANDBOX` block of `osdc/integration-tests/workflows/integration-test.yaml.tpl`, and
+to `AGENT_SANDBOX_JOBS` in `osdc/integration-tests/scripts/python/test_run.py`. Its step
+runs one task through the action and fails unless the harness read the checkout (a
+successful read under the checkout in `execution_file`) and returned a structured output.
+The merge queue runs it on meta-staging-aws-ue1.
 
 ## 7. Document it
 

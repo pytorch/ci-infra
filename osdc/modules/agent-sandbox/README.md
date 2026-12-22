@@ -1093,47 +1093,47 @@ Runs as part of the standard canary flow, gated by the `AGENT_SANDBOX` tag
 ```
 just integration-test meta-staging-aws-ue1
 ```
-The `test-agent-sandbox` job runs on a normal runner and `curl`s the sandbox
-Service — asserting it is reachable from `arc-runners` (BuildKit parity), that a call
-without an OIDC token is refused and one under `osdc-integration-test` is admitted, and
-that the task clones a public repo (directly, anonymously — public clones do not use
-git-proxy) and reaches Bedrock through the signing proxy. The runner holds only its OIDC
-token for the dispatcher; the task pod holds no credential at all. It also runs one task
-through this module's GitHub Action (`action/`), referenced from GitHub by full path. A
-last task runs under `osdc-integration-test-claude-code` (`harness: claude-code`): Claude
-Code reads the checkout and returns `execution_file` and a `--json-schema` structured
-output. Another task under the same manifest has Claude Code spawn two sub-agents with the
-`Agent` tool, as pytorch's PR review does. The check requires both to have run and read the
-checkout, and no `Bash` call to have run, and warns if they were not launched together.
-A task under `osdc-integration-test-pi` (`harness: pi`, bash excluded) has pi search and
-read the checkout and return its answer through `--result-schema`. The check requires a name
-in `structured_output`, and in `execution_file`: the tools pi was offered (the allowlist and
+Four jobs run side by side on normal runners, no `needs:` (a gate job would cost staging a
+second cold start). Runners hold only an OIDC token for the dispatcher; task pods hold no
+credential. **`test-agent-sandbox`** `curl`s the sandbox Service, asserting it is
+reachable from `arc-runners` (BuildKit parity) and that a call with no OIDC token is
+refused. Four tasks at once under `osdc-integration-test` must each get their own pod and
+overlap (`/healthz` `in_flight`, other jobs' tasks included). A task clones a public repo
+(anonymously; public clones skip git-proxy) and reaches Bedrock through the signing proxy,
+by `curl` and through this module's GitHub Action (`action/`); another checks out a pull
+request head. **`test-agent-sandbox-claude`** (`osdc-integration-test-claude-code`,
+`harness: claude-code`): Claude Code reads the checkout and returns `execution_file` and a
+`--json-schema` structured output. Another task has it spawn two sub-agents with the
+`Agent` tool, as pytorch's PR review does; the check requires both to have run and read
+the checkout, and no `Bash` call, and warns if they were not launched together. A last one
+must return the token in an input file. **`test-agent-sandbox-pi`**: a request under
+`osdc-integration-test-pi` (`harness: pi`, bash excluded) with `--approve` must get a 403
+naming the flag, before any pod starts. A task has pi search and read the checkout and
+return its answer through `--result-schema`. The check requires a name in
+`structured_output`, and in `execution_file`: the tools pi was offered (the allowlist and
 `submit_result`, no `bash`), real token usage and cost, a `find` and a `grep` that found
-something (so fd and ripgrep work in the image), and a successful `read` under `repo/`. A
-second request with `--approve` must get a 403 naming the flag, before any pod starts.
-Last, a task file past the 64 KiB body limit, with a token on its last line, is sent to
-`/run` as `task_file` (with curl, as the multipart request the action's `task-file` builds,
-since the canary uses the action at `main`) to Claude Code (on stdin) and to pi (as an
-attached file); each must return that token.
-Tasks under `osdc-integration-test-mcp-github` and `osdc-integration-test-mcp-github-pi`
+something (fd and ripgrep work), and a successful `read` under `repo/`. A task file past
+the 64 KiB body limit, with a token on its last line, goes to `/run` as `task_file` (by
+curl, since the canary uses the action at `main`) to Claude Code (on stdin) and to pi (as
+an attached file); each must return that token. **`test-agent-sandbox-mcp`**: tasks under
+`osdc-integration-test-mcp-github` and `osdc-integration-test-mcp-github-pi`
 (`mcp_services.github` for `pytorch/pytorch`, toolset `issues`) have Claude Code and pi
-each read issue 1 through the MCP gateway; the check requires, for each, a successful
-`mcp__github__issue_read` in `execution_file` and the issue's title in the report. It runs on every cluster that deploys this module, so each
-needs the `mcp-gateway-github-app` Secret. A task under `osdc-integration-test-mcp-clickhouse`
-(`mcp_services.clickhouse`, granted every database but `infra_metrics`) has Claude Code
-run seven queries through `mcp__clickhouse__run_query`; from their results in
-`execution_file`, the check requires issue 1's title from `default.issues`;
-`SHOW GRANTS FINAL` to match `clickhouse/grants.sql` and `SHOW GRANTS` the set roles of
-`clickhouse/roles.sql`, with no grant of the user's own; the call to have run with the role
-for its four databases (`currentRoles()`) and to see exactly their tables, all
-`Shared*MergeTree`; a read of `infra_metrics` to be refused; and the user's settings to
-match `clickhouse/user.sql`'s profile, none changeable. Each cluster needs the
-`clickhouse-mcp-server` Secret for it. A task under `osdc-integration-test-mcp-grafana`
-(every Grafana group, `access: read`) has Claude Code query each group's server; from the
-results in `execution_file`, the check requires each group to list only its own datasources
-in `grafana/groups.yaml`, metrics to return `count(up)`, OSDC logs to return this
-cluster's kubelet journal and nothing for `fleet="ai-sandbox"`, `namespace="ai-sandbox"` or
-journal without a `fleet`. Each cluster needs the `grafana-<group>-token` Secrets for it.
+each read issue 1 through the MCP gateway; each needs a successful
+`mcp__github__issue_read` in `execution_file` and the issue's title in the report. A task
+under `osdc-integration-test-mcp-clickhouse` (`mcp_services.clickhouse`, granted every
+database but `infra_metrics`) has Claude Code run seven queries through
+`mcp__clickhouse__run_query`; from `execution_file`, the check requires issue 1's title
+from `default.issues`; `SHOW GRANTS FINAL` to match `clickhouse/grants.sql` and
+`SHOW GRANTS` the set roles of `clickhouse/roles.sql`, with no grant of the user's own;
+the call to have run with the role for its four databases (`currentRoles()`) and to see
+exactly their tables, all `Shared*MergeTree`; a read of `infra_metrics` to be refused; and
+the user's settings to match `clickhouse/user.sql`'s profile, none changeable. A task
+under `osdc-integration-test-mcp-grafana` (every Grafana group, `access: read`) has Claude
+Code query each group's server; from `execution_file`, the check requires each group to
+list only its own datasources in `grafana/groups.yaml`, metrics to return `count(up)`,
+OSDC logs to return this cluster's kubelet journal and nothing for `fleet="ai-sandbox"`,
+`namespace="ai-sandbox"` or journal without a `fleet`. Each cluster needs the
+`mcp-gateway-github-app`, `clickhouse-mcp-server` and `grafana-<group>-token` Secrets.
 
 ## Limitations (accepted for now, prod included — read before trusting it)
 

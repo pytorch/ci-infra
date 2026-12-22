@@ -921,9 +921,15 @@ jobs:
   # each get their own gVisor pod, which is what makes the fleet scale out instead of
   # queueing, and (6) files travel both ways: input files reach the task pod and
   # /workspace/outputs comes back to the runner.
+  #
+  # Four jobs run side by side with no needs: between them. A gate job ahead of them
+  # would cost a second cold start: the ai-sandbox NodePool consolidates idle nodes
+  # within 10s on staging, faster than the next job's runner arrives. Every /run gets
+  # its own claim and pod, so the jobs share no state.
+
   test-agent-sandbox:
     runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
-    # id-token: the job authenticates to the dispatcher with its OIDC token. That token
+    # id-token: each job authenticates to the dispatcher with its OIDC token. That token
     # is an identity for the dispatcher, not a GitHub credential.
     permissions:
       id-token: write
@@ -977,6 +983,108 @@ jobs:
           curl -fsS "$SANDBOX/healthz"
           echo ""
           echo "PASS: sandbox Service reachable from arc-runners"
+      # Capacity, not just correctness: 4 requests at once must produce 4 task pods
+      # running at the same time. A fleet node holds one sandbox (6 vCPU / 11 GiB / 20 GiB
+      # on c7a.2xlarge), so passing this means Karpenter added nodes —
+      # the scale-out path, exercised end to end from a caller with no cluster access.
+      #
+      # This is the regression guard for the design: if the sandbox ever goes back to a
+      # shared worker with one task at a time, the extra requests come back 429 and
+      # this fails. Serialization without 429 fails too, on the in_flight check below.
+      #
+      # The other test-agent-sandbox-* jobs run alongside this one, and in_flight counts
+      # their tasks too, so the check below proves overlap on a replica, not within the
+      # burst. It runs first so the burst's cold nodes boot once for the whole job.
+      - name: Parallel capacity (4 sandboxes at once, forces a fleet scale-up)
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/token.sh"
+          N=4
+          WORK=$(mktemp -d)
+
+          # Sample /healthz throughout the burst. in_flight is per dispatcher replica
+          # and the Service round-robins across two of them, so take the max over all
+          # samples: >= 2 proves tasks overlapped in time rather than being served one
+          # after another. No kubectl here on purpose — the caller has no RBAC, exactly
+          # like a real runner.
+          ( while true; do
+              curl -fsS -m 10 "$SANDBOX/healthz" >> "$WORK/health.log" 2>/dev/null || true
+              printf '\n' >> "$WORK/health.log"
+              sleep 2
+            done ) &
+          SAMPLER=$!
+          trap 'kill "$SAMPLER" 2>/dev/null || true' EXIT
+
+          START=$SECONDS
+          for i in $(seq 1 "$N"); do
+            TOKEN=$(oidc_token)
+            curl -fsS -m 900 -X POST "$SANDBOX/run" \
+              -H 'Content-Type: application/json' \
+              -H "Authorization: Bearer $TOKEN" \
+              -d "{\"manifest\":\"$MANIFEST\",\"repo\":\"pytorch/pytorch\",\"ref\":\"main\",\"task\":\"Task $i: list the top-level files.\"}" \
+              > "$WORK/resp-$i.json" &
+            echo "$!" >> "$WORK/pids"
+          done
+
+          FAILED=0
+          while read -r pid; do
+            if ! wait "$pid"; then
+              FAILED=$((FAILED + 1))
+            fi
+          done < "$WORK/pids"
+          ELAPSED=$((SECONDS - START))
+          kill "$SAMPLER" 2>/dev/null || true
+          echo "$N requests finished in ${ELAPSED}s, $FAILED failed"
+
+          if [ "$FAILED" -ne 0 ]; then
+            echo "FAIL: $FAILED/$N parallel requests failed."
+            echo "  429 'at capacity' means the sandbox refused to run them side by side;"
+            echo "  a timeout can also mean the fleet could not add a node for the extra pods."
+            for f in "$WORK"/resp-*.json; do
+              echo "--- $f"; cat "$f" 2>/dev/null || true; printf '\n'
+            done
+            exit 1
+          fi
+
+          for i in $(seq 1 "$N"); do
+            RESP=$(cat "$WORK/resp-$i.json")
+            echo "Response $i: $RESP"
+            if ! echo "$RESP" | grep -q '"cloned": *true'; then
+              echo "FAIL: request $i did not clone the repo"
+              exit 1
+            fi
+            if echo "$RESP" | grep -q '"bedrock"'; then
+              echo "FAIL: request $i errored in Bedrock — see errors.bedrock above"
+              exit 1
+            fi
+            if echo "$RESP" | grep -q '"report": *""'; then
+              echo "FAIL: request $i got an empty report"
+              exit 1
+            fi
+          done
+          echo "PASS: all $N concurrent tasks cloned and got a Bedrock report"
+
+          # One Job per request: shared task ids would mean requests were folded
+          # together rather than each getting its own pod.
+          IDS=$(grep -ho '"task_id": *"[0-9a-f]*"' "$WORK"/resp-*.json \
+            | sed 's/.*"\([0-9a-f]*\)"$/\1/' | sort -u | wc -l | tr -d ' ')
+          if [ "$IDS" -ne "$N" ]; then
+            echo "FAIL: expected $N distinct task ids (one task pod each), got $IDS"
+            exit 1
+          fi
+          echo "PASS: $N distinct task ids — one gVisor pod per request"
+
+          PEAK=$(grep -ho '"in_flight": *[0-9]*' "$WORK/health.log" \
+            | sed 's/[^0-9]*//' | sort -n | tail -1)
+          PEAK=${PEAK:-0}
+          echo "Peak in_flight seen on a single dispatcher replica: $PEAK"
+          if [ "$PEAK" -lt 2 ]; then
+            echo "FAIL: never saw two tasks in flight at once — the burst was served serially."
+            echo "  (all $N did succeed, so this is about parallelism, not correctness)"
+            exit 1
+          fi
+          echo "PASS: tasks ran concurrently — $N pods on >1 fleet node, so the fleet scaled up"
       - name: Run a task through the sandbox (anonymous clone + real Bedrock call)
         shell: bash
         run: |
@@ -1058,6 +1166,53 @@ jobs:
             exit 1
           fi
           echo "PASS: the agent-sandbox action ran task $TASK_ID and returned its report"
+      # The one ref `git clone --branch` could never resolve. Only a live cluster proves
+      # the fetch-then-checkout path works against real GitHub: the unit tests drive a
+      # local file:// repo, which says nothing about whether refs/pull/N/head is
+      # fetchable over https from inside the sandbox.
+      #
+      # 100000 is pinned because PR head refs are NOT all permanent — refs/pull/1/head
+      # no longer resolves on this repo. Verified fetchable 2026-09-25; if this ever
+      # starts failing with "couldn't find remote ref", check the ref still exists
+      # before suspecting the agent.
+      - name: Check out a pull request head (the ref a branch/tag clone cannot reach)
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/token.sh"
+          TOKEN=$(oidc_token)
+          RESP=$(curl -fsS -m 300 -X POST "$SANDBOX/run" \
+            -H 'Content-Type: application/json' \
+            -H "Authorization: Bearer $TOKEN" \
+            -d "{\"manifest\":\"$MANIFEST\",\"pr\":100000,\"task\":\"Name one file this pull request touches.\"}")
+          echo "Response: $RESP"
+          if ! echo "$RESP" | grep -q '"cloned": *true'; then
+            echo "FAIL: sandbox did not check out the pull request head"
+            echo "  (a 'couldn'\''t find remote ref' in errors.clone means the ref is gone, not a code bug)"
+            exit 1
+          fi
+          # Echoed back so the caller can tell a PR checkout from a branch one; its
+          # absence means the pr selector was dropped somewhere between /run and the pod.
+          if ! echo "$RESP" | grep -q '"pr": *100000'; then
+            echo "FAIL: the response does not report the pull request it checked out"
+            exit 1
+          fi
+          # A fetch that lands on the wrong commit still reports cloned:true, so assert
+          # the tree is non-empty rather than trusting the flag alone.
+          if echo "$RESP" | grep -q '"file_count": *0'; then
+            echo "FAIL: checked out an empty tree"
+            exit 1
+          fi
+          echo "PASS: refs/pull/100000/head checked out in the sandbox — fetch-by-PR-ref works against real GitHub"
+
+  test-agent-sandbox-claude:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
+    permissions:
+      id-token: write
+      contents: read
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    steps:
       # The claude-code harness: Claude Code runs in the task pod with the caller's args, on
       # the dispatcher's default model through sigv4-proxy. It starts in the empty
       # /workspace/run, so --allowedTools lets it read the checkout (`//` marks an absolute
@@ -1257,6 +1412,60 @@ jobs:
             exit 1
           fi
           echo "PASS: an input file sent with /run reached the task pod at /workspace/inputs/"
+
+  test-agent-sandbox-pi:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
+    permissions:
+      id-token: write
+      contents: read
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    env:
+      SANDBOX: http://sandbox-agent.ai-sandbox.svc.cluster.local:8080
+    steps:
+      - name: Install curl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl
+      # The same helper as test-agent-sandbox's; test_run.py keeps the two identical.
+      - name: Token helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/token.sh" <<'EOF'
+          oidc_token() {
+            curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=agent-service" \
+              | sed -n 's/.*"value" *: *"\([^"]*\)".*/\1/p'
+          }
+          EOF
+          . "$RUNNER_TEMP/token.sh"
+          if [ -z "$(oidc_token)" ]; then
+            echo "FAIL: could not mint an OIDC token (does the job have id-token: write?)"
+            exit 1
+          fi
+          echo "PASS: minted an OIDC token for audience agent-service"
+      # The deployed dispatcher refuses a flag on pi's deny-list before starting anything:
+      # --approve would make pi trust the project's own files. No model call, no pod.
+      - name: The dispatcher refuses a denied pi flag
+        shell: bash
+        env:
+          MANIFEST: osdc-integration-test-pi
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/token.sh"
+          TOKEN=$(oidc_token)
+          BODY=$(mktemp)
+          CODE=$(curl -sS -o "$BODY" -w '%{http_code}' -m 60 -X POST "$SANDBOX/run" \
+            -H 'Content-Type: application/json' \
+            -H "Authorization: Bearer $TOKEN" \
+            -d "{\"manifest\":\"$MANIFEST\",\"repo\":\"pytorch/pytorch\",\"ref\":\"main\",\"task\":\"t\",\"harness_args\":[\"--approve\"]}")
+          if [ "$CODE" != "403" ] || ! grep -q -- '--approve' "$BODY"; then
+            echo "FAIL: a pi task with --approve got HTTP $CODE, expected a 403 naming the flag"
+            cat "$BODY"
+            exit 1
+          fi
+          echo "PASS: the dispatcher refused --approve for pi: $(cat "$BODY")"
       # The pi harness: pi runs in the task pod from /workspace, on the dispatcher's default
       # model through sigv4-proxy, with bash excluded by the manifest. The step asks for bash
       # in --tools, so only the manifest's exclusion keeps it out and the offered-tools check
@@ -1329,27 +1538,6 @@ jobs:
           print("offered:", sorted(offered), "| read:", done, "| usage:", usage, "| cost:", final["total_cost_usd"])
           EOF
           echo "PASS: pi ran in the sandbox and returned its run and structured output"
-      # The deployed dispatcher refuses a flag on pi's deny-list before starting anything:
-      # --approve would make pi trust the project's own files. No model call, no pod.
-      - name: The dispatcher refuses a denied pi flag
-        shell: bash
-        env:
-          MANIFEST: osdc-integration-test-pi
-        run: |
-          set -euo pipefail
-          . "$RUNNER_TEMP/token.sh"
-          TOKEN=$(oidc_token)
-          BODY=$(mktemp)
-          CODE=$(curl -sS -o "$BODY" -w '%{http_code}' -m 60 -X POST "$SANDBOX/run" \
-            -H 'Content-Type: application/json' \
-            -H "Authorization: Bearer $TOKEN" \
-            -d "{\"manifest\":\"$MANIFEST\",\"repo\":\"pytorch/pytorch\",\"ref\":\"main\",\"task\":\"t\",\"harness_args\":[\"--approve\"]}")
-          if [ "$CODE" != "403" ] || ! grep -q -- '--approve' "$BODY"; then
-            echo "FAIL: a pi task with --approve got HTTP $CODE, expected a 403 naming the flag"
-            cat "$BODY"
-            exit 1
-          fi
-          echo "PASS: the dispatcher refused --approve for pi: $(cat "$BODY")"
       # task_file: the prompt is an input file, for one larger than the 64 KiB /run body
       # (Auto PR Triage's). The file is padded past that limit with a token on its last line,
       # so the right answer proves the task came from the file, whole. Each harness gets it
@@ -1414,6 +1602,15 @@ jobs:
               ["--tools", "Read", "--max-turns", "5", "--allowedTools", "Read(//workspace/inputs/**)", "--json-schema", sys.argv[1]]))' "$SCHEMA")"
           run_task_file osdc-integration-test-pi pi "$(python3 -c 'import json, sys; print(json.dumps(
               ["--tools", "", "--result-schema", sys.argv[1]]))' "$SCHEMA")"
+
+  test-agent-sandbox-mcp:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
+    permissions:
+      id-token: write
+      contents: read
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    steps:
       # The MCP gateway's GitHub service: Claude Code, then pi, read a fixed, closed
       # pytorch/pytorch issue with mcp__github__issue_read. The task pod holds no GitHub credential, only
       # the grant the dispatcher signed for it; the gateway verifies it, mints a read-only
@@ -1752,140 +1949,4 @@ jobs:
           print(f"PASS: count(up) from metrics; {journal} kubelet lines and no sandbox log from OSDC logs; "
                 "each group saw only its own datasources")
           EOF
-      # The one ref `git clone --branch` could never resolve. Only a live cluster proves
-      # the fetch-then-checkout path works against real GitHub: the unit tests drive a
-      # local file:// repo, which says nothing about whether refs/pull/N/head is
-      # fetchable over https from inside the sandbox.
-      #
-      # 100000 is pinned because PR head refs are NOT all permanent — refs/pull/1/head
-      # no longer resolves on this repo. Verified fetchable 2026-09-25; if this ever
-      # starts failing with "couldn't find remote ref", check the ref still exists
-      # before suspecting the agent.
-      - name: Check out a pull request head (the ref a branch/tag clone cannot reach)
-        shell: bash
-        run: |
-          set -euo pipefail
-          . "$RUNNER_TEMP/token.sh"
-          TOKEN=$(oidc_token)
-          RESP=$(curl -fsS -m 300 -X POST "$SANDBOX/run" \
-            -H 'Content-Type: application/json' \
-            -H "Authorization: Bearer $TOKEN" \
-            -d "{\"manifest\":\"$MANIFEST\",\"pr\":100000,\"task\":\"Name one file this pull request touches.\"}")
-          echo "Response: $RESP"
-          if ! echo "$RESP" | grep -q '"cloned": *true'; then
-            echo "FAIL: sandbox did not check out the pull request head"
-            echo "  (a 'couldn'\''t find remote ref' in errors.clone means the ref is gone, not a code bug)"
-            exit 1
-          fi
-          # Echoed back so the caller can tell a PR checkout from a branch one; its
-          # absence means the pr selector was dropped somewhere between /run and the pod.
-          if ! echo "$RESP" | grep -q '"pr": *100000'; then
-            echo "FAIL: the response does not report the pull request it checked out"
-            exit 1
-          fi
-          # A fetch that lands on the wrong commit still reports cloned:true, so assert
-          # the tree is non-empty rather than trusting the flag alone.
-          if echo "$RESP" | grep -q '"file_count": *0'; then
-            echo "FAIL: checked out an empty tree"
-            exit 1
-          fi
-          echo "PASS: refs/pull/100000/head checked out in the sandbox — fetch-by-PR-ref works against real GitHub"
-      # Capacity, not just correctness: 4 requests at once must produce 4 task pods
-      # running at the same time. A fleet node holds one sandbox (6 vCPU / 11 GiB / 20 GiB
-      # on c7a.2xlarge), so passing this means Karpenter added nodes —
-      # the scale-out path, exercised end to end from a caller with no cluster access.
-      #
-      # This is the regression guard for the design: if the sandbox ever goes back to a
-      # shared worker with one task at a time, the extra requests come back 429 and
-      # this fails. Serialization without 429 fails too, on the in_flight check below.
-      - name: Parallel capacity (4 sandboxes at once, forces a fleet scale-up)
-        shell: bash
-        run: |
-          set -euo pipefail
-          . "$RUNNER_TEMP/token.sh"
-          N=4
-          WORK=$(mktemp -d)
-
-          # Sample /healthz throughout the burst. in_flight is per dispatcher replica
-          # and the Service round-robins across two of them, so take the max over all
-          # samples: >= 2 proves tasks overlapped in time rather than being served one
-          # after another. No kubectl here on purpose — the caller has no RBAC, exactly
-          # like a real runner.
-          ( while true; do
-              curl -fsS -m 10 "$SANDBOX/healthz" >> "$WORK/health.log" 2>/dev/null || true
-              printf '\n' >> "$WORK/health.log"
-              sleep 2
-            done ) &
-          SAMPLER=$!
-          trap 'kill "$SAMPLER" 2>/dev/null || true' EXIT
-
-          START=$SECONDS
-          for i in $(seq 1 "$N"); do
-            TOKEN=$(oidc_token)
-            curl -fsS -m 900 -X POST "$SANDBOX/run" \
-              -H 'Content-Type: application/json' \
-              -H "Authorization: Bearer $TOKEN" \
-              -d "{\"manifest\":\"$MANIFEST\",\"repo\":\"pytorch/pytorch\",\"ref\":\"main\",\"task\":\"Task $i: list the top-level files.\"}" \
-              > "$WORK/resp-$i.json" &
-            echo "$!" >> "$WORK/pids"
-          done
-
-          FAILED=0
-          while read -r pid; do
-            if ! wait "$pid"; then
-              FAILED=$((FAILED + 1))
-            fi
-          done < "$WORK/pids"
-          ELAPSED=$((SECONDS - START))
-          kill "$SAMPLER" 2>/dev/null || true
-          echo "$N requests finished in ${ELAPSED}s, $FAILED failed"
-
-          if [ "$FAILED" -ne 0 ]; then
-            echo "FAIL: $FAILED/$N parallel requests failed."
-            echo "  429 'at capacity' means the sandbox refused to run them side by side;"
-            echo "  a timeout can also mean the fleet could not add a node for the extra pods."
-            for f in "$WORK"/resp-*.json; do
-              echo "--- $f"; cat "$f" 2>/dev/null || true; printf '\n'
-            done
-            exit 1
-          fi
-
-          for i in $(seq 1 "$N"); do
-            RESP=$(cat "$WORK/resp-$i.json")
-            echo "Response $i: $RESP"
-            if ! echo "$RESP" | grep -q '"cloned": *true'; then
-              echo "FAIL: request $i did not clone the repo"
-              exit 1
-            fi
-            if echo "$RESP" | grep -q '"bedrock"'; then
-              echo "FAIL: request $i errored in Bedrock — see errors.bedrock above"
-              exit 1
-            fi
-            if echo "$RESP" | grep -q '"report": *""'; then
-              echo "FAIL: request $i got an empty report"
-              exit 1
-            fi
-          done
-          echo "PASS: all $N concurrent tasks cloned and got a Bedrock report"
-
-          # One Job per request: shared task ids would mean requests were folded
-          # together rather than each getting its own pod.
-          IDS=$(grep -ho '"task_id": *"[0-9a-f]*"' "$WORK"/resp-*.json \
-            | sed 's/.*"\([0-9a-f]*\)"$/\1/' | sort -u | wc -l | tr -d ' ')
-          if [ "$IDS" -ne "$N" ]; then
-            echo "FAIL: expected $N distinct task ids (one task pod each), got $IDS"
-            exit 1
-          fi
-          echo "PASS: $N distinct task ids — one gVisor pod per request"
-
-          PEAK=$(grep -ho '"in_flight": *[0-9]*' "$WORK/health.log" \
-            | sed 's/[^0-9]*//' | sort -n | tail -1)
-          PEAK=${PEAK:-0}
-          echo "Peak in_flight seen on a single dispatcher replica: $PEAK"
-          if [ "$PEAK" -lt 2 ]; then
-            echo "FAIL: never saw two tasks in flight at once — the burst was served serially."
-            echo "  (all $N did succeed, so this is about parallelism, not correctness)"
-            exit 1
-          fi
-          echo "PASS: tasks ran concurrently — $N pods on >1 fleet node, so the fleet scaled up"
   # END_AGENT_SANDBOX
