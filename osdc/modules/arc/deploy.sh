@@ -18,6 +18,8 @@ UPSTREAM_ROOT="${OSDC_UPSTREAM:-$REPO_ROOT}"
 source "$UPSTREAM_ROOT/scripts/mise-activate.sh"
 # shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/helm-upgrade.sh"
+# shellcheck source=/dev/null
+source "$UPSTREAM_ROOT/scripts/kubectl-apply.sh"
 CFG="$UPSTREAM_ROOT/scripts/cluster-config.py"
 
 # --- Cleanup trap ---
@@ -74,11 +76,11 @@ fi
 kill "$PF_PID" 2>/dev/null || true
 PF_PID=""
 
-# Apply PriorityClasses for proactive capacity (idempotent)
-kubectl apply -f "$MODULE_DIR/kubernetes/priority-classes.yaml"
+# Apply PriorityClasses for proactive capacity
+kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/priority-classes.yaml"
 
-# Apply RBAC for capacity monitor (idempotent)
-kubectl apply -f "$MODULE_DIR/kubernetes/capacity-monitor-rbac.yaml"
+# Apply RBAC for capacity monitor
+kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/capacity-monitor-rbac.yaml"
 
 # Read per-installation ARC config (with defaults)
 ARC_CHART_VERSION=$(uv run "$CFG" "$CLUSTER" arc.chart_version 0.14.1-jeanschmidt.20)
@@ -117,26 +119,37 @@ echo "ARC controller installed."
 
 # --- Check for stale AutoscalingListener images ---
 DEPLOYED_IMAGE="${ARC_IMAGE_REPO}:${ARC_IMAGE_TAG}"
-LISTENER_IMAGES=$(kubectl get autoscalinglisteners -n arc-systems \
-  -o jsonpath='{range .items[*]}{.spec.image}{"\n"}{end}' 2>/dev/null || true)
+if ! LISTENERS=$(kubectl get autoscalinglisteners -n arc-systems \
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.image}{"\n"}{end}'); then
+  echo "  WARNING: could not list AutoscalingListeners; skipping the stale listener check." >&2
+  LISTENERS=""
+fi
 
-STALE_COUNT=0
+STALE_LISTENERS=()
 STALE_IMAGE=""
-while IFS= read -r img; do
-  if [[ -n "$img" && "$img" != "$DEPLOYED_IMAGE" ]]; then
-    STALE_COUNT=$((STALE_COUNT + 1))
+while IFS=$'\t' read -r name img; do
+  if [[ -n "$name" && -n "$img" && "$img" != "$DEPLOYED_IMAGE" ]]; then
+    STALE_LISTENERS+=("$name")
     STALE_IMAGE="$img"
   fi
-done <<<"$LISTENER_IMAGES"
+done <<<"$LISTENERS"
+STALE_COUNT=${#STALE_LISTENERS[@]}
+
+# Delete only the stale listeners; those already on the deployed image keep
+# running instead of being restarted for nothing.
+delete_stale_listeners() {
+  kubectl delete autoscalinglisteners -n arc-systems --ignore-not-found "${STALE_LISTENERS[@]}"
+  echo "  Listeners deleted — controller will recreate with $DEPLOYED_IMAGE"
+}
 
 if [[ "$STALE_COUNT" -gt 0 ]]; then
+  STALE_DELETE_CMD="kubectl delete autoscalinglisteners -n arc-systems ${STALE_LISTENERS[*]}"
   RESTART="${ARC_RESTART_LISTENERS:-ask}"
 
   case "$RESTART" in
     yes | YES | true | TRUE)
       echo "  Deleting $STALE_COUNT stale listener(s) (image: $STALE_IMAGE)..."
-      kubectl delete autoscalinglisteners -n arc-systems --all
-      echo "  Listeners deleted — controller will recreate with $DEPLOYED_IMAGE"
+      delete_stale_listeners
       ;;
     no | NO | false | FALSE)
       echo ""
@@ -154,9 +167,9 @@ if [[ "$STALE_COUNT" -gt 0 ]]; then
       echo "#  changes to existing AutoscalingListener CRs. Listeners will"
       echo "#  continue running the old binary until manually restarted."
       echo "#"
-      echo "#  To restart listeners with the new image, run:"
+      echo "#  To restart the stale listeners with the new image, run:"
       echo "#"
-      echo "#    kubectl delete autoscalinglisteners -n arc-systems --all"
+      echo "#    $STALE_DELETE_CMD"
       echo "#"
       echo "#  The controller will immediately recreate them with the"
       echo "#  correct image."
@@ -171,11 +184,10 @@ if [[ "$STALE_COUNT" -gt 0 ]]; then
       echo ""
       read -r -p "  Delete stale listeners so controller recreates them? [y/N] " REPLY
       if [[ "$REPLY" =~ ^[Yy]$ ]]; then
-        kubectl delete autoscalinglisteners -n arc-systems --all
-        echo "  Listeners deleted — controller will recreate with $DEPLOYED_IMAGE"
+        delete_stale_listeners
       else
         echo "  Skipped. To restart manually:"
-        echo "    kubectl delete autoscalinglisteners -n arc-systems --all"
+        echo "    $STALE_DELETE_CMD"
       fi
       ;;
   esac
