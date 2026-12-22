@@ -64,4 +64,5 @@ configMapGenerator:
       - capabilities/osdc-integration-test-mcp-github-pi.yaml
       - capabilities/osdc-integration-test-mcp-clickhouse.yaml
       - capabilities/osdc-integration-test-mcp-grafana.yaml
+      - capabilities/osdc-integration-test-private-clone.yaml
       - capabilities/pytorch-pinned.yaml

@@ -1058,6 +1058,28 @@ jobs:
             exit 1
           fi
           echo "PASS: the agent-sandbox action ran task $TASK_ID and returned its report"
+      # A private clone: git-proxy fetches pytorch/ciforge only with the task's signed grant,
+      # which the dispatcher adds and the MCP gateway checks.
+      - name: Clone a private repository through git-proxy
+        id: private-clone
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with:
+          manifest: osdc-integration-test-private-clone
+          repo: pytorch/ciforge
+          ref: main
+          task: List the top-level files.
+      - name: The private clone succeeded
+        shell: bash
+        env:
+          RESULT_FILE: ${{ steps.private-clone.outputs.result-file }}
+        run: |
+          set -euo pipefail
+          if ! grep -q '"cloned": *true' "$RESULT_FILE"; then
+            echo "FAIL: the task did not clone pytorch/ciforge through git-proxy"
+            cat "$RESULT_FILE"
+            exit 1
+          fi
+          echo "PASS: a task's grant got pytorch/ciforge through git-proxy"
       # The claude-code harness: Claude Code runs in the task pod with the caller's args, on
       # the dispatcher's default model through sigv4-proxy. It starts in the empty
       # /workspace/run, so --allowedTools lets it read the checkout (`//` marks an absolute
