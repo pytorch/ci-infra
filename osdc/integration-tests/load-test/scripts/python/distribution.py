@@ -132,6 +132,8 @@ _LOAD_TEST_EXCLUDED_GPU_PATTERN = re.compile(r"-(a100|h100|b200|h200|mi300|mi325
 
 _LOAD_TEST_EXCLUDED_ARM_PATTERN = re.compile(r"arm64g2(?:-|$)")
 
+_LOAD_TEST_EXCLUDED_LABELS: frozenset[str] = frozenset({"l-barm64g3-62-226"})
+
 
 @dataclass
 class RunnerAllocation:
@@ -193,8 +195,9 @@ def get_available_runners(
     Returns (labels, excluded_count). ``excluded_count`` covers both
     region-based exclusions (fleets unavailable in the target region) and
     hardware-based exclusions (high-end GPU defs matching
-    ``_LOAD_TEST_EXCLUDED_GPU_PATTERN`` and ARM Graviton-2 defs matching
-    ``_LOAD_TEST_EXCLUDED_ARM_PATTERN``).
+    ``_LOAD_TEST_EXCLUDED_GPU_PATTERN``, ARM Graviton-2 defs matching
+    ``_LOAD_TEST_EXCLUDED_ARM_PATTERN`` and labels listed in
+    ``_LOAD_TEST_EXCLUDED_LABELS``).
     """
     labels: set[str] = set()
     excluded_count = 0
@@ -213,7 +216,11 @@ def get_available_runners(
                 runner = data["runner"]
                 name = runner["name"]
 
-                if _LOAD_TEST_EXCLUDED_GPU_PATTERN.search(name) or _LOAD_TEST_EXCLUDED_ARM_PATTERN.search(name):
+                if (
+                    name in _LOAD_TEST_EXCLUDED_LABELS
+                    or _LOAD_TEST_EXCLUDED_GPU_PATTERN.search(name)
+                    or _LOAD_TEST_EXCLUDED_ARM_PATTERN.search(name)
+                ):
                     excluded_count += 1
                     continue
 
