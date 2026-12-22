@@ -78,6 +78,8 @@ class Grant:
     output_limits: manifest_schema.OutputLimits = field(default_factory=manifest_schema.OutputLimits)
     # Files the task takes from the default branch of `clone_repo` (manifest.TrustedFile).
     trusted_files: tuple = ()
+    # Whether the task checks that default branch out whole at ~/trusted.
+    trusted_checkout: bool = False
     # Seconds the run has, from the request to the result.
     deadline_s: int = manifest_schema.DEFAULT_DEADLINE_S
     # The harness the manifest picks, and its arguments: the manifest's, then the
@@ -253,7 +255,9 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     if harness_args and manifest.harness == "builtin":
         raise Denied(f"manifest {manifest.name} runs the built-in agent, which takes no harness_args")
     try:
-        harness.check_denied(manifest.harness, harness_args)
+        # Joined, as the harness reads them: a value-taking flag the manifest leaves last
+        # takes the caller's first argument as its value.
+        harness.check_denied(manifest.harness, manifest.harness_args + harness_args, manifest.trusted_checkout)
         harness.check_overrides(manifest.harness, manifest.harness_args, harness_args)
     except ValueError as exc:
         raise Denied(str(exc)) from None
@@ -273,6 +277,7 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         input_limits=manifest.input_limits,
         output_limits=manifest.output_limits,
         trusted_files=manifest.trusted_files,
+        trusted_checkout=manifest.trusted_checkout,
         deadline_s=manifest.deadline_s,
         harness=manifest.harness,
         # The manifest's first: a caller's last flag cannot take one of them as its value,

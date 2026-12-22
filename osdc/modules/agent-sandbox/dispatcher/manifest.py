@@ -221,6 +221,9 @@ class Manifest:
     output_limits: OutputLimits = OutputLimits()
     # Files the task gets from the default branch (sandbox.trusted_files).
     trusted_files: tuple[TrustedFile, ...] = ()
+    # Whether the whole default branch is checked out at ~/trusted
+    # (sandbox.trusted_checkout; harness.TRUSTED_CHECKOUT).
+    trusted_checkout: bool = False
     # Seconds from the request to the result, waiting for a pod included
     # (sandbox.deadline_seconds).
     deadline_s: int = DEFAULT_DEADLINE_S
@@ -397,6 +400,17 @@ def _trusted_files(value, where: str) -> tuple[TrustedFile, ...]:
     return tuple(entries)
 
 
+def _trusted_checkout(value, trusted_files: tuple[TrustedFile, ...], where: str) -> bool:
+    """Whether to check the default branch out at ~/trusted. A trusted file may not land
+    there too: one would write over the other."""
+    if not isinstance(value, bool):
+        raise ManifestError(f"{where}: expected true or false, got {type(value).__name__}")
+    for f in trusted_files if value else ():
+        if f.to == harness.CHECKOUT_DIR or f.to.startswith(harness.CHECKOUT_DIR + "/"):
+            raise ManifestError(f"{where}: trusted file {f.to!r} would land in ~/{harness.CHECKOUT_DIR}")
+    return value
+
+
 def _effect(entry, where: str) -> EffectSpec:
     entry = _mapping(entry, where, {"effect", "max_bytes", "name", "conclusions"}, {"effect"})
     kind = _string(entry["effect"], f"{where}.effect")
@@ -493,6 +507,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             "input_files",
             "output_files",
             "trusted_files",
+            "trusted_checkout",
             "deadline_seconds",
             "harness",
             "harness_args",
@@ -504,6 +519,9 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
     output_limits = _output_limits(sandbox.get("output_files", {}), f"{name}.sandbox.output_files")
     trusted_files = _trusted_files(sandbox.get("trusted_files", []), f"{name}.sandbox.trusted_files")
+    trusted_checkout = _trusted_checkout(
+        sandbox.get("trusted_checkout", False), trusted_files, f"{name}.sandbox.trusted_checkout"
+    )
     deadline = sandbox.get("deadline_seconds", DEFAULT_DEADLINE_S)
     if isinstance(deadline, bool) or not isinstance(deadline, int) or not 300 <= deadline <= MAX_DEADLINE_S:
         raise ManifestError(f"{name}.sandbox.deadline_seconds: must be an integer in 300..{MAX_DEADLINE_S}")
@@ -519,8 +537,11 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
         raise ManifestError(str(exc)) from None
     if harness_args and harness_name == "builtin":
         raise ManifestError(f"{where}: the built-in agent takes no arguments")
+    if trusted_checkout and harness_name == "builtin":
+        # Its tools read the checkout under review only, so the model could never see it.
+        raise ManifestError(f"{name}.sandbox.trusted_checkout: the built-in agent cannot read it")
     try:
-        harness.check_denied(harness_name, harness_args)
+        harness.check_denied(harness_name, harness_args, trusted_checkout)
     except ValueError as exc:
         raise ManifestError(f"{where}: {exc}") from None
 
@@ -550,6 +571,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
         input_limits=input_limits,
         output_limits=output_limits,
         trusted_files=trusted_files,
+        trusted_checkout=trusted_checkout,
         deadline_s=deadline,
         harness=harness_name,
         harness_args=harness_args,
