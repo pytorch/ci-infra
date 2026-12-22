@@ -438,19 +438,20 @@ jobs:
           "
 
   # BEGIN_HF_CACHE_GPU
-  # Runs on an L4 (g6) runner. g6 is region-restricted (e.g. excluded in
-  # us-west-1); where it's unavailable this block is stripped so the job doesn't
-  # queue forever for a runner that can't come online. See REGION_GATED_BLOCKS
-  # in integration-tests/scripts/python/phases.py.
+  # Runs on an A10G (g5) runner. Where the g5 fleet is region-excluded this
+  # block is stripped so the job doesn't queue forever for a runner that can't
+  # come online. See REGION_GATED_BLOCKS in
+  # integration-tests/scripts/python/phases.py.
   # Load Qwen2.5-7B from the cache and generate — the real "use the model" path
   # (loading reads the weights through the mount). Seed once with
   # `scripts/hf-cache-seed.py <cluster> Qwen/Qwen2.5-7B-Instruct`.
   test-hf-cache-large-read:
     # GPU: CPU loading keeps weights mmap'd from the FUSE, so generate() SIGBUSes
     # faulting them (repro'd on 32/64GB, even low_cpu_mem_usage=False). On GPU
-    # weights go to VRAM, so generate never touches the FUSE. A single L4 (24GB)
-    # fits 7B bf16 — far cheaper than an A100/p4d node for a 1-GPU test.
-    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86aavx2-29-113-l4"] }
+    # weights go to VRAM, so generate never touches the FUSE. A single A10G (24GB)
+    # fits 7B bf16. The 11-41 A10G pool is OSDC's busiest GPU pool, so it rarely
+    # lacks warm capacity and queues far less than the low-volume 29-113 L4 pool.
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86aavx2-11-41-a10g"] }
     container:
       image: python:3.12-slim
     env:
