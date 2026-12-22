@@ -352,6 +352,13 @@ class TestTrustedFilesEnv:
         grant = dataclasses.replace(a_grant(), trusted_files=(manifest.TrustedFile("a/b", ".claude/b"),))
         assert json.loads(kube.task_env(grant, 0)["SANDBOX_TRUSTED_FILES"]) == [{"path": "a/b", "to": ".claude/b"}]
 
+    def test_a_grant_without_a_trusted_checkout_sends_none(self):
+        assert kube.task_env(a_grant(), 0)["SANDBOX_TRUSTED_CHECKOUT"] == ""
+
+    def test_the_manifests_trusted_checkout_reaches_the_task(self):
+        grant = dataclasses.replace(a_grant(), harness="claude-code", trusted_checkout=True)
+        assert kube.task_env(grant, 0)["SANDBOX_TRUSTED_CHECKOUT"] == "1"
+
 
 class TestDeadline:
     def test_a_task_runs_under_its_manifests_deadline(self, fake_k8s):
@@ -436,6 +443,7 @@ class TestGitProxy:
             "BEDROCK_DEFAULT_MODEL_ID",
             "SANDBOX_SIZE",  # the size's name, from its template
             "SANDBOX_TRUSTED_FILES",  # repository paths from the manifest, no content
+            "SANDBOX_TRUSTED_CHECKOUT",  # "1" when the manifest checks out the default branch
             "SANDBOX_HARNESS",  # the manifest's harness name
             "SANDBOX_HARNESS_ARGS",  # the caller's harness arguments, checked by harness.py
             "SANDBOX_MCP_SERVICES",  # granted MCP service NAMES; the gateway holds the credentials

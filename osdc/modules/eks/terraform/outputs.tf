@@ -36,6 +36,16 @@ output "private_subnets_by_az" {
   value       = module.vpc.private_subnets_by_az
 }
 
+output "nat_gateway_ids" {
+  description = "IDs of the NAT gateways private subnets route through: the regional NAT gateway, or the zonal ones"
+  value       = module.vpc.nat_gateway_ids
+}
+
+output "nat_gateway_public_ips" {
+  description = "Public IPv4 addresses private subnets egress from. Regional: map of AZ name to its EIPs. Zonal: map of nat-1..N to each NAT gateway's EIPs."
+  value       = module.vpc.nat_gateway_public_ips
+}
+
 output "cluster_security_group_id" {
   value = module.eks.cluster_security_group_id
 }

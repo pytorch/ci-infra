@@ -82,6 +82,9 @@ TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?
 MAX_TRUSTED_BYTES = 8 * 1024 * 1024
 MAX_TRUSTED_FILES = 512
 TRUSTED_TIMEOUT_S = 120
+# Where a manifest's trusted_checkout puts the whole default branch, under the home
+# directory. dispatcher/harness.py CHECKOUT_DIR holds the same name.
+TRUSTED_CHECKOUT_DIR = "trusted"
 # Regular files only: a symlink or a submodule in a trusted path is refused, not followed.
 _FILE_MODES = {b"100644": 0o644, b"100755": 0o755}
 # The result travels on stdout, of which the dispatcher takes 1 MiB. Every
@@ -272,9 +275,12 @@ def diff_against(repo: str, dest: str, base: str) -> tuple[list[str], int, str, 
     return files, len(files), capped, truncated
 
 
-def install_trusted_files(repo: str, dest: str, entries: list[dict], home: str) -> list[str]:
+def install_trusted_files(
+    repo: str, dest: str, entries: list[dict], home: str, checkout: bool = False
+) -> tuple[list[str], str]:
     """Copy each {"path", "to"} from the DEFAULT branch of `repo` to `home`/`to`, and
-    return the `to`s. Raises on any failure.
+    return the `to`s and the commit they came from; with `checkout`, also check that
+    commit out whole at `home`/TRUSTED_CHECKOUT_DIR. Raises on any failure.
 
     The checkout in `dest` is the ref under review, which its author controls, so these
     files come from elsewhere: one more depth-1 fetch, of the default branch, into the same
@@ -321,6 +327,28 @@ def install_trusted_files(repo: str, dest: str, entries: list[dict], home: str) 
         raise ValueError(f"trusted files total more than {MAX_TRUSTED_BYTES} bytes")
     if len(plan) > MAX_TRUSTED_FILES:
         raise ValueError(f"trusted files are more than {MAX_TRUSTED_FILES} files")
+    if checkout:
+        for to in {to for to, *_ in plan}:
+            if to == TRUSTED_CHECKOUT_DIR or to.startswith(TRUSTED_CHECKOUT_DIR + "/"):
+                raise ValueError(f"{to} would land in the trusted checkout")
+        # The whole tree, for an agent that searches what the repository has accepted: a
+        # review's REVIEW.md guides, say. A worktree of the same repository, so no second
+        # fetch and the checkout under review is untouched; the caps above are for files
+        # copied one by one and do not apply (README gives what pytorch's main costs).
+        # Symlinks are written as plain files holding their target, so nothing in the
+        # tree leads out of it. Before the trusted files, so none of them (a ~/.gitconfig
+        # or ~/.config/git/attributes, say) changes how git writes it.
+        git(
+            "-c",
+            "core.symlinks=false",
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            os.path.join(home, TRUSTED_CHECKOUT_DIR),
+            tip,
+            timeout=CLONE_TIMEOUT_S,
+        )
     installed = []
     for to, rel, sha, file_mode in plan:
         data = git("cat-file", "blob", sha)
@@ -331,7 +359,7 @@ def install_trusted_files(repo: str, dest: str, entries: list[dict], home: str) 
         os.chmod(target, file_mode)
         if to not in installed:
             installed.append(to)
-    return installed
+    return installed, tip
 
 
 def _trusted_field(spec: dict) -> list[dict]:
@@ -353,6 +381,15 @@ def _trusted_field(spec: dict) -> list[dict]:
     if not ok:
         raise ValueError("SANDBOX_TRUSTED_FILES is not a list of {path, to} with plain paths")
     return entries
+
+
+def _trusted_checkout_field(spec: dict) -> bool:
+    """Whether to check the default branch out, from SANDBOX_TRUSTED_CHECKOUT ("1" or
+    absent). Raises ValueError for anything else."""
+    raw = spec.get("trusted_checkout") or ""
+    if raw not in ("", "1"):
+        raise ValueError("SANDBOX_TRUSTED_CHECKOUT is not 1")
+    return raw == "1"
 
 
 @contextlib.contextmanager
@@ -695,8 +732,15 @@ def run_task(spec: dict) -> dict:
 
         try:
             trusted = _trusted_field(spec)
-            if trusted:
-                result["trusted_files"] = install_trusted_files(repo, workdir, trusted, os.path.expanduser("~"))
+            checkout = _trusted_checkout_field(spec)
+            if trusted or checkout:
+                installed, tip = install_trusted_files(repo, workdir, trusted, os.path.expanduser("~"), checkout)
+                # The default branch can move between the caller's run and this fetch.
+                result["trusted_sha"] = tip
+                if trusted:
+                    result["trusted_files"] = installed
+                if checkout:
+                    result["trusted_checkout"] = TRUSTED_CHECKOUT_DIR
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as exc:
             # The task stops: a review without the skills it was meant to load would look
             # like a review.

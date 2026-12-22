@@ -1,0 +1,41 @@
+# pytorch's automatic PR review, run in the sandbox: the `review_sandbox` job of
+# .github/workflows/hardened-pr-review-run.yml, the default-branch stage of the split
+# pattern (an untrusted capture stage, then this one, started by workflow_run). Each
+# review is two tasks: stage A runs the pr-review skill, stage B turns its review into
+# the findings file. The job publishes the result itself, so the run proposes no effects.
+name: pytorch-pr-review
+owner: pytorch-dev-infra
+clients:
+  repos:
+    - repository: pytorch/pytorch
+      repository_id: "65600975"
+      repository_owner_id: "21003710"
+  triggers: [workflow_run]
+  # The dispatcher admits a workflow, not a job. Of that file's jobs only review_sandbox
+  # runs on a self-hosted runner (runner_environments' default); the rest run on
+  # github-hosted ones and are refused.
+  workflows: [.github/workflows/hardened-pr-review-run.yml]
+model:
+  id: us.anthropic.claude-opus-5-5
+sandbox:
+  repos: [pytorch/pytorch]
+  harness: claude-code
+  # The skills the review loads, from the default branch.
+  trusted_files:
+    - path: .agents/skills/pr-review
+      to: .claude/skills/pr-review
+    - path: .agents/skills/cuda-streams
+      to: .claude/skills/cuda-streams
+  # The directory review guides (REVIEW.md) wherever they live on the default branch, so
+  # the review can follow main's copies. The pull request's own stay readable as code
+  # under review; which ones guide the review is up to the caller's prompt.
+  trusted_checkout: true
+  # The caller allows the tools each stage uses; these stay denied whatever it allows.
+  # No shell: it could reach every repository git-proxy serves
+  # (docs/harness-denied-flags.md). No writes, no web and no wake-ups: a review only
+  # reads. Nothing under /proc (the process environment) or ~/.aws.
+  harness_args:
+    - --disallowedTools
+    - Bash,Write,Edit,MultiEdit,NotebookEdit,WebFetch,WebSearch,ScheduleWakeup,Read(//proc/**),Read(~/.aws/**)
+  # About 35 minutes, counting the clone; the calling job's step timeouts assume it.
+  deadline_seconds: 2100

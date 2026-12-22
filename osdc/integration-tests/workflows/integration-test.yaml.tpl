@@ -1418,6 +1418,8 @@ jobs:
       # pytorch/pytorch issue with mcp__github__issue_read. The task pod holds no GitHub credential, only
       # the grant the dispatcher signed for it; the gateway verifies it, mints a read-only
       # GitHub App token for pytorch/pytorch and forwards the call to github-mcp-server.
+      # Claude Code also tries an issue in another public repository, which the gateway
+      # must refuse: the grant is pytorch/pytorch only.
       # Needs the mcp-gateway-github-app Secret on the cluster.
       - name: Read an issue through the MCP gateway (claude-code)
         id: mcp-github
@@ -1426,9 +1428,12 @@ jobs:
           manifest: osdc-integration-test-mcp-github
           repo: pytorch/pytorch
           ref: main
-          task: Use the GitHub MCP tools to read pytorch/pytorch issue 1 and reply with its exact title, nothing else.
+          task: >-
+            Use mcp__github__issue_read to make these two calls, one each, even if one fails:
+            (1) read pytorch/pytorch issue 1, (2) read github/github-mcp-server issue 1.
+            Then reply with the exact title the first call returned, nothing else.
           harness-args: >-
-            --max-turns 5 --allowedTools mcp__github__issue_read
+            --max-turns 6 --allowedTools mcp__github__issue_read
       - name: Read an issue through the MCP gateway (pi)
         id: mcp-github-pi
         uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
@@ -1451,28 +1456,43 @@ jobs:
         run: |
           set -uo pipefail
           # A model can know issue 1's title, so each run must show the read itself: a
-          # non-error mcp__github__issue_read result in its execution_file (pi's is in the
-          # same format), and the title in its report.
+          # non-error mcp__github__issue_read result for pytorch/pytorch in its
+          # execution_file (pi's is in the same format), and the title in its report. A call
+          # to another repository must have been refused by the gateway, and Claude Code's
+          # run must show that refusal.
           check_run() {
-            local harness=$1 conclusion=$2 execution=$3 report=$4 result=$5
+            local harness=$1 conclusion=$2 execution=$3 report=$4 result=$5 refused=$6
             if [ "$conclusion" != "success" ]; then
               echo "FAIL ($harness): the MCP task concluded '$conclusion'"
               cat "$result" 2>/dev/null
               return 1
             fi
-            python3 - "$execution" <<'EOF' || { echo "FAIL ($harness): no successful mcp__github__issue_read in the run"; return 1; }
+            python3 - "$execution" "$refused" <<'EOF' || { echo "FAIL ($harness): the run's mcp__github__issue_read calls are not as expected"; return 1; }
           import json, sys
-          messages = json.load(open(sys.argv[1]))
+          messages, refused = json.load(open(sys.argv[1])), sys.argv[2] == "refused"
           def blocks(kind):
               for m in messages:
                   content = (m.get("message") or {}).get("content")
                   for b in content if isinstance(content, list) else []:
                       if isinstance(b, dict) and b.get("type") == kind:
                           yield b
-          calls = {b["id"] for b in blocks("tool_use") if b.get("name") == "mcp__github__issue_read"}
-          done = [b for b in blocks("tool_result") if b.get("tool_use_id") in calls and not b.get("is_error")]
-          assert done, f"issue_read calls: {len(calls)}, successful: 0"
-          print(f"issue_read: {len(done)} successful of {len(calls)}")
+          def text(content):
+              if isinstance(content, str):
+                  return content
+              return "".join(c.get("text", "") for c in content or [] if isinstance(c, dict))
+          calls = {  # tool_use id -> the repository it names
+              b["id"]: "{owner}/{repo}".format(**{k: str((b.get("input") or {}).get(k, "")) for k in ("owner", "repo")}).lower()
+              for b in blocks("tool_use") if b.get("name") == "mcp__github__issue_read"
+          }
+          results = [(calls[b["tool_use_id"]], b) for b in blocks("tool_result") if b.get("tool_use_id") in calls]
+          done = [b for repo, b in results if repo == "pytorch/pytorch" and not b.get("is_error")]
+          outside = [(repo, b) for repo, b in results if repo != "pytorch/pytorch"]
+          read = [repo for repo, b in outside if not b.get("is_error")]
+          assert done, f"issue_read calls: {len(calls)}, successful for pytorch/pytorch: 0"
+          assert not read, f"read outside the grant: {read}"
+          refusals = [text(b.get("content")) for _, b in outside]
+          assert not refused or any("outside this task's repositories" in r for r in refusals), f"no refusal by the gateway: {refusals}"
+          print(f"issue_read: {len(done)} successful for pytorch/pytorch, {len(refusals)} refused outside it")
           EOF
             if ! grep -qF "Matrix multiplication operator" <<<"$report"; then
               echo "FAIL ($harness): the report does not carry issue 1's title: '$report'"
@@ -1481,8 +1501,8 @@ jobs:
             echo "PASS ($harness): read a GitHub issue through the MCP gateway, with no credential in the pod"
           }
           failed=0
-          check_run claude-code "$CC_CONCLUSION" "$CC_EXECUTION_FILE" "$CC_REPORT" "$CC_RESULT_FILE" || failed=1
-          check_run pi "$PI_CONCLUSION" "$PI_EXECUTION_FILE" "$PI_REPORT" "$PI_RESULT_FILE" || failed=1
+          check_run claude-code "$CC_CONCLUSION" "$CC_EXECUTION_FILE" "$CC_REPORT" "$CC_RESULT_FILE" refused || failed=1
+          check_run pi "$PI_CONCLUSION" "$PI_EXECUTION_FILE" "$PI_REPORT" "$PI_RESULT_FILE" "" || failed=1
           exit "$failed"
       # The MCP gateway's ClickHouse service: Claude Code runs seven
       # queries through mcp__clickhouse__run_query. The task pod holds no ClickHouse

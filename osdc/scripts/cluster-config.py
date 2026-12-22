@@ -44,6 +44,10 @@ WINDOWS_AMI_FAMILIES = ("Windows2022",)
 # deploy scripts eval.
 IAM_ROLE_NAME_RE = re.compile(r"[A-Za-z0-9_+=.@-]{1,64}")
 
+NAT_GATEWAY_MODES = ("zonal", "regional")
+# AWS caps a regional NAT gateway at 32 Elastic IPs per availability zone.
+NAT_EIPS_PER_AZ_MAX = 32
+
 
 def load_config():
     with open(CONFIG_PATH) as f:
@@ -76,30 +80,61 @@ def validate_windows(cluster_id, cluster_cfg, defaults=None):
         sys.exit(1)
 
 
+def fail(cluster_id, message):
+    print(f"Error: {cluster_id}: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def base_config(cluster_cfg, defaults):
+    """The cluster's base: settings over the flat top-level defaults:, as tofu receives them."""
+    return {**defaults, **(cluster_cfg.get("base") or {})}
+
+
+def validate_nat_config(cluster_id, base):
+    """Fail fast on an invalid NAT gateway setup; return the resolved NAT settings.
+
+    nat_gateway_retain_previous keeps the other mode's NAT gateways during a
+    cutover, so only then may both modes' EIP knobs be set. single_nat_gateway
+    shapes zonal NATs alone and cannot be combined with any regional NAT.
+    """
+    mode = base.get("nat_gateway_mode", "zonal")
+    if mode not in NAT_GATEWAY_MODES:
+        fail(cluster_id, f"base.nat_gateway_mode must be one of {', '.join(NAT_GATEWAY_MODES)}, got {mode!r}")
+    retain_previous = base.get("nat_gateway_retain_previous", False)
+    if not isinstance(retain_previous, bool):
+        fail(cluster_id, f"base.nat_gateway_retain_previous must be true or false, got {retain_previous!r}")
+    eips_per_az = base.get("nat_eips_per_az")
+    if eips_per_az is not None and (
+        isinstance(eips_per_az, bool) or not isinstance(eips_per_az, int) or not 1 <= eips_per_az <= NAT_EIPS_PER_AZ_MAX
+    ):
+        fail(
+            cluster_id, f"base.nat_eips_per_az must be an integer from 1 to {NAT_EIPS_PER_AZ_MAX}, got {eips_per_az!r}"
+        )
+    if base.get("single_nat_gateway", False) is True and (mode == "regional" or retain_previous):
+        fail(
+            cluster_id,
+            "base.single_nat_gateway cannot be true with nat_gateway_mode: regional or nat_gateway_retain_previous",
+        )
+    if not retain_previous:
+        if mode == "regional" and base.get("nat_secondary_eip_count") is not None:
+            fail(cluster_id, "base.nat_secondary_eip_count only applies to zonal NAT gateways")
+        if mode == "zonal" and eips_per_az is not None:
+            fail(cluster_id, "base.nat_eips_per_az only applies to a regional NAT gateway")
+    return {"mode": mode, "retain_previous": retain_previous, "eips_per_az": eips_per_az}
+
+
 def validate_viewer_roles(cluster_id, viewer_roles, admin_roles):
     """Exit 1 unless access_config.cluster_viewer_role_names is a list of IAM role
     names that none of the cluster's admin roles repeat: EKS allows one access
     entry per principal, so a role in both lists would fail the apply."""
     if not isinstance(viewer_roles, list):
-        print(
-            f"Error: {cluster_id}: access_config.cluster_viewer_role_names must be a list, got {viewer_roles!r}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        fail(cluster_id, f"access_config.cluster_viewer_role_names must be a list, got {viewer_roles!r}")
     for role in viewer_roles:
         if not isinstance(role, str) or not IAM_ROLE_NAME_RE.fullmatch(role):
-            print(
-                f"Error: {cluster_id}: access_config.cluster_viewer_role_names has an invalid IAM role name {role!r}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+            fail(cluster_id, f"access_config.cluster_viewer_role_names has an invalid IAM role name {role!r}")
     overlap = sorted(set(viewer_roles) & set(admin_roles))
     if overlap:
-        print(
-            f"Error: {cluster_id}: {', '.join(overlap)} in both cluster_admin_role_names and cluster_viewer_role_names",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        fail(cluster_id, f"{', '.join(overlap)} in both cluster_admin_role_names and cluster_viewer_role_names")
 
 
 def resolve(cluster_cfg, defaults, dotpath):
@@ -117,7 +152,8 @@ def resolve(cluster_cfg, defaults, dotpath):
 
 def tfvars(cluster_id, cluster_cfg, defaults):
     """Produce -var flags for tofu from cluster config."""
-    base = {**defaults, **(cluster_cfg.get("base") or {})}
+    base = base_config(cluster_cfg, defaults)
+    nat = validate_nat_config(cluster_id, base)
     # Resolve nested config (e.g. coredns.replicas) using the same lookup
     # rules as resolve(): cluster value wins; otherwise defaults.
     coredns_replicas = resolve(cluster_cfg, defaults, "coredns.replicas")
@@ -147,7 +183,12 @@ def tfvars(cluster_id, cluster_cfg, defaults):
         "ip_family": base.get("ip_family", defaults.get("ip_family", "ipv6")),
         "coredns_replicas": coredns_replicas,
         "vpc_cni_enable_network_policy": str(network_policy).lower(),
+        "nat_gateway_mode": nat["mode"],
     }
+    if nat["eips_per_az"] is not None:
+        pairs["nat_eips_per_az"] = nat["eips_per_az"]
+    if nat["retain_previous"]:
+        pairs["nat_gateway_retain_previous"] = "true"
     # Optional fields — only emit if explicitly set
     access_config = cluster_cfg.get("access_config") or base.get("access_config") or {}
     if "authentication_mode" in access_config:

@@ -205,6 +205,44 @@ def test_claude_code_prompt_files_only_from_trusted_paths(flag):
                 harness.check_denied("claude-code", args)
 
 
+@pytest.mark.parametrize(
+    ("harness_name", "flag"),
+    [
+        ("claude-code", "--system-prompt-file"),
+        ("claude-code", "--append-system-prompt-file"),
+        ("pi", "-e"),
+        ("pi", "--extension"),
+        ("pi", "--skill"),
+        ("pi", "--result-schema"),
+    ],
+)
+def test_a_file_loading_flag_may_not_reach_into_the_trusted_checkout(harness_name, flag):
+    inside = (
+        "/home/sandbox/trusted",
+        "/home/sandbox/trusted/prompt.md",
+        "/home/sandbox/trusted/a/b.md",
+        "/home/sandbox/x/../trusted/a.json",
+    )
+    for path in inside:
+        for args in ((flag, path), (f"{flag}={path}",)):
+            with pytest.raises(ValueError, match=r"may not load from the trusted checkout|takes only a path"):
+                harness.check_denied(harness_name, args, True)
+    # Beside the checkout, or with none, only the TRUSTED_ROOT rule applies.
+    harness.check_denied(harness_name, (flag, "/home/sandbox/trusted-skills/x.md"), True)
+    harness.check_denied(harness_name, (flag, "/home/sandbox/trusted/prompt.md"))
+
+
+def test_the_checkout_rule_is_what_refuses_a_canonical_path_inside_it():
+    with pytest.raises(ValueError, match="may not load from the trusted checkout"):
+        harness.check_denied("pi", ("--skill", "/home/sandbox/trusted/s"), True)
+    with pytest.raises(ValueError, match="may not load from the trusted checkout"):
+        harness.check_denied("pi", ("--result-schema", "/home/sandbox/x/../trusted/a.json"), True)
+
+
+def test_an_inline_result_schema_is_not_a_path():
+    harness.check_denied("pi", ("--result-schema", '{"type": "object"}'), True)
+
+
 def test_claude_code_inline_addendum_is_unchanged():
     harness.check_denied("claude-code", ("--append-system-prompt", "/workspace/repo/AGENTS.md"))
 

@@ -197,6 +197,7 @@ def task_env(grant, deadline: int, mcp_token: str = "") -> dict[str, str]:
         "SANDBOX_TRUSTED_FILES": json.dumps([{"path": f.path, "to": f.to} for f in grant.trusted_files])
         if grant.trusted_files
         else "",
+        "SANDBOX_TRUSTED_CHECKOUT": "1" if grant.trusted_checkout else "",
         # Empty for the built-in agent, so task.py drops both like the other empties.
         "SANDBOX_HARNESS": "" if grant.harness == "builtin" else grant.harness,
         "SANDBOX_HARNESS_ARGS": json.dumps(list(grant.harness_args)) if grant.harness_args else "",

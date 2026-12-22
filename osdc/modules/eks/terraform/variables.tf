@@ -45,6 +45,34 @@ variable "single_nat_gateway" {
   default     = false
 }
 
+variable "nat_gateway_mode" {
+  description = "Private subnet egress: 'zonal' (one NAT gateway per AZ, or one with single_nat_gateway) or 'regional' (one regional NAT gateway with nat_eips_per_az EIPs in each AZ). Per-cluster via clusters.yaml (base.nat_gateway_mode)."
+  type        = string
+  default     = "zonal"
+
+  validation {
+    condition     = contains(["zonal", "regional"], var.nat_gateway_mode)
+    error_message = "nat_gateway_mode must be 'zonal' or 'regional'."
+  }
+}
+
+variable "nat_eips_per_az" {
+  description = "EIPs the regional NAT gateway uses in each AZ. Per-cluster via clusters.yaml (base.nat_eips_per_az)."
+  type        = number
+  default     = 32
+
+  validation {
+    condition     = floor(var.nat_eips_per_az) == var.nat_eips_per_az && var.nat_eips_per_az >= 1 && var.nat_eips_per_az <= 32
+    error_message = "nat_eips_per_az must be a whole number between 1 and 32 (AWS caps a regional NAT gateway at 32 IPv4 addresses per AZ)."
+  }
+}
+
+variable "nat_gateway_retain_previous" {
+  description = "Keep the NAT gateways and EIPs of the other mode while private routes switch to nat_gateway_mode. Set it for the apply that switches modes, then remove it so the next apply destroys the unused gateways. Per-cluster via clusters.yaml (base.nat_gateway_retain_previous)."
+  type        = bool
+  default     = false
+}
+
 variable "base_node_count" {
   description = "Number of base infrastructure nodes (fixed, tainted CriticalAddonsOnly)"
   type        = number
@@ -136,7 +164,7 @@ variable "nat_secondary_eip_count" {
 
   validation {
     condition     = var.nat_secondary_eip_count >= 0 && var.nat_secondary_eip_count <= 7
-    error_message = "nat_secondary_eip_count must be between 0 and 7 (AWS caps a NAT gateway at 8 IPv4 addresses)."
+    error_message = "nat_secondary_eip_count must be between 0 and 7 (AWS caps a zonal NAT gateway at 8 IPv4 addresses)."
   }
 }
 
