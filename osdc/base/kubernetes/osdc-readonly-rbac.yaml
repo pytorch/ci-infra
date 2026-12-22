@@ -1,0 +1,81 @@
+# Read-only Kubernetes access for the osdc-readonly group.
+#
+# The EKS module maps each role in access_config.cluster_viewer_role_names
+# (clusters.yaml) to this group, together with AmazonEKSViewPolicy, which
+# covers namespaced reads (pods, logs, deployments, daemonsets, ...) but not
+# nodes or the OSDC CRDs. This ClusterRole adds the reads rollout checks and
+# debugging need on top of it. Clusters with no viewer roles map nobody here.
+#
+# get/list/watch only. Never add secrets, any subresource (pods/exec,
+# pods/attach, pods/portforward, */proxy, serviceaccounts/token), wildcards,
+# or impersonate: tests/unit/test_osdc_readonly_rbac.py enforces it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: osdc-readonly
+  labels:
+    app.kubernetes.io/part-of: osdc
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["karpenter.sh"]
+    resources: ["nodepools", "nodeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["karpenter.k8s.aws"]
+    resources: ["ec2nodeclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["actions.github.com"]
+    resources: ["autoscalingrunnersets", "autoscalinglisteners", "ephemeralrunners", "ephemeralrunnersets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["scheduling.k8s.io"]
+    resources: ["priorityclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["crd.k8s.amazonaws.com"]
+    resources: ["eniconfigs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.aws"]
+    resources: ["policyendpoints"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["monitoring.coreos.com"]
+    resources: ["podmonitors", "servicemonitors", "prometheusrules"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxtemplates", "sandboxwarmpools", "sandboxclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles", "clusterrolebindings", "roles", "rolebindings"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: osdc-readonly
+  labels:
+    app.kubernetes.io/part-of: osdc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: osdc-readonly
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: osdc-readonly

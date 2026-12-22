@@ -3,6 +3,7 @@
 ## Prerequisites
 
 - AWS CLI configured with credentials for an IAM principal mapped to one of the roles in the target cluster's `access_config.cluster_admin_role_names` (e.g. `osdc_gha_staging` for `meta-staging-aws-ue1`, `osdc_gha_prod` for `meta-prod-aws-ue2`). How those credentials are acquired (SSO, role assumption, static keys) is left to the operator's organization — the project does not prescribe a profile or login flow.
+- For read-only debugging only: credentials for a role in the cluster's `access_config.cluster_viewer_role_names` instead (e.g. `SSOViewOnly` on the Meta clusters). See [Read-only debugging](#read-only-debugging).
 - `mise` installed ([mise.jdx.dev](https://mise.jdx.dev))
 - `just` installed (not managed by `mise` — install separately)
 - Docker with **BuildKit** enabled — local deploys build container images (e.g. `image-cache-janitor`) and require BuildKit; see [Docker / BuildKit (local builds)](#docker--buildkit-local-builds) below
@@ -158,13 +159,31 @@ The `OSDC: Drain cluster` workflow sets it from its `drain_timeout_minutes` inpu
 
 ### Read-only debugging
 
+Each role in a cluster's `access_config.cluster_viewer_role_names` (`clusters.yaml`) gets an EKS access entry with `AmazonEKSViewPolicy` (cluster scope) and the Kubernetes group `osdc-readonly`, which `base/kubernetes/osdc-readonly-rbac.yaml` binds to a get/list/watch ClusterRole over nodes, Karpenter, ARC, metrics and the other cluster-scoped resources and CRDs the smoke tests read. Together they cover pods and their logs, workloads, nodes, NodeClaims and NodePools. They exclude Secrets, `pods/exec`, `attach`, `portforward`, every `proxy` subresource, impersonation and every write. A role listed there must not also be in `cluster_admin_role_names`: EKS allows one access entry per principal, and `cluster-config.py` rejects the overlap.
+
+Build a separate kubeconfig for the viewer role, so it never shares a file with admin credentials. The kubeconfig's token command selects the profile through `AWS_PROFILE`, which exported access keys and `AWS_DEFAULT_PROFILE` override, so clear those first:
+
+```bash
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_DEFAULT_PROFILE
+VIEWER_KUBECONFIG="$(mktemp -d)/kubeconfig"
+aws --profile <view-only-profile> --region <region> eks update-kubeconfig \
+  --name <cluster_name> --kubeconfig "$VIEWER_KUBECONFIG"
+export KUBECONFIG="$VIEWER_KUBECONFIG"
+kubectl auth whoami -o jsonpath='{.status.userInfo.username}{"\n"}'
+```
+
+Stop unless that prints the viewer role's assumed-role ARN: anything else means other credentials sign the requests. Run every command below in that same shell. A new shell keeps neither the `unset` nor the variables: in it, run the `unset` line again, `export KUBECONFIG=<the viewer kubeconfig's full path>` (never an empty path, which falls back to the default kubeconfig), and the `whoami` check before any read. `just kubeconfig`, `just deploy-status` and `just deploy-history` rewrite the kubeconfig with the active AWS profile: do not run them with a viewer kubeconfig.
+
 ```bash
 kubectl get nodes
 kubectl get pods -A
 kubectl get nodepools                                # requires the karpenter module
+kubectl get nodeclaims
 kubectl get autoscalingrunnersets -n arc-runners
-helm list -A
+kubectl auth can-i get secrets -A                    # no
 ```
+
+`helm list -A` reads Helm's release Secrets, so it works only with admin access, not with a viewer role.
 
 ### Environment variables for `just deploy`
 

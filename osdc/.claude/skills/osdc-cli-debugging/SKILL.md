@@ -47,6 +47,8 @@ just kubeconfig <cluster>
 
 The just recipe reads `clusters.yaml` to resolve the cluster name and region automatically and delegates to `scripts/kubeconfig-lock.sh` (which serializes concurrent kubeconfig writes via a file lock). It aliases the kubectl context to the **cluster_name** (e.g. `pytorch-arc-cbr-production`, `meta-prod-aws-ue1`, `meta-staging-aws-ue1`) — there is no `eks-...` prefix. Switch contexts with `kubectl config use-context <cluster_name>` or scope a single call with `kubectl --context <cluster_name> ...`. Running `aws eks update-kubeconfig` by hand risks wrong cluster name, wrong region, or wrong kubeconfig context.
 
+**Exception: view-only credentials.** When your AWS credentials are a role in the cluster's `access_config.cluster_viewer_role_names` (e.g. `SSOViewOnly` on the Meta clusters), never run `just kubeconfig`: follow "Read-only debugging" in `docs/operations.md`, which writes a separate kubeconfig and checks the identity before any read. `just kubeconfig`, `just deploy-status` and `just deploy-history` rewrite the kubeconfig with whatever AWS profile is active, so they are operator-only; with the viewer kubeconfig, read the deploy-audit ConfigMaps directly (`kubectl get cm -n osdc-system`, "Debugging recipes" below). The viewer role cannot read Secrets, so `kubectl exec`, `helm list` and `helm get` fail with it.
+
 ## Corporate Proxy Bypass for kubectl / aws / EKS (MANDATORY)
 
 This sandbox inherits Meta's x2p proxy (`HTTPS_PROXY=http://localhost:10054`), which blocks the EKS API endpoints. **Every ad-hoc `kubectl`, `aws eks`, or `helm` call against the cluster MUST inline the bypass** — `export` does not persist across separate Bash tool invocations, so prefix each command:
@@ -292,7 +294,7 @@ For module state (karpenter, arc, monitoring, etc.) the pattern is the same but 
 - **NEVER** `aws` write operations (create-*, delete-*, modify-*, update-*, put-*, terminate-*, attach-*, detach-*, associate-*, disassociate-*, run-instances, etc.). Only `describe-*`, `list-*`, `get-*`, `head-*` verbs are safe.
 - **NEVER** scale, cordon, drain, or taint nodes directly
 - **NEVER** write to the project's git repo (no `git commit`, `git push`, `git merge`, `git rebase`, `git tag`, branch deletion). Read-only git commands are fine.
-- **NEVER** edit kubeconfig by hand — always go through `just kubeconfig <cluster>` (which uses `scripts/kubeconfig-lock.sh` to serialize concurrent writes)
+- **NEVER** edit kubeconfig by hand — always go through `just kubeconfig <cluster>` (which uses `scripts/kubeconfig-lock.sh` to serialize concurrent writes), or, for view-only credentials, the separate kubeconfig file "Read-only debugging" in `docs/operations.md` describes
 
 If you need to make a change, find or suggest the appropriate `just` recipe. Don't experiment with the cluster — even on staging.
 

@@ -148,8 +148,9 @@ module "eks" {
   coredns_replicas              = var.coredns_replicas
   vpc_cni_enable_network_policy = var.vpc_cni_enable_network_policy
 
-  authentication_mode      = var.authentication_mode
-  cluster_admin_role_names = var.cluster_admin_role_names
+  authentication_mode       = var.authentication_mode
+  cluster_admin_role_names  = var.cluster_admin_role_names
+  cluster_viewer_role_names = var.cluster_viewer_role_names
 
   tags = local.tags
 }

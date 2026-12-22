@@ -696,3 +696,94 @@ class TestWithRealYaml:
         assert code == 0
         out = capsys.readouterr().out
         assert "staging" in out
+
+
+# ============================================================================
+# access_config.cluster_viewer_role_names
+# ============================================================================
+
+
+def _viewer_tfvars(capsys, access_config):
+    cluster_cfg = {"cluster_name": "c", "region": "us-east-1", "access_config": access_config}
+    cluster_config.tfvars("c", cluster_cfg, {})
+    return capsys.readouterr().out
+
+
+class TestClusterViewerRoles:
+    def test_emitted_when_set(self, capsys):
+        out = _viewer_tfvars(capsys, {"cluster_viewer_role_names": ["SSOViewOnly"]})
+        assert '-var="cluster_viewer_role_names=SSOViewOnly"' in out
+
+    def test_multiple_roles_comma_joined(self, capsys):
+        out = _viewer_tfvars(capsys, {"cluster_viewer_role_names": ["SSOViewOnly", "other.role@x"]})
+        assert '-var="cluster_viewer_role_names=SSOViewOnly,other.role@x"' in out
+
+    @pytest.mark.parametrize("access_config", [{}, {"cluster_viewer_role_names": []}])
+    def test_omitted_when_unset_or_empty(self, capsys, access_config):
+        assert "cluster_viewer_role_names" not in _viewer_tfvars(capsys, access_config)
+
+    def test_admin_and_viewer_both_emitted(self, capsys):
+        out = _viewer_tfvars(
+            capsys,
+            {"cluster_admin_role_names": ["admin"], "cluster_viewer_role_names": ["SSOViewOnly"]},
+        )
+        assert '-var="cluster_admin_role_names=admin"' in out
+        assert '-var="cluster_viewer_role_names=SSOViewOnly"' in out
+
+    def test_overlap_with_admin_roles_exits_1(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _viewer_tfvars(
+                capsys,
+                {"cluster_admin_role_names": ["shared"], "cluster_viewer_role_names": ["SSOViewOnly", "shared"]},
+            )
+        assert exc.value.code == 1
+        assert "shared in both" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("value", ["SSOViewOnly", {"a": "b"}, 5])
+    def test_non_list_exits_1(self, capsys, value):
+        with pytest.raises(SystemExit) as exc:
+            _viewer_tfvars(capsys, {"cluster_viewer_role_names": value})
+        assert exc.value.code == 1
+        assert "must be a list" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "role",
+        ["", "a,b", "a b", 'a"b', "a$b", "a`b", "a;b", "a\\b", "role/x", "arn:aws", "a\n", "x" * 65, None, 7],
+    )
+    def test_invalid_role_name_exits_1(self, capsys, role):
+        with pytest.raises(SystemExit) as exc:
+            _viewer_tfvars(capsys, {"cluster_viewer_role_names": ["SSOViewOnly", role]})
+        assert exc.value.code == 1
+        assert "invalid IAM role name" in capsys.readouterr().err
+
+
+class TestRepoClustersViewerRoles:
+    """The checked-in clusters.yaml grants SSOViewOnly read access on the Meta
+    clusters only: the LF clusters live in another AWS account."""
+
+    META = (
+        "meta-staging-aws-ue1",
+        "meta-staging-aws-ue2",
+        "meta-prod-aws-ue1",
+        "meta-prod-aws-ue2",
+        "meta-prod-aws-uw2",
+        "meta-windows-dev-aws-ue1",
+    )
+    LF = ("lf-prod-aws-ue1", "lf-dev-aws-ue1", "lf-windows-dev-aws-ue1")
+
+    @pytest.fixture(scope="class")
+    def clusters(self):
+        path = Path(__file__).resolve().parent.parent / "clusters.yaml"
+        return yaml.safe_load(path.read_text())["clusters"]
+
+    @pytest.mark.parametrize("cluster_id", META)
+    def test_meta_cluster_has_viewer_role(self, clusters, cluster_id, capsys):
+        assert clusters[cluster_id]["access_config"]["cluster_viewer_role_names"] == ["SSOViewOnly"]
+        cluster_config.tfvars(cluster_id, clusters[cluster_id], {})
+        assert '-var="cluster_viewer_role_names=SSOViewOnly"' in capsys.readouterr().out
+
+    @pytest.mark.parametrize("cluster_id", LF)
+    def test_lf_cluster_has_no_viewer_role(self, clusters, cluster_id, capsys):
+        assert "cluster_viewer_role_names" not in (clusters[cluster_id].get("access_config") or {})
+        cluster_config.tfvars(cluster_id, clusters[cluster_id], {})
+        assert "cluster_viewer_role_names" not in capsys.readouterr().out

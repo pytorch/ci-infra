@@ -23,6 +23,7 @@ Usage:
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -37,6 +38,11 @@ CONFIG_PATH = Path(os.environ.get("CLUSTERS_YAML", Path(__file__).resolve().pare
 # are all pinned to Server 2022 (build 10.0.20348). Add another family only
 # when all three have been tested against it.
 WINDOWS_AMI_FAMILIES = ("Windows2022",)
+
+# IAM role name charset. It also keeps a role name from splitting into two at
+# the comma join below, or from breaking out of the -var="..." flag the
+# deploy scripts eval.
+IAM_ROLE_NAME_RE = re.compile(r"[A-Za-z0-9_+=.@-]{1,64}")
 
 NAT_GATEWAY_MODES = ("zonal", "regional")
 # AWS caps a regional NAT gateway at 32 Elastic IPs per availability zone.
@@ -117,6 +123,20 @@ def validate_nat_config(cluster_id, base):
     return {"mode": mode, "retain_previous": retain_previous, "eips_per_az": eips_per_az}
 
 
+def validate_viewer_roles(cluster_id, viewer_roles, admin_roles):
+    """Exit 1 unless access_config.cluster_viewer_role_names is a list of IAM role
+    names that none of the cluster's admin roles repeat: EKS allows one access
+    entry per principal, so a role in both lists would fail the apply."""
+    if not isinstance(viewer_roles, list):
+        fail(cluster_id, f"access_config.cluster_viewer_role_names must be a list, got {viewer_roles!r}")
+    for role in viewer_roles:
+        if not isinstance(role, str) or not IAM_ROLE_NAME_RE.fullmatch(role):
+            fail(cluster_id, f"access_config.cluster_viewer_role_names has an invalid IAM role name {role!r}")
+    overlap = sorted(set(viewer_roles) & set(admin_roles))
+    if overlap:
+        fail(cluster_id, f"{', '.join(overlap)} in both cluster_admin_role_names and cluster_viewer_role_names")
+
+
 def resolve(cluster_cfg, defaults, dotpath):
     """Resolve a dot-separated path like 'base.vpc_cidr' against cluster config with defaults."""
     parts = dotpath.split(".")
@@ -176,6 +196,11 @@ def tfvars(cluster_id, cluster_cfg, defaults):
     cluster_admin_roles = access_config.get("cluster_admin_role_names", [])
     if cluster_admin_roles:
         pairs["cluster_admin_role_names"] = ",".join(cluster_admin_roles)
+    cluster_viewer_roles = access_config.get("cluster_viewer_role_names")
+    if cluster_viewer_roles is not None:
+        validate_viewer_roles(cluster_id, cluster_viewer_roles, cluster_admin_roles or [])
+        if cluster_viewer_roles:
+            pairs["cluster_viewer_role_names"] = ",".join(cluster_viewer_roles)
     # Cost knobs for small clusters. Emitted only when the cluster (or defaults)
     # sets them, so existing clusters keep the terraform defaults (prod shape).
     for key in ("nat_secondary_eip_count", "base_node_subnet_count"):

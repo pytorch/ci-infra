@@ -145,6 +145,8 @@ clusters:
       authentication_mode: API_AND_CONFIG_MAP
       cluster_admin_role_names:
         - osdc_gha_staging
+      cluster_viewer_role_names:
+        - SSOViewOnly
     base:
       # One per AZ: this node group spans three subnets, and EBS is zonal, so two nodes
       # strand any base-infra PVC that lands in the uncovered AZ.
@@ -245,6 +247,8 @@ clusters:
       authentication_mode: API_AND_CONFIG_MAP
       cluster_admin_role_names:
         - osdc_gha_staging
+      cluster_viewer_role_names:
+        - SSOViewOnly
     base:
       # One per AZ: this node group spans three subnets, and EBS is zonal, so two nodes
       # strand any base-infra PVC that lands in the uncovered AZ.
@@ -348,6 +352,8 @@ clusters:
       authentication_mode: API_AND_CONFIG_MAP
       cluster_admin_role_names:
         - osdc_gha_prod
+      cluster_viewer_role_names:
+        - SSOViewOnly
     base:
       vpc_cidr: "10.4.0.0/16"
       nat_gateway_mode: regional
@@ -408,6 +414,8 @@ clusters:
       authentication_mode: API_AND_CONFIG_MAP
       cluster_admin_role_names:
         - osdc_gha_prod
+      cluster_viewer_role_names:
+        - SSOViewOnly
     base:
       vpc_cidr: "10.4.0.0/16"
       nat_gateway_mode: regional
@@ -496,6 +504,8 @@ clusters:
       authentication_mode: API_AND_CONFIG_MAP
       cluster_admin_role_names:
         - osdc_gha_prod
+      cluster_viewer_role_names:
+        - SSOViewOnly
     base:
       vpc_cidr: "10.28.0.0/16"  # next free /16 after meta-staging-aws-ue2's 10.24.0.0/16
       nat_gateway_mode: regional
@@ -725,6 +735,8 @@ clusters:
     state_bucket: ciforge-tfstate-meta-windows-dev-aws-ue1
     access_config:
       authentication_mode: API_AND_CONFIG_MAP
+      cluster_viewer_role_names:
+        - SSOViewOnly
     base:
       base_node_count: 1
       base_node_instance_type: t3a.large

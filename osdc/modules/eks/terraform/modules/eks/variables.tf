@@ -150,6 +150,12 @@ variable "cluster_admin_role_names" {
   default     = ""
 }
 
+variable "cluster_viewer_role_names" {
+  description = "Comma-separated IAM role names to grant read-only EKS access via access entries: AmazonEKSViewPolicy plus the osdc-readonly Kubernetes group (requires API or API_AND_CONFIG_MAP authentication mode)"
+  type        = string
+  default     = ""
+}
+
 variable "tags" {
   description = "Tags to apply to all resources"
   type        = map(string)

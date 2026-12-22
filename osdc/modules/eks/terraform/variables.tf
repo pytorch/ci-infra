@@ -149,6 +149,12 @@ variable "cluster_admin_role_names" {
   default     = ""
 }
 
+variable "cluster_viewer_role_names" {
+  description = "Comma-separated IAM role names to grant read-only EKS access (AmazonEKSViewPolicy plus the osdc-readonly Kubernetes group) via access entries"
+  type        = string
+  default     = ""
+}
+
 # --- Cost knobs for small (dev) clusters. Defaults reproduce the prod shape. ---
 
 variable "nat_secondary_eip_count" {
