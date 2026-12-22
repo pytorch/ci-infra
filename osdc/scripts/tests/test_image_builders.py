@@ -1,5 +1,6 @@
 """Unit tests for the Harbor image build steps of the deploy.sh scripts that
-build their own image: base/node-compactor and base/kubernetes/image-cache-janitor.
+build their own image: base/node-compactor, base/kubernetes/image-cache-janitor
+and modules/zombie-cleanup.
 
 Each test copies the component into a throwaway upstream tree (real
 harbor-image.sh, stubbed kubectl-apply.sh and mise-activate.sh) and runs the
@@ -41,6 +42,18 @@ find "$DIR/docker" "$DIR/scripts/python" \\
         "per_arch": True,
         "hashes_sources": False,
         "legacy_tag": """printf 'v2\\n' | cat - "$DIR/docker/Dockerfile" | sha256sum | cut -c1-12\n""",
+    },
+    "zombie-cleanup": {
+        "path": "modules/zombie-cleanup",
+        "args": ["test-cluster", "test-cluster-name", "us-east-1"],
+        "applies": 2,
+        "per_arch": False,
+        "hashes_sources": True,
+        "legacy_tag": """\
+find "$DIR/docker" "$DIR/scripts/python" \\
+  \\( -name '*.py' -o -name 'Dockerfile' -o -name 'pyproject.toml' \\) \\
+  ! -name 'test_*' ! -name 'conftest.py' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
+""",
     },
 }
 
