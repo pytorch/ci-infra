@@ -112,7 +112,7 @@ both claude-code and pi).
 
 ## 8. Prove it on staging
 
-A capability manifest granting the service and a step in `test-agent-sandbox`
+A capability manifest granting the service and a step in `test-agent-sandbox-mcp`
 (`osdc/integration-tests/workflows/integration-test.yaml.tpl`) that makes one real call
 through the gateway and fails unless it succeeded: one known record, read with one tool,
 checked in the run's `execution_file`, as `osdc-integration-test-mcp-github` reads

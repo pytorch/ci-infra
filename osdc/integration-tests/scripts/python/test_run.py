@@ -595,6 +595,50 @@ class TestGenerateWorkflow:
         assert ("Verify runner pods cannot reach Harbor internals" in steps) is network_policy
         assert "NETWORK_POLICY" not in result
 
+    AGENT_SANDBOX_JOBS = {
+        "test-agent-sandbox",
+        "test-agent-sandbox-claude",
+        "test-agent-sandbox-pi",
+        "test-agent-sandbox-mcp",
+    }
+
+    @staticmethod
+    def _real_template(cluster_modules):
+        return generate_workflow(
+            Path(__file__).resolve().parents[3],
+            prefix="mt-",
+            cluster_id="x",
+            cluster_name="x",
+            cluster_modules=cluster_modules,
+            ecr_pull_resolved_tag="testtag",
+            ecr_pull_sha="testsha",
+        )
+
+    def test_real_template_agent_sandbox_runs_as_parallel_jobs(self):
+        """The sandbox suite runs as jobs side by side, each able to authenticate to the dispatcher."""
+        jobs = yaml.safe_load(self._real_template(["arc-runners", "agent-sandbox"]))["jobs"]
+        assert {name for name in jobs if name.startswith("test-agent-sandbox")} == self.AGENT_SANDBOX_JOBS
+        for name in self.AGENT_SANDBOX_JOBS:
+            job = jobs[name]
+            assert job["permissions"]["id-token"] == "write", name
+            assert job["runs-on"]["labels"] == ["mt-l-x86iamx-8-32"], name
+            assert "needs" not in job, name
+
+    def test_real_template_agent_sandbox_stripped_without_module(self):
+        result = self._real_template(["arc-runners"])
+        assert "test-agent-sandbox" not in result
+        assert not any(name.startswith("test-agent-sandbox") for name in yaml.safe_load(result)["jobs"])
+
+    def test_real_template_agent_sandbox_token_helpers_match(self):
+        """Two jobs mint OIDC tokens with their own copy of the helper: the copies must not drift."""
+        jobs = yaml.safe_load(self._real_template(["arc-runners", "agent-sandbox"]))["jobs"]
+        helpers = [
+            [s for s in jobs[name]["steps"] if s["name"] == "Token helper"]
+            for name in ("test-agent-sandbox", "test-agent-sandbox-pi")
+        ]
+        assert all(len(h) == 1 for h in helpers), helpers
+        assert helpers[0] == helpers[1]
+
 
 class TestGenerateWorkflowNoopFallback:
     def test_noop_when_cluster_modules_empty(self, workflow_template):
