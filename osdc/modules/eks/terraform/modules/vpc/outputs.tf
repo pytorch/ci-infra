@@ -29,13 +29,18 @@ output "public_subnet_ids" {
 }
 
 output "nat_gateway_ids" {
-  description = "List of NAT Gateway IDs"
-  value       = aws_nat_gateway.this[*].id
+  description = "IDs of the NAT gateways private subnets route through: the regional NAT gateway, or the zonal ones"
+  value       = local.route_to_regional ? aws_nat_gateway.regional[*].id : aws_nat_gateway.this[*].id
 }
 
 output "nat_gateway_public_ips" {
-  description = "Map of NAT Gateway index (0-based) to list of public IPv4 addresses (primary first, then secondaries)."
-  value = {
+  description = "Public IPv4 addresses private subnets egress from. Regional: map of AZ name to its EIPs, in slot order. Zonal: map of nat-1..N to the NAT gateway's EIPs, primary first, then secondaries."
+  value = local.route_to_regional ? {
+    for az in var.azs : az => [
+      for key, eip in local.regional_nat_eips : aws_eip.nat_regional[key].public_ip
+      if eip.az == az
+    ]
+    } : {
     for nat_idx in range(local.nat_gateway_count) :
     "nat-${nat_idx + 1}" => concat(
       [aws_eip.nat[nat_idx].public_ip],

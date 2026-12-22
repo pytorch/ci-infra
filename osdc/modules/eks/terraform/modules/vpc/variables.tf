@@ -47,6 +47,34 @@ variable "nat_secondary_eip_count" {
   default     = 7
 }
 
+variable "nat_gateway_mode" {
+  description = "Private subnet egress: 'zonal' (one NAT gateway per AZ, or one with single_nat_gateway) or 'regional' (one regional NAT gateway with nat_eips_per_az EIPs in each AZ)"
+  type        = string
+  default     = "zonal"
+
+  validation {
+    condition     = contains(["zonal", "regional"], var.nat_gateway_mode)
+    error_message = "nat_gateway_mode must be 'zonal' or 'regional'."
+  }
+}
+
+variable "nat_eips_per_az" {
+  description = "EIPs the regional NAT gateway uses in each AZ"
+  type        = number
+  default     = 32
+
+  validation {
+    condition     = floor(var.nat_eips_per_az) == var.nat_eips_per_az && var.nat_eips_per_az >= 1 && var.nat_eips_per_az <= 32
+    error_message = "nat_eips_per_az must be a whole number between 1 and 32 (AWS caps a regional NAT gateway at 32 IPv4 addresses per AZ)."
+  }
+}
+
+variable "nat_gateway_retain_previous" {
+  description = "Keep the NAT gateways and EIPs of the mode nat_gateway_mode is not, so private routes switch modes in one apply and the old gateways are destroyed in a later one"
+  type        = bool
+  default     = false
+}
+
 variable "enable_dns_hostnames" {
   description = "Enable DNS hostnames in the VPC"
   type        = bool

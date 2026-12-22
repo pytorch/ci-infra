@@ -23,19 +23,6 @@ pytestmark = [pytest.mark.live, pytest.mark.aws]
 
 
 # ============================================================================
-# Fixtures
-# ============================================================================
-
-
-@pytest.fixture(scope="session")
-def eks_cluster_info(cluster_config):
-    """Fetch EKS cluster description once for all tests."""
-    cluster_name = cluster_config["cluster"]["cluster_name"]
-    region = cluster_config["cluster"].get("region", "us-west-2")
-    return run_aws(["eks", "describe-cluster", "--name", cluster_name, "--region", region])
-
-
-# ============================================================================
 # EKS Cluster
 # ============================================================================
 
@@ -374,25 +361,6 @@ class TestVPCSubnets:
     node group use at most the first three private subnets, because EKS can't
     move either to new AZs. Later subnets carry Karpenter nodes only.
     """
-
-    @pytest.fixture(scope="class")
-    def private_subnets(self, eks_cluster_info, cluster_config):
-        region = cluster_config["cluster"].get("region", "us-west-2")
-        vpc_id = eks_cluster_info["cluster"]["resourcesVpcConfig"]["vpcId"]
-        result = run_aws(
-            [
-                "ec2",
-                "describe-subnets",
-                "--region",
-                region,
-                "--filters",
-                f"Name=vpc-id,Values={vpc_id}",
-                "Name=tag:Name,Values=*-private-*",
-            ]
-        )
-        subnets = result.get("Subnets", [])
-        assert subnets, f"No private subnets found in {vpc_id}"
-        return subnets
 
     def test_private_subnets_match_clusters_yaml(
         self, private_subnets, eks_cluster_info, cluster_config, resolve_config

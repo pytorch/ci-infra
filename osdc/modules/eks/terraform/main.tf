@@ -100,9 +100,12 @@ module "vpc" {
   private_subnets = local.private_subnets
   public_subnets  = local.public_subnets
 
-  enable_nat_gateway      = true
-  single_nat_gateway      = var.single_nat_gateway
-  nat_secondary_eip_count = var.nat_secondary_eip_count
+  enable_nat_gateway          = true
+  single_nat_gateway          = var.single_nat_gateway
+  nat_secondary_eip_count     = var.nat_secondary_eip_count
+  nat_gateway_mode            = var.nat_gateway_mode
+  nat_eips_per_az             = var.nat_eips_per_az
+  nat_gateway_retain_previous = var.nat_gateway_retain_previous
 
   tags = merge(local.tags, {
     "kubernetes.io/cluster/${var.cluster_name}" = "shared"
