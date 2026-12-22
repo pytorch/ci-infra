@@ -38,6 +38,7 @@ REQUIRED = {
     ("actions.github.com", "ephemeralrunnersets"),
     ("metrics.k8s.io", "nodes"),
     ("metrics.k8s.io", "pods"),
+    ("monitoring.coreos.com", "prometheusrules"),
 }
 
 

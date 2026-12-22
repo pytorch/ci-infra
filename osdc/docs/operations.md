@@ -161,15 +161,18 @@ The `OSDC: Drain cluster` workflow sets it from its `drain_timeout_minutes` inpu
 
 Each role in a cluster's `access_config.cluster_viewer_role_names` (`clusters.yaml`) gets an EKS access entry with `AmazonEKSViewPolicy` (cluster scope) and the Kubernetes group `osdc-readonly`, which `base/kubernetes/osdc-readonly-rbac.yaml` binds to a get/list/watch ClusterRole over nodes, Karpenter, ARC, metrics and the other cluster-scoped resources and CRDs the smoke tests read. Together they cover pods and their logs, workloads, nodes, NodeClaims and NodePools. They exclude Secrets, `pods/exec`, `attach`, `portforward`, every `proxy` subresource, impersonation and every write. A role listed there must not also be in `cluster_admin_role_names`: EKS allows one access entry per principal, and `cluster-config.py` rejects the overlap.
 
-Build a separate kubeconfig for the viewer role, so it never shares a file with admin credentials:
+Build a separate kubeconfig for the viewer role, so it never shares a file with admin credentials. The kubeconfig's token command selects the profile through `AWS_PROFILE`, which exported access keys and `AWS_DEFAULT_PROFILE` override, so clear those first:
 
 ```bash
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_DEFAULT_PROFILE
 VIEWER_KUBECONFIG="$(mktemp -d)/kubeconfig"
 aws --profile <view-only-profile> --region <region> eks update-kubeconfig \
   --name <cluster_name> --kubeconfig "$VIEWER_KUBECONFIG"
 export KUBECONFIG="$VIEWER_KUBECONFIG"
-kubectl auth whoami                                  # shows the viewer role
+kubectl auth whoami -o jsonpath='{.status.userInfo.username}{"\n"}'
 ```
+
+Stop unless that prints the viewer role's assumed-role ARN: anything else means other credentials sign the requests. Every command below runs in the same shell, with `KUBECONFIG` still pointing at the viewer file; from another shell, pass `--kubeconfig "$VIEWER_KUBECONFIG"` on every call.
 
 ```bash
 kubectl get nodes

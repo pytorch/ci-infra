@@ -50,11 +50,15 @@ The just recipe reads `clusters.yaml` to resolve the cluster name and region aut
 **Exception: view-only credentials.** When your AWS credentials are a role in the cluster's `access_config.cluster_viewer_role_names` (e.g. `SSOViewOnly` on the Meta clusters), write a separate kubeconfig instead of touching the default one, taking `cluster_name` and `region` from `clusters.yaml`:
 
 ```bash
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_DEFAULT_PROFILE
 VIEWER_KUBECONFIG="$(mktemp -d)/kubeconfig"
 aws --profile <view-only-profile> --region <region> eks update-kubeconfig \
   --name <cluster_name> --kubeconfig "$VIEWER_KUBECONFIG"
-kubectl --kubeconfig "$VIEWER_KUBECONFIG" auth whoami
+export KUBECONFIG="$VIEWER_KUBECONFIG"
+kubectl auth whoami -o jsonpath='{.status.userInfo.username}{"\n"}'
 ```
+
+The `unset` matters: the kubeconfig's token command picks the profile through `AWS_PROFILE`, which exported access keys and `AWS_DEFAULT_PROFILE` override. Stop unless `whoami` prints the viewer role's assumed-role ARN. Every later kubectl command in this skill then runs in the same shell with that `KUBECONFIG`; a command run in a separate shell invocation needs `--kubeconfig "$VIEWER_KUBECONFIG"` on each call, or it falls back to the default kubeconfig and whatever credentials and cluster it holds.
 
 That role reads pods and logs, workloads, nodes, Karpenter, ARC and the other OSDC CRDs (`AmazonEKSViewPolicy` plus `base/kubernetes/osdc-readonly-rbac.yaml`), but not Secrets: `kubectl exec`, `helm list`/`helm get` and anything else that needs Secrets or writes fails with it. See "Read-only debugging" in `docs/operations.md`.
 
