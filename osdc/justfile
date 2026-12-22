@@ -1000,7 +1000,16 @@ drain-runners cluster:
     echo "Draining ARC runner scale sets for $CLUSTER ($CNAME)..."
     echo ""
 
-    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null || true)
+    MODULES=$(uv run {{CFG}} "$CLUSTER" enabled-modules)
+    SANDBOX_STATE=""
+    DRAIN_TIMEOUT="${OSDC_DRAIN_TIMEOUT_SECS:-3600}"
+    SECONDS=0
+    if [[ " $MODULES " == *" agent-sandbox "* ]]; then
+        echo "Closing sandbox admission before waiting for runners..."
+        SANDBOX_STATE=$(uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" pause)
+    fi
+
+    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners --no-headers -o custom-columns=NAME:.metadata.name)
     if [ -z "$ARS_NAMES" ]; then
         echo "  No AutoscalingRunnerSets found in arc-runners — nothing to drain."
         DRAINED=0
@@ -1027,24 +1036,13 @@ drain-runners cluster:
         done
     fi
 
-    echo ""
-    if [ "${OSDC_TAINT_NODES:-yes}" = "yes" ]; then
-        echo "Applying refresh taint to runner nodes..."
-        just taint-nodes "$CLUSTER"
-        TAINTED_NODES=$(kubectl get nodes -l workload-type=github-runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
-        TAINTED_NODES_MSG="${TAINTED_NODES} nodes tainted"
-    else
-        echo "Skipping refresh taint step (OSDC_TAINT_NODES=${OSDC_TAINT_NODES})."
-        TAINTED_NODES_MSG="taint skipped"
+    if (( ARS_FAILED > 0 )); then
+        echo "Failed to pause ${ARS_FAILED} runner scale sets; retry the drain before maintenance." >&2
+        exit 1
     fi
-
-    echo ""
-    # Default 1h covers typical PyTorch suite duration; override via OSDC_DRAIN_TIMEOUT_SECS for longer/shorter windows.
-    DRAIN_TIMEOUT="${OSDC_DRAIN_TIMEOUT_SECS:-3600}"
     DRAIN_INTERVAL=30
     echo "Waiting for in-flight runner pods to drain (timeout: ${DRAIN_TIMEOUT}s)..."
-    SECONDS=0
-    DRAIN_DEADLINE=$((SECONDS + DRAIN_TIMEOUT))
+    DRAIN_DEADLINE=$DRAIN_TIMEOUT
     REMAINING=$(kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
     while [ "$REMAINING" -gt 0 ] && [ "$SECONDS" -lt "$DRAIN_DEADLINE" ]; do
         echo "  ${REMAINING} runner pod(s) still running (elapsed: ${SECONDS}s)..."
@@ -1078,10 +1076,20 @@ drain-runners cluster:
     fi
 
     echo ""
-    echo "Summary: ${DRAINED} AutoscalingRunnerSets drained, ${TAINTED_NODES_MSG}, ${STRAGGLERS_MSG}."
-    if [ "$ARS_FAILED" -gt 0 ]; then
-        echo "Warning: ${ARS_FAILED} AutoscalingRunnerSet(s) failed to patch."
+    TAINTED_NODES_MSG="taint skipped"
+    if [[ "$EXIT_CODE" == 0 ]]; then
+        if [[ -n "$SANDBOX_STATE" ]]; then
+            uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" wait --state "$SANDBOX_STATE" --timeout "$((DRAIN_DEADLINE - SECONDS))"
+            # ARC could have changed while waiting for asynchronous sandbox tasks.
+            kubectl get autoscalingrunnersets -n arc-runners -o json | jq -e '(.items | length > 0) and all(.items[]; .spec.maxRunners == 0)' >/dev/null
+            kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner -o json | jq -e '.items == []' >/dev/null
+        fi
+        if [[ "${OSDC_TAINT_NODES:-yes}" == yes ]]; then
+            just taint-nodes "$CLUSTER"
+            TAINTED_NODES_MSG="refresh taint requested"
+        fi
     fi
+    echo "Summary: ${DRAINED} AutoscalingRunnerSets drained, ${TAINTED_NODES_MSG}, ${STRAGGLERS_MSG}."
     if [ "$ALREADY" -gt 0 ]; then
         echo "Note: ${ALREADY} AutoscalingRunnerSet(s) were already at maxRunners=0."
     fi
@@ -1107,8 +1115,16 @@ resume-runners cluster:
     # Build desired-state map { ars-name: maxRunners } from def files
     MAP=$(uv run "{{UPSTREAM}}/modules/arc-runners/scripts/python/runner_max_map.py" "$CLUSTER")
 
+    MODULES=$(uv run {{CFG}} "$CLUSTER" enabled-modules)
+    if [[ "${OSDC_UNTAINT_NODES:-yes}" == yes ]]; then
+        just untaint-nodes "$CLUSTER"
+    fi
+    if [[ " $MODULES " == *" agent-sandbox "* ]]; then
+        uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" resume
+    fi
+
     EXIT_CODE=0
-    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners -o jsonpath='{.items[*].metadata.name}')
     if [ -z "$ARS_NAMES" ]; then
         echo "  No AutoscalingRunnerSets found in arc-runners — nothing to resume."
         RESTORED=0
@@ -1143,14 +1159,6 @@ resume-runners cluster:
                 EXIT_CODE=1
             fi
         done
-    fi
-
-    echo ""
-    if [ "${OSDC_UNTAINT_NODES:-yes}" = "yes" ]; then
-        echo "Removing refresh taint from runner nodes..."
-        just untaint-nodes "$CLUSTER"
-    else
-        echo "Skipping untaint step (OSDC_UNTAINT_NODES=${OSDC_UNTAINT_NODES})."
     fi
 
     echo ""

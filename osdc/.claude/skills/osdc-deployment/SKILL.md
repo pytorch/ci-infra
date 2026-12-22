@@ -46,8 +46,8 @@ just analyze-utilization                         # Analyze runner-to-node packin
 just simulate-cluster                            # Monte Carlo cluster simulation for CI load
 just taint-nodes <cluster>                       # Taint ARC runner nodes with NoSchedule for graceful refresh
 just untaint-nodes <cluster>                     # Reverse taint-nodes
-just drain-runners <cluster>                     # Patch all ARC AutoscalingRunnerSets to maxRunners=0, taint runner nodes, wait for in-flight pods to finish (default 1h; tune with OSDC_DRAIN_TIMEOUT_SECS)
-just resume-runners <cluster>                    # Restore maxRunners from defs/ files (incl. additional_orgs scale sets) and untaint nodes (out-of-band recovery; normal cutover path is `just deploy`)
+just drain-runners <cluster>                     # Pause ARC and Agent Sandbox where enabled, wait for both, then optionally taint nodes
+just resume-runners <cluster>                    # Optionally untaint nodes, verify sandbox admission, then restore maxRunners from defs/
 just remove-module <cluster> <module>            # Uninstall all osdc.io/module=<module> resources + matching arc-runners helm releases. Run `just drain-runners` first for runner modules.
 just heal-arc-check <cluster> [name]             # Read-only: detect ARC scale-set-id drift (controller, ARS, listener, ERS). Exit 1 if drift found.
 just heal-arc <cluster> [name]                   # Detect + recover ARC scale-set-id drift (controller restart, ARS re-registration, listener/ERS cascade).
@@ -65,8 +65,8 @@ Internal recipes (prefixed `_`, called from other recipes; documented here becau
 - `OSDC_CONFIRM=yes|no|ask` (default `ask`) — non-interactive confirmation for `just deploy` and `just deploy-base` plans.
 - `OSDC_TAINT_NODES=yes|no|ask` (default `ask`) — auto-taint ARC runner nodes after `just deploy`. The deploy recipe consults this only when `recycle_karpenter_nodes != true`; under recycle, tainting is skipped unconditionally (nodes are already being destroyed).
 - `OSDC_SMOKE=yes|no|ask` (default `ask`) — auto-run smoke tests at end of `just deploy`.
-- `OSDC_DRAIN_TIMEOUT_SECS=<seconds>` (default `3600`) — wait budget for `just drain-runners` while in-flight runner pods finish before declaring stragglers and exiting non-zero. The `osdc-drain.yml` workflow sets it from its `drain_timeout_minutes` input (default 60, max 100, to stay inside the 2 h AWS session).
-- `OSDC_UNTAINT_NODES=yes|no` (default `yes`) — controls whether `just resume-runners` removes the refresh taint from runner nodes at the end. Set `no` to leave the taint in place for a separate `just untaint-nodes` step. Mirrors `OSDC_TAINT_NODES` on the `drain-runners` side.
+- `OSDC_DRAIN_TIMEOUT_SECS=<seconds>` (default `3600`) — shared deadline for ARC and sandbox tasks. The workflow sets it from `drain_timeout_minutes` (max 100). A timeout leaves admission paused. Retry the drain or run `just resume-runners` to cancel maintenance.
+- `OSDC_UNTAINT_NODES=yes|no` (default `yes`) — remove refresh taints before reopening admission. Set `no` for a separate `just untaint-nodes` step.
 - `OSDC_CONFIRM_BASE=destroy` — required *in addition to* `OSDC_CONFIRM=yes` for `scripts/destroy-cluster.sh` to non-interactively destroy base infrastructure. Not consumed by `just deploy`; included here because it sits on the same operational surface.
 - `OSDC_RESOLVER_READONLY=1` — set by the `smoke` recipe around its `generate-arc-runners` preflight so the runner-image resolver reads the newest cached entry from the lock ConfigMap instead of mutating it or hitting GitHub. Anyone running `generate-arc-runners` standalone for testing should NOT set this unless they explicitly want the cached behavior.
 - `HELM_FORCE_UPGRADE=1` — passed by `deploy-module` when invoked with the `force` arg; modules' deploy.sh use this to force Helm upgrades.

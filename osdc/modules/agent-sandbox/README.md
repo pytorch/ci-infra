@@ -84,6 +84,16 @@ validating staging. Freeze other deployments and local maintenance for that clus
    `normal:initial` in `ai-sandbox/sandbox-drain`, then run `just resume-runners <cluster>`
    with the updated recipes. Verify restored limits and run the cluster integration tests.
 
+## Maintenance
+
+`just drain-runners <cluster>` pauses new sandbox requests before waiting for ARC jobs.
+An existing job submitting a new task may exhaust its retries. Already admitted tasks
+keep their slots. Don't start maintenance until the recipe confirms every replica has
+observed the pause and no task claims or active task pods remain. A timeout doesn't
+cancel tasks. Retry the drain, or use `just resume-runners <cluster>` to reopen the
+sandbox before ARC. Deploy dispatcher support before using these recipes. A staging
+deploy explicitly calls resume; production deploys preserve the pause.
+
 ## Endpoints
 
 - `GET /healthz` → `{"status":"ok","in_flight":int,"capacity":int,"draining":bool,"generation":str}`.
