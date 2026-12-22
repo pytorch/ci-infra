@@ -514,6 +514,7 @@ def test_a_call_within_the_grants_repositories_is_forwarded(start, body):
         (github_call("search_issues", owner="pytorch", repo="pytorch", query="(ORG:a crash)"), "leave repo:"),
         (github_call("search_pull_requests", owner="pytorch", repo="pytorch", query="-user:a"), "leave repo:"),
         (github_call("search_issues", owner="pytorch", repo="pytorch", query="cuda \u00e9repo:a/b"), "leave repo:"),
+        (github_call("search_issues", owner="pytorch", repo="pytorch", query="x OR kernel OR myfield.txt"), "field."),
         (github_call("search_code", owner="pytorch", repo="pytorch", query="secret"), "only search_issues"),
         (
             {
@@ -545,6 +546,7 @@ def test_a_call_within_the_grants_repositories_is_forwarded(start, body):
         "org-qualifier",
         "user-qualifier",
         "non-ascii-before-qualifier",
+        "advanced-search",
         "search-ignoring-repo",
         "completion",
         "other-repo-resource",

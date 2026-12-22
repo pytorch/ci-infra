@@ -197,6 +197,10 @@ def _outside_repos(service: str, grant: ServiceGrant, method: str, tool: str, bo
         return f"{tool} searches past owner and repo; only {', '.join(sorted(SCOPED_SEARCH_TOOLS))} take a query"
     if isinstance(query, str) and SEARCH_SCOPE_RE.search(query):
         return "leave repo:, org: and user: out of the query; owner and repo scope the search"
+    # The server sends a query containing `field.` to GitHub's advanced search (its own
+    # case-sensitive check), where a top-level OR escapes the repo: it prepends.
+    if isinstance(query, str) and "field." in query:
+        return "leave field. out of the query; it switches to advanced search, which searches past the repository"
     return None
 
 

@@ -38,8 +38,9 @@ harness runs, with GitHub's reason in `errors.mcp`. The gateway holds every call
 grant's repositories, public ones included: a tool call must name one with `owner` and
 `repo`, a `repo://` resource must be one of theirs, and completions are refused. Only
 `search_issues` and `search_pull_requests`, which the server scopes by `owner` and `repo`,
-take a query, and it may not add `repo:`, `org:` or `user:`. A refused call gets a JSON-RPC
-error naming the reason.
+take a query, and it may not add `repo:`, `org:` or `user:`, or contain `field.`, which
+switches the server to GitHub's advanced search, where an `OR` escapes the repository. A
+refused call gets a JSON-RPC error naming the reason.
 
 ## The tool names each harness sees
 
@@ -68,7 +69,7 @@ typo) excludes nothing: check `tools/list` after adding one.
 | `repos/{owner}/{repo}/issues/{n}` | `issue_read` | `method: get`, `owner`, `repo`, `issue_number` |
 | `repos/{owner}/{repo}/issues/{n}/comments` | `issue_read` | `method: get_comments`, `owner`, `repo`, `issue_number`, `page`, `perPage` |
 | `repos/{owner}/{repo}/issues/{n}/labels` | `issue_read` | `method: get_labels`, `owner`, `repo`, `issue_number` |
-| `search/issues?q=...` | `search_issues` | `query` (natural language, not GitHub's `q` syntax, without `repo:`, `org:` or `user:`), `owner`, `repo`, `sort`, `order`, `page` |
+| `search/issues?q=...` | `search_issues` | `query` (natural language, not GitHub's `q` syntax, without `repo:`, `org:`, `user:` or `field.`), `owner`, `repo`, `sort`, `order`, `page` |
 | `repos/{owner}/{repo}/issues?state=...` | `list_issues` | `owner`, `repo`, `state`, `labels`, `since` |
 | `repos/{owner}/{repo}/pulls/{n}` | `pull_request_read` | `method: get`, `owner`, `repo`, `pullNumber` |
 | `repos/{owner}/{repo}/pulls/{n}/files` | `pull_request_read` | `method: get_files`, `owner`, `repo`, `pullNumber`, `page`, `perPage` |
