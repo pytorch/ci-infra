@@ -180,6 +180,7 @@ class TestTfvars:
         assert '-var="coredns_replicas=6"' in out
         # ip_family not set anywhere — falls back to hardcoded default ipv6
         assert '-var="ip_family=ipv6"' in out
+        assert '-var="nat_gateway_mode=zonal"' in out
 
     def test_coredns_replicas_from_defaults(self, capsys):
         cluster_cfg = {

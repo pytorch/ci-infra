@@ -41,6 +41,7 @@ defaults:
   eks_version: "1.35"
   ip_family: ipv6
   single_nat_gateway: false
+  nat_gateway_mode: zonal  # or regional; see nat_gateway_* in modules/eks/terraform/variables.tf
 
   # --- EKS addons ---
   coredns:
@@ -349,6 +350,8 @@ clusters:
         - osdc_gha_prod
     base:
       vpc_cidr: "10.4.0.0/16"
+      nat_gateway_mode: regional
+      nat_gateway_retain_previous: true  # keeps the zonal NATs until the cutover is verified
     node_compactor:
       min_node_age_seconds: 300
     buildkit:
@@ -407,6 +410,8 @@ clusters:
         - osdc_gha_prod
     base:
       vpc_cidr: "10.4.0.0/16"
+      nat_gateway_mode: regional
+      nat_gateway_retain_previous: true  # keeps the zonal NATs until the cutover is verified
     harbor:
       ecr_pullthrough: true
     node_compactor:
@@ -482,20 +487,10 @@ clusters:
       - logging
 
   meta-prod-aws-uw2:
-    # Fourth Meta prod region — a CPU + BuildKit mirror of meta-prod-aws-ue1
-    # (us-east-1) in us-west-2. No GPU fleets: there is no H100/B200 capacity
-    # reservation in us-west-2 yet, so nodepools-h100/-b200 and their runner
-    # modules are intentionally omitted. Adding them later is a clusters.yaml
-    # change plus the reservation IDs (see meta-prod-aws-ue2 for the shape).
-    #
-    # Registers its scale sets in the runner group "meta-prod-aws-uw2" while
-    # advertising the same mt-* labels as the other prod clusters, so GitHub
-    # routes jobs to whichever cluster has capacity. See
-    # docs/prod-cluster-ha-us-west-1.md for the active/active design.
+    # Shared CPU, GPU and BuildKit fleets, no H100/B200 reservation (no nodepools-h100/-b200).
+    # Same mt-* labels in its own runner group (docs/prod-cluster-ha-us-west-1.md).
     cluster_name: meta-prod-aws-uw2
     region: us-west-2
-    # New cluster — no legacy arc-cbr bucket to preserve, so it uses the modern
-    # ciforge-tfstate-<cluster-id> convention (like the meta-staging-* clusters).
     state_bucket: ciforge-tfstate-meta-prod-aws-uw2
     access_config:
       authentication_mode: API_AND_CONFIG_MAP
@@ -503,6 +498,8 @@ clusters:
         - osdc_gha_prod
     base:
       vpc_cidr: "10.28.0.0/16"  # next free /16 after meta-staging-aws-ue2's 10.24.0.0/16
+      nat_gateway_mode: regional
+      nat_gateway_retain_previous: true  # keeps the zonal NATs until the cutover is verified
     # Off-region: the CI images live in us-east-1 ECR, whose layer bucket is not
     # covered by this cluster's us-west-2 S3 prefix list. On from day one so the
     # Harbor cache warms with the cluster instead of after a NAT bill.
@@ -568,6 +565,8 @@ clusters:
       # EKS cluster and base node group AZs. The last two add g6 capacity for
       # Karpenter nodes; use1-az3 is skipped because it offers no g6. At most 6.
       availability_zones: [use1-az6, use1-az1, use1-az2, use1-az4, use1-az5]
+      nat_gateway_mode: regional
+      nat_gateway_retain_previous: true  # keeps the zonal NATs until the cutover is verified
     node_compactor:
       min_node_age_seconds: 300
     arc-runners:
