@@ -983,7 +983,7 @@ untaint-nodes cluster:
         echo "Warning: $FAILED node(s) failed to untaint. Re-run to retry."
     fi
 
-# Drain ARC runner scale sets cluster-wide and wait for in-flight runner pods to finish
+# Pause ARC and Agent Sandbox where enabled, wait for both, then optionally taint nodes
 drain-runners cluster:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1095,7 +1095,7 @@ drain-runners cluster:
     fi
     exit "$EXIT_CODE"
 
-# Restore maxRunners on every live AutoscalingRunnerSet from def files (out-of-band recovery; cutover uses just deploy)
+# Optionally untaint nodes, verify Agent Sandbox is accepting tasks where enabled, then restore ARC limits
 resume-runners cluster:
     #!/usr/bin/env bash
     set -euo pipefail

@@ -60,6 +60,8 @@ Internal recipes (prefixed `_`, called from other recipes; documented here becau
 - `_deploy-harbor <cluster>` — called from `deploy-base`. Reads `harbor_role_arn`, `harbor_s3_bucket`, `harbor_s3_access_key_id`, `harbor_s3_secret_access_key` from base tofu outputs; installs the Harbor Helm chart; applies the standalone Harbor PDB manifest (chart has no native PDB support); then calls `_configure-harbor-projects`.
 - `_configure-harbor-projects` — bootstraps Harbor proxy-cache projects via the Harbor REST API. Optionally consumes `harbor-dockerhub-credentials` and `harbor-github-credentials` secrets in `harbor-system` to authenticate proxy-cache pulls against Docker Hub / ghcr.io (avoids anonymous rate limits). Create those secrets out-of-band before deploy if needed.
 
+Before using drain or resume on a cluster with `agent-sandbox`, deploy the updated module. The recipes need `sandbox-drain` and `pods/exec` on the dispatchers. Drain requests a pause before setting ARC limits to zero, then verifies all dispatchers and tasks after the runner pods exit. A production redeploy preserves the pause. Staging CI explicitly resumes the sandbox before restoring ARC. See [Graceful runner refresh](../../../docs/operations.md#graceful-runner-refresh).
+
 ### Environment variables that control deploy behavior
 
 - `OSDC_CONFIRM=yes|no|ask` (default `ask`) — non-interactive confirmation for `just deploy` and `just deploy-base` plans.

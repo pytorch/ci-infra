@@ -141,16 +141,20 @@ just workload-test meta-staging-aws-ue1      # production workload replay
 
 ### Graceful runner refresh
 
-To roll new runner configurations or AMIs without aborting in-flight CI jobs:
+For maintenance on an existing cluster, use **OSDC: Drain cluster** and **OSDC: Undrain cluster** or the equivalent recipes:
 
 ```bash
-just drain-runners meta-staging-aws-ue1      # patch maxRunners=0, taint nodes, wait for in-flight pods
-just resume-runners meta-staging-aws-ue1     # restore maxRunners from def files (additional_orgs sets too), remove the taint
+just drain-runners meta-staging-aws-ue1      # pause admission, wait for work to finish, then taint nodes
+just resume-runners meta-staging-aws-ue1     # untaint nodes, resume the sandbox, then restore ARC limits
 ```
 
-`drain-runners` waits up to `OSDC_DRAIN_TIMEOUT_SECS` (default `3600`) for runner pods to finish before declaring stragglers. The default 1h matches typical PyTorch suite duration — raise it for longer test windows.
+**Before the first drain:** On clusters with `agent-sandbox`, deploy the updated module first. The recipes need the `sandbox-drain` ConfigMap in `ai-sandbox`, dispatchers that report their generation, and permission to patch the ConfigMap and run `pods/exec` on the dispatchers. Clusters without the module skip the sandbox steps.
 
-The `OSDC: Drain cluster` workflow sets it from its `drain_timeout_minutes` input (default 60, max 100). The cap keeps the wait and the taint step inside the job's 2-hour AWS session. If pods are still running when it times out, re-run the workflow: the runner scale sets stay at `maxRunners=0`, so the re-run just waits again.
+1. **Drain.** The recipe requests a sandbox pause, sets ARC `maxRunners=0` and waits for runner pods to finish. Each dispatcher rejects new tasks with HTTP 429 once it sees the pause. Already admitted tasks continue. A running job that submits a new task may exhaust its retries.
+2. **Verify before maintenance.** After ARC empties, the recipe checks every dispatcher for the requested generation, zero capacity and zero in-flight tasks. It waits for task claims and active or terminating task pods to disappear, then rechecks ARC. An empty runner namespace alone isn't enough. Wait for success before starting maintenance.
+3. **Undrain.** The recipe verifies that every dispatcher has seen the normal generation and reports positive capacity before restoring ARC limits from definitions. A production redeploy preserves the pause. The staging deploy workflow explicitly runs `resume-runners`.
+
+`OSDC_DRAIN_TIMEOUT_SECS` is the shared wait budget (default `3600`). The drain workflow sets it from `drain_timeout_minutes` (default 60, max 100). A timeout doesn't cancel tasks or undo the pause. Inspect the reported blockers and retry, or undrain to cancel maintenance. The workflow handles node taints separately: with both controls selected it waits 180 seconds before tainting. A taint-only or untaint-only run never changes admission.
 
 `taint-nodes` / `untaint-nodes` add or remove the `deploy.osdc.io/refresh-pending=true:NoSchedule` taint on every node labelled `workload-type=github-runner` — useful when you want to mark nodes stale without also draining the AutoscalingRunnerSets.
 
@@ -175,8 +179,8 @@ Set these to suppress the interactive prompts in `just deploy` — required for 
 | `OSDC_CONFIRM` | `yes` / `no` / `ask` | `ask` | Confirm before applying the full deploy and each tofu plan. `no` cancels immediately. |
 | `OSDC_TAINT_NODES` | `yes` / `no` / `ask` | `ask` | Taint ARC runner nodes after the deploy completes (skipped when nodes are being recycled). |
 | `OSDC_SMOKE` | `yes` / `no` / `ask` | `ask` | Run `just smoke <cluster>` after the deploy. |
-| `OSDC_DRAIN_TIMEOUT_SECS` | seconds | `3600` | How long `just drain-runners` waits for in-flight runner pods before listing stragglers. |
-| `OSDC_UNTAINT_NODES` | `yes` / `no` | `yes` | Remove the refresh taint from runner nodes at the end of `just resume-runners`. Set `no` to leave the taint for a separate untaint step. |
+| `OSDC_DRAIN_TIMEOUT_SECS` | seconds | `3600` | Shared wait budget for ARC runners and Agent Sandbox tasks. |
+| `OSDC_UNTAINT_NODES` | `yes` / `no` | `yes` | Remove refresh taints before reopening admission. Set `no` to leave them for a separate untaint step. |
 
 ## Adding a new cluster
 
