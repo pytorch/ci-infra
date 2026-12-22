@@ -275,10 +275,12 @@ def diff_against(repo: str, dest: str, base: str) -> tuple[list[str], int, str, 
     return files, len(files), capped, truncated
 
 
-def install_trusted_files(repo: str, dest: str, entries: list[dict], home: str, checkout: bool = False) -> list[str]:
+def install_trusted_files(
+    repo: str, dest: str, entries: list[dict], home: str, checkout: bool = False
+) -> tuple[list[str], str]:
     """Copy each {"path", "to"} from the DEFAULT branch of `repo` to `home`/`to`, and
-    return the `to`s; with `checkout`, also check that branch out whole at
-    `home`/TRUSTED_CHECKOUT_DIR. Raises on any failure.
+    return the `to`s and the commit they came from; with `checkout`, also check that
+    commit out whole at `home`/TRUSTED_CHECKOUT_DIR. Raises on any failure.
 
     The checkout in `dest` is the ref under review, which its author controls, so these
     files come from elsewhere: one more depth-1 fetch, of the default branch, into the same
@@ -357,7 +359,7 @@ def install_trusted_files(repo: str, dest: str, entries: list[dict], home: str, 
         os.chmod(target, file_mode)
         if to not in installed:
             installed.append(to)
-    return installed
+    return installed, tip
 
 
 def _trusted_field(spec: dict) -> list[dict]:
@@ -732,7 +734,9 @@ def run_task(spec: dict) -> dict:
             trusted = _trusted_field(spec)
             checkout = _trusted_checkout_field(spec)
             if trusted or checkout:
-                installed = install_trusted_files(repo, workdir, trusted, os.path.expanduser("~"), checkout)
+                installed, tip = install_trusted_files(repo, workdir, trusted, os.path.expanduser("~"), checkout)
+                # The default branch can move between the caller's run and this fetch.
+                result["trusted_sha"] = tip
                 if trusted:
                     result["trusted_files"] = installed
                 if checkout:

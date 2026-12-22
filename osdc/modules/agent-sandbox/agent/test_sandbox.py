@@ -103,7 +103,8 @@ class TestTrustedFiles:
         dest = tmp_path / "checkout"
         sandbox.clone_repo("org/repo", ref, str(dest))
         home = tmp_path / "home"
-        return sandbox.install_trusted_files("org/repo", str(dest), entries, str(home)), dest, home
+        installed, _ = sandbox.install_trusted_files("org/repo", str(dest), entries, str(home))
+        return installed, dest, home
 
     def test_a_directory_comes_from_the_default_branch_not_the_checkout(self, origin, tmp_path):
         entries = [{"path": ".agents/skills/pr-review", "to": ".claude/skills/pr-review"}]
@@ -260,6 +261,20 @@ class TestTrustedFiles:
         pr = subprocess.run(["git", "-C", str(origin), "rev-parse", "pr"], capture_output=True, text=True)
         assert head.stdout == pr.stdout, "the checkout under review is untouched"
 
+    def test_the_commit_the_files_and_checkout_came_from_is_returned(self, origin, tmp_path):
+        dest = tmp_path / "checkout"
+        sandbox.clone_repo("org/repo", "pr", str(dest))
+        home = tmp_path / "home"
+        entries = [{"path": ".agents/skills/pr-review/SKILL.md", "to": "SKILL.md"}]
+        _, tip = sandbox.install_trusted_files("org/repo", str(dest), entries, str(home), True)
+
+        def rev(repo, ref):
+            return subprocess.run(["git", "-C", str(repo), "rev-parse", ref], capture_output=True, text=True).stdout
+
+        assert tip + "\n" == rev(origin, "main") == rev(home / "trusted", "HEAD")
+        assert tip + "\n" != rev(origin, "pr")
+        assert (home / "SKILL.md").read_text() == "trusted\n", "the copy is main's, not the ref under review's"
+
     def test_a_symlink_in_the_checkout_is_a_plain_file_holding_its_target(self, origin, tmp_path):
         (origin / "link").symlink_to("/etc/passwd")
         (origin / "dirlink").symlink_to("../../workspace/repo")
@@ -314,7 +329,7 @@ class TestTrustedFiles:
 
         monkeypatch.setattr(sandbox.subprocess, "run", run)
         home = tmp_path / "home"
-        installed = sandbox.install_trusted_files(
+        installed, _ = sandbox.install_trusted_files(
             "org/repo", str(dest), [{"path": "tool.txt", "to": "bin/tool.txt"}], str(home), True
         )
         assert installed == ["bin/tool.txt"]
@@ -1064,11 +1079,12 @@ class TestRunTask:
         monkeypatch.setattr(
             sandbox,
             "install_trusted_files",
-            lambda repo, dest, entries, home, checkout: calls.append((repo, dest, home, checkout)) or ["s"],
+            lambda repo, dest, entries, home, checkout: calls.append((repo, dest, home, checkout)) or (["s"], "c" * 40),
         )
         monkeypatch.setattr(sandbox, "invoke_bedrock", lambda model, prompt: calls.append("model") or "ok")
         result = sandbox.run_task({"repo": "org/repo", "model": "m", "trusted_files": '[{"path": "a", "to": "s"}]'})
         assert result["trusted_files"] == ["s"]
+        assert result["trusted_sha"] == "c" * 40
         assert "trusted_checkout" not in result
         assert calls == [("org/repo", sandbox.REPO_DIR, os.path.expanduser("~"), False), "model"]
 
@@ -1078,7 +1094,7 @@ class TestRunTask:
         monkeypatch.setattr(
             sandbox,
             "install_trusted_files",
-            lambda repo, dest, entries, home, checkout: calls.append((entries, checkout)) or [],
+            lambda repo, dest, entries, home, checkout: calls.append((entries, checkout)) or ([], "c" * 40),
         )
         monkeypatch.setattr(sandbox, "invoke_bedrock", lambda *a: pytest.fail("the built-in agent must not run"))
         monkeypatch.setattr(
@@ -1087,6 +1103,7 @@ class TestRunTask:
         spec = {"repo": "org/repo", "model": "m", "harness": "claude-code", "deadline": str(time.time() + 600)}
         result = sandbox.run_task({**spec, "trusted_checkout": "1"})
         assert result["trusted_checkout"] == "trusted"
+        assert result["trusted_sha"] == "c" * 40
         assert "trusted_files" not in result
         assert calls == [([], True), "harness"]
 
@@ -1120,6 +1137,7 @@ class TestRunTask:
         harness = {"harness": "claude-code", "deadline": str(time.time() + 600)}
         result = sandbox.run_task({"repo": "org/repo", "model": "m", **harness, **spec})
         assert result["errors"]["trusted_files"]
+        assert "trusted_sha" not in result
         if malformed:
             assert "SANDBOX_TRUSTED" in result["errors"]["trusted_files"]
 

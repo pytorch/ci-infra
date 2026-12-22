@@ -81,7 +81,8 @@ action retries.
   256 KiB each (`top_level_total` / `changed_files_total` carry the real counts) so the
   result always fits the 1 MiB log it travels in. `head_sha` is the commit actually
   checked out: a branch or a pull request head can move, so pin to it, not to what you
-  asked for.
+  asked for. Likewise `trusted_sha`, present once the manifest's trusted files or
+  trusted checkout are installed, is the default-branch commit they came from.
 
   The model works in a loop (`agent/agent_loop.py`) with three read-only tools over the
   checked-out commit — `list_dir`, `read_file`, `search` — until it answers, or 24 turns
