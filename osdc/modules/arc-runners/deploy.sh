@@ -86,6 +86,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A changed Helm release must not restore ARC capacity during a sandbox drain.
+# Read once for all fleets. ARC can deploy before the first sandbox install.
+drain_args=()
+modules=$(uv run "$CFG" "$CLUSTER" enabled-modules)
+if [[ " $modules " == *" agent-sandbox "* ]]; then
+  state=$(kubectl -n ai-sandbox get configmap sandbox-drain --ignore-not-found -o 'go-template={{.data.state}}')
+  if [[ "$state" =~ ^paused:[[:alnum:]]+$ ]]; then
+    drain_args=(--set maxRunners=0)
+  elif [[ -n "$state" && ! "$state" =~ ^normal:[[:alnum:]]+$ ]]; then
+    echo "Invalid sandbox-drain state; refusing to restore runner capacity" >&2
+    exit 1
+  fi
+fi
+
 deploy_one_runner() {
   local runner_config="$1"
   local runner_name
@@ -105,6 +119,7 @@ deploy_one_runner() {
     helm_upgrade_if_changed "arc-${runner_name}" arc-runners \
       --history-max 2 \
       -f "$tmpfile" \
+      "${drain_args[@]}" \
       --set template.spec.securityContext.runAsUser=1000 \
       --set template.spec.securityContext.runAsGroup=1000 \
       --set template.spec.securityContext.fsGroup=1000 \
