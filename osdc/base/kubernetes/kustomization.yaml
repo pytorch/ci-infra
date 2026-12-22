@@ -17,6 +17,7 @@ resources:
   - dirtyfrag-mitigation.yaml
   - nfsd-mitigation.yaml
   - tls-mitigation.yaml
+  - osdc-readonly-rbac.yaml
   # node-taint-remover ships only a ConfigMap (generated at apply time from
   # lib/taint_remover.py to avoid drift). Its kustomization.yaml is a
   # placeholder; deploy.sh in deploy-base does the actual ConfigMap apply

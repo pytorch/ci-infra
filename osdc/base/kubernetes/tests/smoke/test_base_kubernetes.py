@@ -222,3 +222,32 @@ class TestStorageClass:
                 assert is_default == "true", "StorageClass 'gp3' is not the default"
                 return
         pytest.fail("StorageClass 'gp3' not found")
+
+
+# ============================================================================
+# Read-only RBAC (osdc-readonly-rbac.yaml)
+# ============================================================================
+
+
+class TestReadonlyRbac:
+    """The osdc-readonly group, which view-only IAM roles map to, stays read-only."""
+
+    def test_clusterrole_is_read_only(self):
+        role = run_kubectl(["get", "clusterrole", "osdc-readonly"])
+        rules = role.get("rules", [])
+        assert rules, "ClusterRole osdc-readonly has no rules"
+        for rule in rules:
+            assert set(rule.get("verbs", [])) <= {"get", "list", "watch"}, f"non-read verb in {rule}"
+            for field in ("apiGroups", "resources", "verbs"):
+                assert "*" not in rule.get(field, []), f"wildcard {field} in {rule}"
+            for resource in rule.get("resources", []):
+                assert resource != "secrets", f"secrets granted in {rule}"
+                assert "/" not in resource, f"subresource {resource} granted in {rule}"
+
+    def test_clusterrolebinding_binds_the_group(self):
+        binding = run_kubectl(["get", "clusterrolebinding", "osdc-readonly"])
+        assert binding["roleRef"]["kind"] == "ClusterRole"
+        assert binding["roleRef"]["name"] == "osdc-readonly"
+        assert binding.get("subjects") == [
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "osdc-readonly"}
+        ]
