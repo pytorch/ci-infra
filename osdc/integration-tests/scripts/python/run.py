@@ -307,6 +307,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main():
+    from actions_cache_check import collect_result, start_observer
     from phases import (
         cleanup_stale_prs,
         clear_staging_pools,
@@ -419,6 +420,8 @@ def main():
             log.info("DRY RUN complete. No PR created.")
             sys.exit(0)
 
+        observer = start_observer(normalize_modules(cluster_modules), branch, pr_created_at, canary_repo)
+
         # Phase 3: Parallel validation
         validation_results = run_parallel_validation(
             args.cluster_id,
@@ -431,6 +434,8 @@ def main():
 
         # Phase 4: Collect workflow results
         workflow_results = wait_for_workflows(branch, pr_created_at, canary_repo=canary_repo)
+        if observer is not None:
+            validation_results["actions_cache"] = collect_result(observer)
 
         # Phase 5: Report
         overall_pass = print_report(

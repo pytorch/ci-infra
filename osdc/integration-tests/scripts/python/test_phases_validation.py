@@ -271,6 +271,35 @@ class TestPrintReport:
         )
         assert result is False
 
+    def test_actions_cache_row_absent_when_not_run(self, capsys):
+        validation = {"smoke": {"status": "passed"}, "compactor": {"status": "passed"}}
+        assert self.print_report("x", "x", [], validation) is True
+        assert "Actions cache" not in capsys.readouterr().out
+
+    def test_actions_cache_pass_row(self, capsys):
+        validation = {
+            "smoke": {"status": "skipped"},
+            "compactor": {"status": "skipped"},
+            "actions_cache": {"status": "passed", "reason": "served from the cache", "duration_s": 95.0},
+        }
+        assert self.print_report("x", "x", [], validation) is True
+        out = capsys.readouterr().out
+        assert "Actions cache" in out
+        assert "PASSED (1m35s)" in out
+        assert "served from the cache" in out
+
+    def test_actions_cache_failure_fails_overall(self, capsys):
+        validation = {
+            "smoke": {"status": "skipped"},
+            "compactor": {"status": "skipped"},
+            "actions_cache": {"status": "failed", "reason": "no cache hit for pytorch_pytorch"},
+        }
+        assert self.print_report("x", "x", [], validation) is False
+        out = capsys.readouterr().out
+        assert "Actions cache    \u2717 FAILED" in out
+        assert "no cache hit for pytorch_pytorch" in out
+        assert "Overall: FAILED" in out
+
 
 class TestRunParallelValidationInterrupt:
     """Test that run_parallel_validation handles KeyboardInterrupt."""

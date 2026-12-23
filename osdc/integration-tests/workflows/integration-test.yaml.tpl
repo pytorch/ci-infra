@@ -827,6 +827,31 @@ jobs:
           echo "PASS: pulled image from 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:{{ECR_PULL_RESOLVED_TAG}}"
   # END_ARC_RUNNERS
 
+  # BEGIN_ACTIONS_CACHE
+  # ── Actions Archive Cache ──────────────────────────────────────────────
+  # The two `uses:` steps never run, but the runner downloads the actions of every
+  # step in "Set up job", before any `if:` is evaluated, so both archives must come
+  # from the node's actions-cache instead of codeload. The runner logs a cache hit
+  # only in its _diag trace, which is deleted with the ephemeral runner pod: the
+  # orchestrator (actions_cache_check.py) reads it with kubectl exec while the last
+  # step keeps the pod alive, and fails the run unless both archives were hits.
+  test-actions-cache:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
+    container:
+      image: python:3.12-slim
+    steps:
+      - name: Fetch a pytorch/pytorch action (never runs)
+        if: false
+        uses: pytorch/pytorch/.github/actions/chown-workspace@main
+      - name: Fetch a pytorch/test-infra action (never runs)
+        if: false
+        uses: pytorch/test-infra/.github/actions/check-disk-space@main
+      - name: Verify actions-cache job running
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 120
+  # END_ACTIONS_CACHE
+
 
   # BEGIN_RELEASE
   # ── Release Runner Tests ───────────────────────────────────────────────
