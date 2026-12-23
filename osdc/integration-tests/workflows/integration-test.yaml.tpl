@@ -922,7 +922,19 @@ jobs:
           # Python 3.12.
           export PATH="/opt/python/cp312-cp312/bin:$PATH"
           pip install --no-cache-dir --upgrade pip setuptools wheel
-          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch
+          # GitHub can refuse a clone with HTTP 429.
+          for DELAY in 15 30 60 120 240 0; do
+            if git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch; then
+              break
+            fi
+            if [ "$DELAY" -eq 0 ]; then
+              echo "FAIL: could not clone pytorch/pytorch"
+              exit 1
+            fi
+            echo "Clone failed, retrying in ${DELAY}s"
+            rm -rf /tmp/pytorch
+            sleep "$DELAY"
+          done
           cd /tmp/pytorch
           pip install --no-cache-dir -r requirements.txt
           export USE_CUDA=0 USE_ROCM=0 USE_XPU=0 BUILD_TEST=0 MAX_JOBS="$(nproc)"
@@ -957,7 +969,19 @@ jobs:
           # Python 3.12.
           export PATH="/opt/python/cp312-cp312/bin:$PATH"
           pip install --no-cache-dir --upgrade pip setuptools wheel
-          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch
+          # GitHub can refuse a clone with HTTP 429.
+          for DELAY in 15 30 60 120 240 0; do
+            if git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch; then
+              break
+            fi
+            if [ "$DELAY" -eq 0 ]; then
+              echo "FAIL: could not clone pytorch/pytorch"
+              exit 1
+            fi
+            echo "Clone failed, retrying in ${DELAY}s"
+            rm -rf /tmp/pytorch
+            sleep "$DELAY"
+          done
           cd /tmp/pytorch
           pip install --no-cache-dir -r requirements.txt
           export USE_CUDA=0 USE_ROCM=0 USE_XPU=0 BUILD_TEST=0 MAX_JOBS="$(nproc)"

@@ -50,12 +50,14 @@ MODEL_CALL_TIMEOUT_S = agent_loop.MAX_CALL_S
 # keeps a wedged one from spending the fetch's.
 GIT_STEP_TIMEOUT_S = 30
 # Sleeps between the attempts of a fetch. GitHub's errors come in bursts with good
-# fetches in between (2026-12-18: refused connections, curl 92 and stalls), and a task
-# that fetched once lost its whole run to one of them. One retry, not more: the checkout
-# and base fetches have no budget of their own, and a fetch that stalls on every attempt
-# takes CLONE_TIMEOUT_S each. Two attempts (260s) leave a 900s task room to report the
-# git error before sandboxd stops it; three (385s) did not always.
-FETCH_RETRY_DELAYS_S = (20,)
+# fetches in between (refused connections, curl 92, stalls and HTTP 429), and a task
+# that fetched once lost its whole run to one of them.
+FETCH_RETRY_DELAYS_S = (10, 20, 40, 60)
+# No attempt starts later than this after the first. The checkout and base fetches have no
+# budget of their own, and a fetch that stalls takes CLONE_TIMEOUT_S, so a fetch gives up
+# after 260s at most. That leaves a 900s task room to report the git error before sandboxd
+# stops it; 385s did not always.
+FETCH_RETRY_WINDOW_S = 140
 # The proxy's response is caller-influenced (the prompt is), so bound it.
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_ERROR_BODY_BYTES = 8 * 1024
@@ -144,18 +146,20 @@ def _git_env() -> dict:
 
 
 def _fetch(repo: str, dest: str, ref: str, deadline: float = math.inf) -> None:
-    """Depth-1 fetch of `ref` from `repo` into `dest`, retried after FETCH_RETRY_DELAYS_S.
+    """Depth-1 fetch of `ref` from `repo` into `dest`, retried after FETCH_RETRY_DELAYS_S
+    while the next attempt would start within FETCH_RETRY_WINDOW_S.
     Each attempt gets CLONE_TIMEOUT_S, cut to what is left before `deadline`; the last
     attempt's error is raised. Every failure is retried, a missing ref too: telling a
     network error from a permanent one by git's stderr is guesswork."""
     cmd = ["git", "-C", dest, "fetch", "-q", "--depth", "1", "--", _repo_url(repo), ref]
+    start_by = min(deadline, time.monotonic() + FETCH_RETRY_WINDOW_S)
     for delay in (*FETCH_RETRY_DELAYS_S, None):
         try:
             timeout = min(CLONE_TIMEOUT_S, deadline - time.monotonic())
             subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=timeout, env=_git_env())
             return
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if delay is None or time.monotonic() + delay >= deadline:
+            if delay is None or time.monotonic() + delay >= start_by:
                 raise
         # A fetch killed at its timeout leaves shallow.lock behind, and the next one
         # refuses to start. Nothing else runs git in this pod.
