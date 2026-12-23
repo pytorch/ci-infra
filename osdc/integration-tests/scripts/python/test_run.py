@@ -2181,7 +2181,7 @@ class TestMain:
         clusters_yaml.write_text(
             yaml.dump(
                 {
-                    "defaults": {},
+                    "defaults": {"actions_cache": {"repos": "pytorch/pytorch:main"}},
                     "clusters": {
                         "meta-staging-aws-ue1": {
                             "cluster_name": "meta-staging-aws-ue1",
@@ -2212,7 +2212,8 @@ class TestMain:
             main()
 
         assert exc_info.value.code == 1
-        modules, branch, _, repo = mock_start.call_args.args
+        modules, branch, _, repo, repos = mock_start.call_args.args
+        assert repos == "pytorch/pytorch:main"
         assert {"arc-runners", "actions-cache"} <= modules
         assert branch == "osdc-integration-test-meta-staging-aws-ue1"
         assert repo == CANARY_REPO

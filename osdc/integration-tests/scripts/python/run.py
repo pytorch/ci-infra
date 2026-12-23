@@ -420,7 +420,9 @@ def main():
             log.info("DRY RUN complete. No PR created.")
             sys.exit(0)
 
-        observer = start_observer(normalize_modules(cluster_modules), branch, pr_created_at, canary_repo)
+        observer = start_observer(
+            normalize_modules(cluster_modules), branch, pr_created_at, canary_repo, resolve(cfg, "actions_cache.repos")
+        )
 
         # Phase 3: Parallel validation
         validation_results = run_parallel_validation(

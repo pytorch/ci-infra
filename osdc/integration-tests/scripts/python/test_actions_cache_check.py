@@ -14,6 +14,7 @@ from actions_cache_check import (
     ActionsCacheObserver,
     collect_result,
     evaluate_diag_log,
+    expected_repo_keys,
     find_job,
     hit_marker,
     list_run_jobs,
@@ -123,6 +124,27 @@ class TestEvaluateDiagLog:
 
     def test_hit_marker(self):
         assert hit_marker("pytorch_pytorch") == "Found action archive '/opt/actions-cache-view/pytorch_pytorch/"
+
+    def test_only_the_expected_repos_must_hit(self):
+        passed, reason = evaluate_diag_log(HIT_PYTORCH, ("pytorch_pytorch",))
+        assert passed is True
+        assert "pytorch_test-infra" not in reason
+
+
+class TestExpectedRepoKeys:
+    @pytest.mark.parametrize(
+        ("repos", "keys"),
+        [
+            (None, ("pytorch_pytorch", "pytorch_test-infra")),
+            ("", ("pytorch_pytorch", "pytorch_test-infra")),
+            ("pytorch/pytorch:main", ("pytorch_pytorch",)),
+            ("pytorch/test-infra:main, pytorch/pytorch", ("pytorch_pytorch", "pytorch_test-infra")),
+            ("pytorch/vision:main", ()),
+            ("pytorch/pytorch:release/2.16,pytorch/test-infra:main", ("pytorch_test-infra",)),
+        ],
+    )
+    def test_from_actions_cache_repos(self, repos, keys):
+        assert expected_repo_keys(repos) == keys
 
 
 class TestJobHelpers:
@@ -305,6 +327,17 @@ class TestStartObserver:
         obs = start_observer({"arc-runners", "actions-cache", "eks"}, "b", PR_AT, REPO)
         assert isinstance(obs, ActionsCacheObserver)
         started.assert_called_once()
+
+    def test_expects_only_the_configured_repos(self, monkeypatch):
+        monkeypatch.setattr(ActionsCacheObserver, "start", MagicMock())
+        obs = start_observer({"arc-runners", "actions-cache"}, "b", PR_AT, REPO, "pytorch/pytorch:main")
+        assert obs._repo_keys == ("pytorch_pytorch",)
+
+    def test_not_started_when_no_job_repo_is_cached(self, monkeypatch):
+        started = MagicMock()
+        monkeypatch.setattr(ActionsCacheObserver, "start", started)
+        assert start_observer({"arc-runners", "actions-cache"}, "b", PR_AT, REPO, "pytorch/vision:main") is None
+        started.assert_not_called()
 
 
 class TestCollectResult:

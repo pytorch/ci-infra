@@ -25,7 +25,8 @@ STEP_NAME = "Verify actions-cache job running"
 RUNNER_NAMESPACE = "arc-runners"
 RUNNER_CONTAINER = "runner"
 VIEW_DIR = "/opt/actions-cache-view"
-REPO_KEYS = ("pytorch_pytorch", "pytorch_test-infra")
+# The repos whose @main actions the canary job references; only those also in actions_cache.repos must hit.
+JOB_REPO_KEYS = ("pytorch_pytorch", "pytorch_test-infra")
 COPY_FAILURE = "Failed to copy action archive"
 DIAG_LOG_COMMAND = "cat /home/runner/_diag/Worker_*.log"
 
@@ -48,12 +49,22 @@ def hit_marker(repo_key: str) -> str:
     return f"Found action archive '{VIEW_DIR}/{repo_key}/"
 
 
-def evaluate_diag_log(text: str) -> tuple[bool, str]:
-    """Pass only when every repo in REPO_KEYS was a cache hit and no copy failed."""
-    missing = [key for key in REPO_KEYS if hit_marker(key) not in text]
+def expected_repo_keys(repos: str | None) -> tuple[str, ...]:
+    """JOB_REPO_KEYS the cluster caches, from actions_cache.repos (owner/repo[:branch],...); all when unset."""
+    if not repos:
+        return JOB_REPO_KEYS
+    entries = [item.strip().partition(":") for item in repos.split(",")]
+    configured = {repo.replace("/", "_") for repo, sep, branch in entries if not sep or branch == "main"}
+    return tuple(key for key in JOB_REPO_KEYS if key in configured)
+
+
+def evaluate_diag_log(text: str, repo_keys: Iterable[str] = JOB_REPO_KEYS) -> tuple[bool, str]:
+    """Pass only when every repo in *repo_keys* was a cache hit and no copy failed."""
+    repo_keys = tuple(repo_keys)
+    missing = [key for key in repo_keys if hit_marker(key) not in text]
     copy_failed = COPY_FAILURE in text
     if not missing and not copy_failed:
-        return True, f"action archives served from the cache for {', '.join(REPO_KEYS)}"
+        return True, f"action archives served from the cache for {', '.join(repo_keys)}"
 
     problems = []
     if missing:
@@ -110,6 +121,7 @@ class ActionsCacheObserver(threading.Thread):
         pr_created_at: datetime,
         canary_repo: str,
         *,
+        repo_keys: Iterable[str] = JOB_REPO_KEYS,
         timeout_s: float = OBSERVE_TIMEOUT_SECONDS,
         poll_s: float = POLL_SECONDS,
         fetch_runs: Callable = _fetch_latest_runs,
@@ -122,6 +134,7 @@ class ActionsCacheObserver(threading.Thread):
         self._branch = branch
         self._pr_created_at = pr_created_at
         self._repo = canary_repo
+        self._repo_keys = tuple(repo_keys)
         self._timeout_s = timeout_s
         self._poll_s = poll_s
         self._fetch_runs = fetch_runs
@@ -150,7 +163,7 @@ class ActionsCacheObserver(threading.Thread):
         text, failure = self._read_diag_log(runner_name)
         if text is None:
             return False, failure
-        passed, reason = evaluate_diag_log(text)
+        passed, reason = evaluate_diag_log(text, self._repo_keys)
         return passed, f"runner {runner_name}: {reason}"
 
     def _wait_for_runner(self) -> tuple[str | None, str]:
@@ -224,12 +237,19 @@ class ActionsCacheObserver(threading.Thread):
 
 
 def start_observer(
-    modules: set[str], branch: str, pr_created_at: datetime, canary_repo: str
+    modules: set[str], branch: str, pr_created_at: datetime, canary_repo: str, repos: str | None = None
 ) -> ActionsCacheObserver | None:
-    """Start the observer on clusters with every REQUIRED_MODULES entry; None elsewhere."""
+    """Start the observer on clusters with every REQUIRED_MODULES entry; None elsewhere.
+
+    *repos* is the cluster's actions_cache.repos: only the job's repos it lists are expected to hit.
+    """
     if not all(m in modules for m in REQUIRED_MODULES):
         return None
-    observer = ActionsCacheObserver(branch, pr_created_at, canary_repo)
+    repo_keys = expected_repo_keys(repos)
+    if not repo_keys:
+        log.warning("actions-cache check: skipped, actions_cache.repos (%s) caches none of %s", repos, JOB_REPO_KEYS)
+        return None
+    observer = ActionsCacheObserver(branch, pr_created_at, canary_repo, repo_keys=repo_keys)
     observer.start()
     log.info("actions-cache check: observer started (waits for job %s)", JOB_NAME)
     return observer
