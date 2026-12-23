@@ -1,6 +1,6 @@
 """Unit tests for the Harbor image build steps of the deploy.sh scripts that
-build their own image: base/node-compactor, base/kubernetes/image-cache-janitor
-and modules/zombie-cleanup.
+build their own image: base/node-compactor, base/kubernetes/image-cache-janitor,
+modules/zombie-cleanup, modules/harbor-cache-recovery and modules/actions-cache.
 
 Each test copies the component into a throwaway upstream tree (real
 harbor-image.sh, stubbed kubectl-apply.sh and mise-activate.sh) and runs the
@@ -55,7 +55,29 @@ find "$DIR/docker" "$DIR/scripts/python" \\
   ! -name 'test_*' ! -name 'conftest.py' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
 """,
     },
+    "harbor-cache-recovery": {
+        "path": "modules/harbor-cache-recovery",
+        "args": ["test-cluster", "test-cluster-name", "us-east-1"],
+        "applies": 2,
+        "per_arch": False,
+        "hashes_sources": True,
+        "legacy_tag": """\
+find "$DIR/docker" "$DIR/scripts/python" \\
+  \\( -name '*.py' -o -name 'Dockerfile' -o -name 'pyproject.toml' \\) \\
+  ! -name 'test_*' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
+""",
+    },
+    "actions-cache-fetcher": {
+        "path": "modules/actions-cache",
+        "args": ["test-cluster", "test-cluster-name", "us-east-1"],
+        "applies": 2,
+        "per_arch": False,
+        "hashes_sources": False,
+        "legacy_tag": 'python3 "$DIR/scripts/python/image_tag.py" "$DIR"',
+    },
 }
+
+ROLE_ARN = "arn:aws:iam::123456789012:role/fetcher"
 
 SINGLE_ARCH = [name for name, comp in COMPONENTS.items() if not comp["per_arch"]]
 
@@ -67,6 +89,13 @@ MOCKS = {
         """,
     "kubectl": """\
         echo "kubectl $*" >>"$MOCK_LOG"
+        case "$1 $2" in
+          "get sa")
+            if [[ -f "$MOCK_STATE/sa_error" ]]; then echo "etcd timeout" >&2; exit 1; fi
+            cat "$MOCK_STATE/sa_role" 2>/dev/null
+            exit 0
+            ;;
+        esac
         case "$1" in
           get) echo "cGFzcw==" ;;
           kustomize) cat "${2%/}"/*.yaml ;;
@@ -98,12 +127,20 @@ MOCKS = {
             ;;
           push) echo "$3" >>"$MOCK_STATE/present" ;;
           index) echo "$4" >>"$MOCK_STATE/present" ;;
+          digest) printf 'sha256:%064d\\n' 0 ;;
         esac
         exit 0
         """,
     "docker": """\
         echo "docker $*" >>"$MOCK_LOG"
         if [[ "$1" == "save" ]]; then : >"$4"; fi
+        exit 0
+        """,
+    "tofu": f"""\
+        case "$*" in
+          *fetcher_role_arn) echo "{ROLE_ARN}" ;;
+          *bucket_name) echo "test-bucket" ;;
+        esac
         exit 0
         """,
 }
@@ -131,6 +168,7 @@ def make_env(tmp_path: Path, name: str) -> dict:
     shutil.copy(OSDC_ROOT / "scripts" / "harbor-image.sh", scripts / "harbor-image.sh")
     (scripts / "kubectl-apply.sh").write_text(KUBECTL_APPLY_STUB)
     (scripts / "mise-activate.sh").write_text("")
+    (scripts / "state-config.sh").write_text("STATE_REGION=us-west-2\n")
     comp_dir = upstream / comp["path"]
     shutil.copytree(
         OSDC_ROOT / comp["path"],
@@ -198,9 +236,9 @@ def run_deploy(env, *, lc_all="C"):
 
 def deployed_tag(env, result):
     marker = f"Using harbor:30002/osdc/{env['name']}:"
-    lines = [line for line in result.stdout.splitlines() if line.startswith(marker)]
+    lines = [line for line in result.stdout.splitlines() if marker in line]
     assert len(lines) == 1, result.stdout + result.stderr
-    return lines[0][len(marker) :]
+    return lines[0].split(marker)[1].split("@")[0]
 
 
 def legacy_tag(env, lc_all="C"):
@@ -346,3 +384,30 @@ def test_janitor_arch_lookup_error_fails_before_any_build(janitor, failing_arch)
     assert index_calls(calls) == []
     assert not applies(calls)
     assert f"-{failing_arch} exists in Harbor; not rebuilding it." in result.stderr
+
+
+# ============================================================================
+# actions-cache IRSA annotation
+# ============================================================================
+
+
+@pytest.mark.parametrize(
+    ("state_file", "content", "annotated"),
+    [
+        pytest.param("sa_role", ROLE_ARN, False, id="current"),
+        pytest.param("sa_role", "arn:aws:iam::123456789012:role/old", True, id="changed"),
+        pytest.param("sa_role", "", True, id="absent"),
+        pytest.param("sa_error", "", True, id="read-error"),
+    ],
+)
+def test_actions_cache_annotates_service_account_only_when_needed(tmp_path, state_file, content, annotated):
+    env = make_env(tmp_path, "actions-cache-fetcher")
+    set_state(env, present=["*"])
+    (env["state"] / state_file).write_text(content)
+    result, calls = run_deploy(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    annotate = (
+        f"kubectl annotate sa actions-cache-fetcher -n actions-cache eks.amazonaws.com/role-arn={ROLE_ARN} --overwrite"
+    )
+    assert [c for c in calls if c.startswith("kubectl annotate")] == ([annotate] if annotated else [])
+    assert ("WARNING: could not read" in result.stderr) == (state_file == "sa_error")
