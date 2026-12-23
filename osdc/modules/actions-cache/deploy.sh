@@ -21,6 +21,8 @@ source "$UPSTREAM_ROOT/scripts/mise-activate.sh"
 # shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/kubectl-apply.sh"
 # shellcheck source=/dev/null
+source "$UPSTREAM_ROOT/scripts/harbor-image.sh"
+# shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/state-config.sh"
 : "${STATE_REGION:?state-config.sh did not export STATE_REGION}"
 CFG="$UPSTREAM_ROOT/scripts/cluster-config.py"
@@ -130,8 +132,13 @@ else
 fi
 
 crane auth login localhost:8081 -u admin -p "$HARBOR_ADMIN_PW" --insecure
-if crane manifest "$LOCAL_REF" --insecure >/dev/null 2>&1; then
+# The Deployment pins the digest, so rebuilding an existing tag would also restart the fetcher.
+IMAGE_RC=0
+harbor_image_exists "$LOCAL_REF" || IMAGE_RC=$?
+if ((IMAGE_RC == 0)); then
   log "Image ${IMAGE_NAME}:${TAG} already exists — skipping build."
+elif ((IMAGE_RC != 1)); then
+  die "could not check whether ${IMAGE_NAME}:${TAG} exists in Harbor; not rebuilding it."
 else
   log "Building fetcher image (tag: ${TAG})..."
   BUILD_CONTEXT=$(mktemp -d)
@@ -170,8 +177,19 @@ kubectl create configmap "$SYNC_CONFIGMAP" \
   | kubectl_apply_if_changed -f -
 
 # --- IRSA annotation, before the Deployment so its first pod gets the role ---
-kubectl annotate sa "$SERVICE_ACCOUNT" -n "$NAMESPACE" \
-  eks.amazonaws.com/role-arn="$ROLE_ARN" --overwrite
+# A failed read falls through to the annotate, which either fixes the
+# annotation or fails the deploy with the API's own error.
+if ! CURRENT_ROLE_ARN=$(kubectl get sa "$SERVICE_ACCOUNT" -n "$NAMESPACE" \
+  -o jsonpath='{.metadata.annotations.eks\.amazonaws\.com/role-arn}'); then
+  log "WARNING: could not read the ${SERVICE_ACCOUNT} ServiceAccount; annotating it anyway." >&2
+  CURRENT_ROLE_ARN=""
+fi
+if [[ "$CURRENT_ROLE_ARN" == "$ROLE_ARN" ]]; then
+  log "ServiceAccount ${SERVICE_ACCOUNT} already annotated with ${ROLE_ARN}."
+else
+  kubectl annotate sa "$SERVICE_ACCOUNT" -n "$NAMESPACE" \
+    eks.amazonaws.com/role-arn="$ROLE_ARN" --overwrite
+fi
 
 # --- Fetcher Deployment + Service ---
 log "Applying fetcher Deployment..."
