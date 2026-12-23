@@ -19,6 +19,9 @@ metadata:
     app.kubernetes.io/name: actions-cache-fetcher
 spec:
   replicas: 1
+  # Matches the startup probe's 15 minutes and deploy.sh's rollout wait: a first clone and
+  # publish can outlast the 10-minute default and would fail the rollout early.
+  progressDeadlineSeconds: 900
   # The new pod is Ready (its archives published) before the old one goes.
   strategy:
     type: RollingUpdate
