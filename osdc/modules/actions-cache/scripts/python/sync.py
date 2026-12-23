@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Runner pod init step: put GitHub Actions archives on the node, link verified ones into the view dir.
-
-The runner extracts <view>/<repo_key>/<sha>.tar.gz when present and fails the job if that fails, so
-only archives fully verified in this run are linked; on any problem the runner falls back to codeload."""
+"""Runner pod init step: link only fully verified Actions archives (the runner fails a job on one that does not extract)."""
 
 import fcntl
 import hashlib
@@ -40,6 +37,7 @@ CHUNK = 1024 * 1024
 MAX_STATE_BYTES = 1024 * 1024
 KEEP_NEWEST = 3
 TMP_MAX_AGE = 600
+S3_REFUSALS_BEFORE_CODELOAD = 2
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -358,18 +356,19 @@ def run(cfg: Config) -> dict[str, str]:
         for repo in cfg.repos:
             report(repo, "-", "error: fetcher unreachable")
         return results
-    pending = dict.fromkeys(cfg.repos, ("not ready", "-"))
+    pending = dict.fromkeys(cfg.repos, ("not ready", "-", 0))
     linked: dict[str, str] = {}
     while pending and _monotonic() < deadline:
         for repo in list(pending):
             if _monotonic() >= deadline:
                 break
             outcome, sha, done = sync_repo(cfg, repo, state.get(repo), deadline, linked)
-            if done:
+            refusals = pending[repo][2] + outcome.startswith("not published yet")
+            if done or refusals >= S3_REFUSALS_BEFORE_CODELOAD:
                 del pending[repo]
                 report(repo, sha, outcome)
             else:
-                pending[repo] = (outcome, sha)
+                pending[repo] = (outcome, sha, refusals)
         remaining = deadline - _monotonic()
         if not pending or remaining <= 0:
             break
@@ -378,7 +377,7 @@ def run(cfg: Config) -> dict[str, str]:
             state = fetch_state(cfg, False, net_timeout(deadline))
         except Exception as e:
             log.warning("fetcher poll failed: %s: %s", type(e).__name__, e, exc_info=True)
-    for repo, (outcome, sha) in pending.items():
+    for repo, (outcome, sha, _) in pending.items():
         report(repo, sha, outcome)
     if "downloaded" in results.values():
         prune(cfg, linked, deadline)

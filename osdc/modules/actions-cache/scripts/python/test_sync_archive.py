@@ -362,12 +362,13 @@ class TestRun:
         assert net.state_calls() == [f"{FETCHER}?refresh=1", FETCHER]
         assert clock.sleeps == [2.0]
 
-    def test_403_until_the_deadline(self, tmp_path, clock, net):
-        cfg = make_cfg(tmp_path, wait=10)
+    def test_persistent_403_gives_up_after_one_retry(self, cfg, clock, net):
         net.states = [{REPO: entry()}]
         net.archives = [http_error(403)]
         assert sync.run(cfg) == {REPO: "not published yet (HTTP 403)"}
-        assert clock.now == pytest.approx(1010.0)
+        assert len(net.archive_calls()) == sync.S3_REFUSALS_BEFORE_CODELOAD
+        assert net.state_calls() == [f"{FETCHER}?refresh=1", FETCHER]
+        assert clock.sleeps == [2.0]
         assert not (cfg.view_dir / KEY).exists()
 
     def test_prunes_at_the_end_after_a_download(self, cfg, clock, net):
