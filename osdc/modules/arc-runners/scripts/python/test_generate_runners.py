@@ -12,6 +12,7 @@ from generate_runners import (
     _additional_org_errors,
     _cluster_serves_org,
     _load_runner_names,
+    actions_cache_settings,
     compute_cluster_sharding,
     generate_runner,
     get_cluster_config,
@@ -25,6 +26,7 @@ from generate_runners import (
     resolve_max_runners,
     resolve_value,
 )
+from validate_runner_qos import validate_file
 
 # ============================================================================
 # Fixtures
@@ -3679,3 +3681,236 @@ class TestComputeClusterShardingMultiClusterOrg:
         # Byte-identical: the org-agnostic split matches the primary split.
         assert compute_cluster_sharding(yml, "meta-prod-aws-ue1", "arc-runners", "mt-") == (0, 2)
         assert compute_cluster_sharding(yml, "meta-prod-aws-ue2", "arc-runners", "mt-") == (1, 2)
+
+
+# ============================================================================
+# actions-cache: runner pod init container gated by the actions-cache module
+# ============================================================================
+
+_AC_INIT_IMAGE = (
+    "public.ecr.aws/docker/library/python:3.12-slim@sha256:"
+    "d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
+)
+
+
+def _by_name(items):
+    return {item["name"]: item for item in items}
+
+
+class TestActionsCacheSettings:
+    def test_code_defaults_when_unset(self):
+        assert actions_cache_settings({}, {}) == ("pytorch/pytorch:main,pytorch/test-infra:main", 110)
+
+    def test_cluster_overrides_defaults(self):
+        defaults = {"actions_cache": {"repos": "a/b:main", "wait_timeout_seconds": 30}}
+        cluster = {"actions_cache": {"repos": "c/d,e/f:dev", "wait_timeout_seconds": 45}}
+        assert actions_cache_settings(cluster, defaults) == ("c/d,e/f:dev", 45)
+
+    @pytest.mark.parametrize("wait", [0, -5, "110", True, 1.5])
+    def test_invalid_wait_rejected(self, wait):
+        with pytest.raises(ValueError, match="wait_timeout_seconds"):
+            actions_cache_settings({"actions_cache": {"wait_timeout_seconds": wait}}, {})
+
+    @pytest.mark.parametrize("repos", ["pytorch", "a/b,", 'a/b"x', "a/b:main c/d", 7])
+    def test_invalid_repos_rejected(self, repos):
+        with pytest.raises(ValueError, match="repos"):
+            actions_cache_settings({"actions_cache": {"repos": repos}}, {})
+
+
+class TestActionsCacheTemplate:
+    @pytest.fixture(autouse=True)
+    def _runner_image_env(self, monkeypatch):
+        monkeypatch.setenv("RUNNER_IMAGE", "ghcr.io/actions/actions-runner:2.333.1")
+
+    def _generate(self, tmp_path, monkeypatch, real_template, modules, cluster_block=None, defaults_block=None):
+        """Run main() on one def for cluster ``ac-test``; return (exit code, output dir)."""
+        cluster = {
+            "cluster_name": "ac-test",
+            "region": "us-east-2",
+            "modules": modules,
+            "arc-runners": {
+                "github_config_url": "https://github.com/pytorch",
+                "github_secret_name": "gh-secret",
+                "runner_name_prefix": "ac-",
+                "additional_orgs": [_org_entry()],
+            },
+        }
+        if cluster_block is not None:
+            cluster["actions_cache"] = cluster_block
+        defaults = {} if defaults_block is None else {"actions_cache": defaults_block}
+        config = {"defaults": defaults, "clusters": {"ac-test": cluster}}
+        (tmp_path / "clusters.yaml").write_text(yaml.dump(config, default_flow_style=False))
+        defs_dir = tmp_path / "defs"
+        defs_dir.mkdir()
+        make_def_file(defs_dir, "l-x86ic-8-16", "c7i.24xlarge", 8, 16)
+        make_nodepool_defs(tmp_path, ["c7i.24xlarge"])
+        tpl_file = tmp_path / "tpl.yaml"
+        tpl_file.write_text(real_template)
+        output_dir = tmp_path / "out"
+        monkeypatch.setenv("OSDC_ROOT", str(tmp_path))
+        monkeypatch.setenv("ARC_RUNNERS_DEFS_DIR", str(defs_dir))
+        monkeypatch.setenv("ARC_RUNNERS_TEMPLATE", str(tpl_file))
+        monkeypatch.setenv("ARC_RUNNERS_OUTPUT_DIR", str(output_dir))
+        with patch.object(sys, "argv", ["generate_runners.py", "ac-test"]):
+            return main(), output_dir
+
+    def _docs(self, path):
+        helm, configmap = yaml.safe_load_all(path.read_text())
+        return helm, configmap
+
+    def test_enabled_renders_init_container_runner_env_and_volumes(self, tmp_path, monkeypatch, real_template):
+        defaults_block = {"repos": "pytorch/pytorch:main,pytorch/test-infra:main", "wait_timeout_seconds": 110}
+        rc, out = self._generate(tmp_path, monkeypatch, real_template, ["arc", "actions-cache"], None, defaults_block)
+        assert rc == 0
+        files = sorted(out.glob("*.yaml"))
+        assert [f.name for f in files] == ["l-x86ic-8-16.yaml", "mp-l-x86ic-8-16.yaml"]
+        for path in files:
+            text = path.read_text()
+            assert "{{" not in text
+            assert "BEGIN_ACTIONS_CACHE" not in text
+            assert "END_ACTIONS_CACHE" not in text
+            assert "ACTIONS_RUNNER_SYMLINK_CACHED_ACTIONS" not in text
+            helm, configmap = self._docs(path)
+            spec = helm["template"]["spec"]
+            assert spec["serviceAccountName"] == "arc-runner"
+            assert [c["name"] for c in spec["initContainers"]] == ["wait-for-hooks", "actions-cache-sync"]
+
+            init = spec["initContainers"][1]
+            assert init["image"] == _AC_INIT_IMAGE
+            assert init["imagePullPolicy"] == "IfNotPresent"
+            assert init["command"][:2] == ["/bin/sh", "-c"]
+            script = init["command"][2]
+            assert "[ -f /opt/actions-cache-script/sync.py ]" in script
+            assert "timeout -s KILL 120 python3 /opt/actions-cache-script/sync.py || true" in script
+            assert script.rstrip().endswith("exit 0")
+            env = {e["name"]: e["value"] for e in init["env"]}
+            assert env == {
+                "ACTIONS_CACHE_FETCHER_URL": "http://actions-cache-fetcher.actions-cache.svc.cluster.local:8080/v1/state",
+                "ACTIONS_CACHE_REPOS": "pytorch/pytorch:main,pytorch/test-infra:main",
+                "ACTIONS_CACHE_BUCKET": "pytorch-actions-cache-ac-test",
+                "ACTIONS_CACHE_REGION": "us-east-2",
+                "ACTIONS_CACHE_WAIT_TIMEOUT": "110",
+                "ACTIONS_CACHE_DIR": "/mnt/actions-cache",
+                "ACTIONS_CACHE_VIEW_DIR": "/opt/actions-cache-view",
+            }
+            assert init["resources"]["requests"] == {"cpu": "750m", "memory": "256Mi"}
+            assert init["resources"]["limits"] == init["resources"]["requests"]
+            assert init["securityContext"] == {
+                "runAsUser": 0,
+                "runAsGroup": 0,
+                "runAsNonRoot": False,
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+            }
+            mounts = _by_name(init["volumeMounts"])
+            assert mounts["actions-cache"] == {"name": "actions-cache", "mountPath": "/mnt/actions-cache"}
+            assert mounts["actions-cache-view"] == {
+                "name": "actions-cache-view",
+                "mountPath": "/opt/actions-cache-view",
+            }
+            assert mounts["actions-cache-sync-script"]["mountPath"] == "/opt/actions-cache-script"
+            assert mounts["actions-cache-sync-script"]["readOnly"] is True
+
+            runner = _by_name(spec["containers"])["runner"]
+            runner_env = {e["name"]: e.get("value") for e in runner["env"]}
+            assert runner_env["ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE"] == "/opt/actions-cache-view"
+            runner_mounts = _by_name(runner["volumeMounts"])
+            assert runner_mounts["actions-cache"]["mountPath"] == "/mnt/actions-cache"
+            assert runner_mounts["actions-cache"]["readOnly"] is True
+            assert runner_mounts["actions-cache-view"]["mountPath"] == "/opt/actions-cache-view"
+            assert runner_mounts["actions-cache-view"]["readOnly"] is True
+
+            volumes = _by_name(spec["volumes"])
+            assert volumes["actions-cache"]["hostPath"] == {"path": "/mnt/actions-cache", "type": "DirectoryOrCreate"}
+            assert volumes["actions-cache-view"]["emptyDir"] == {"sizeLimit": "1Mi"}
+            assert volumes["actions-cache-sync-script"]["configMap"] == {
+                "name": "actions-cache-sync-script",
+                "optional": True,
+                "defaultMode": 0o444,
+            }
+            assert spec["volumes"][-1]["name"] == "hook-extensions"
+
+            job_pod_text = configmap["data"]["job-pod.yaml"]
+            assert "actions-cache" not in job_pod_text
+            assert "ACTIONS_CACHE" not in job_pod_text
+            job_pod = yaml.safe_load(job_pod_text)
+            assert "initContainers" not in job_pod["spec"]
+
+    def test_enabled_output_passes_qos_validation(self, tmp_path, monkeypatch, real_template):
+        rc, out = self._generate(tmp_path, monkeypatch, real_template, ["arc", "actions-cache"])
+        assert rc == 0
+        for path in sorted(out.glob("*.yaml")):
+            assert validate_file(path) == (0, 0)
+
+    def test_cluster_overrides_repos_and_wait(self, tmp_path, monkeypatch, real_template):
+        rc, out = self._generate(
+            tmp_path,
+            monkeypatch,
+            real_template,
+            ["arc", "actions-cache"],
+            cluster_block={"repos": "pytorch/vision:main", "wait_timeout_seconds": 50},
+            defaults_block={"repos": "pytorch/pytorch:main", "wait_timeout_seconds": 110},
+        )
+        assert rc == 0
+        helm, _ = self._docs(out / "l-x86ic-8-16.yaml")
+        init = _by_name(helm["template"]["spec"]["initContainers"])["actions-cache-sync"]
+        env = {e["name"]: e["value"] for e in init["env"]}
+        assert env["ACTIONS_CACHE_REPOS"] == "pytorch/vision:main"
+        assert env["ACTIONS_CACHE_WAIT_TIMEOUT"] == "50"
+        assert "timeout -s KILL 60 " in init["command"][2]
+
+    def test_disabled_strips_every_block(self, tmp_path, monkeypatch, real_template):
+        rc, out = self._generate(tmp_path, monkeypatch, real_template, ["arc", "hf-cache"])
+        assert rc == 0
+        for path in sorted(out.glob("*.yaml")):
+            text = path.read_text()
+            assert "actions-cache" not in text
+            assert "ACTIONS_CACHE" not in text
+            assert "ACTION_ARCHIVE_CACHE" not in text
+            helm, _ = self._docs(path)
+            spec = helm["template"]["spec"]
+            assert [c["name"] for c in spec["initContainers"]] == ["wait-for-hooks"]
+            assert [v["name"] for v in spec["volumes"]] == ["patched-hooks", "hooks-snapshot", "hook-extensions"]
+            assert validate_file(path) == (0, 0)
+
+    def test_disabled_ignores_invalid_settings(self, tmp_path, monkeypatch, real_template):
+        rc, _ = self._generate(tmp_path, monkeypatch, real_template, ["arc"], cluster_block={"wait_timeout_seconds": 0})
+        assert rc == 0
+
+    def test_enabled_invalid_wait_fails_before_writing(self, tmp_path, monkeypatch, real_template, capsys):
+        rc, out = self._generate(
+            tmp_path, monkeypatch, real_template, ["arc", "actions-cache"], cluster_block={"wait_timeout_seconds": 0}
+        )
+        assert rc == 1
+        assert not out.exists()
+        assert "wait_timeout_seconds" in capsys.readouterr().out
+
+    def test_generate_runner_defaults_to_disabled(self, tmp_path, real_template):
+        def_file = make_def_file(tmp_path, "r1", "c7i.24xlarge", 8, 16)
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        cluster_config = {"github_config_url": "https://github.com/pytorch", "github_secret_name": "s"}
+        assert generate_runner(def_file, real_template, cluster_config, output_dir, "arc-runners") is True
+        assert "actions-cache" not in (output_dir / "r1.yaml").read_text()
+
+    def test_generate_runner_enabled_without_stamped_settings_uses_defaults(self, tmp_path, real_template):
+        def_file = make_def_file(tmp_path, "r1", "c7i.24xlarge", 8, 16)
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        cluster_config = {
+            "github_config_url": "https://github.com/pytorch",
+            "github_secret_name": "s",
+            "cluster_id": "c1",
+            "region": "us-west-2",
+        }
+        assert generate_runner(
+            def_file, real_template, cluster_config, output_dir, "arc-runners", actions_cache_enabled=True
+        )
+        helm, _ = self._docs(output_dir / "r1.yaml")
+        init = _by_name(helm["template"]["spec"]["initContainers"])["actions-cache-sync"]
+        env = {e["name"]: e["value"] for e in init["env"]}
+        assert env["ACTIONS_CACHE_BUCKET"] == "pytorch-actions-cache-c1"
+        assert env["ACTIONS_CACHE_REGION"] == "us-west-2"
+        assert env["ACTIONS_CACHE_REPOS"] == "pytorch/pytorch:main,pytorch/test-infra:main"
+        assert env["ACTIONS_CACHE_WAIT_TIMEOUT"] == "110"
+        assert "timeout -s KILL 120 " in init["command"][2]

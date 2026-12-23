@@ -291,6 +291,65 @@ template:
             readOnly: true
           - name: hooks-snapshot
             mountPath: /opt/runner-hooks
+      # BEGIN_ACTIONS_CACHE
+      # Links each cached repo's archive into the per-pod view dir only after
+      # its SHA-256 checks out: the runner fails the job on an archive that
+      # copies but does not extract, so it must only ever see verified files.
+      # Every failure path exits 0 and the runner falls back to codeload.
+      - name: actions-cache-sync
+        image: public.ecr.aws/docker/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+        imagePullPolicy: IfNotPresent
+        command:
+          - /bin/sh
+          - -c
+          - |
+            if [ -f /opt/actions-cache-script/sync.py ]; then
+              timeout -s KILL {{ACTIONS_CACHE_KILL_TIMEOUT}} python3 /opt/actions-cache-script/sync.py || true
+            fi
+            exit 0
+        env:
+          - name: ACTIONS_CACHE_FETCHER_URL
+            value: "http://actions-cache-fetcher.actions-cache.svc.cluster.local:8080/v1/state"
+          - name: ACTIONS_CACHE_REPOS
+            value: "{{ACTIONS_CACHE_REPOS}}"
+          - name: ACTIONS_CACHE_BUCKET
+            value: "{{ACTIONS_CACHE_BUCKET}}"
+          - name: ACTIONS_CACHE_REGION
+            value: "{{ACTIONS_CACHE_REGION}}"
+          - name: ACTIONS_CACHE_WAIT_TIMEOUT
+            value: "{{ACTIONS_CACHE_WAIT_TIMEOUT}}"
+          - name: ACTIONS_CACHE_DIR
+            value: "/mnt/actions-cache"
+          - name: ACTIONS_CACHE_VIEW_DIR
+            value: "/opt/actions-cache-view"
+        # Equal to the runner container's CPU so the pod's effective request
+        # does not grow; requests == limits keeps the container Guaranteed.
+        resources:
+          limits:
+            cpu: "750m"
+            memory: "256Mi"
+          requests:
+            cpu: "750m"
+            memory: "256Mi"
+        # Root because the node cache hostPath is root-owned and shared by
+        # every runner pod on the node; the pod default is uid 1000.
+        securityContext:
+          runAsUser: 0
+          runAsGroup: 0
+          runAsNonRoot: false
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+              - ALL
+        volumeMounts:
+          - name: actions-cache
+            mountPath: /mnt/actions-cache
+          - name: actions-cache-view
+            mountPath: /opt/actions-cache-view
+          - name: actions-cache-sync-script
+            mountPath: /opt/actions-cache-script
+            readOnly: true
+      # END_ACTIONS_CACHE
 
     containers:
       - name: runner
@@ -343,6 +402,10 @@ template:
             value: "true"
           - name: ACTIONS_RUNNER_COPY_VERIFY_RETRIES
             value: "3"
+          # BEGIN_ACTIONS_CACHE
+          - name: ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE
+            value: "/opt/actions-cache-view"
+          # END_ACTIONS_CACHE
         resources:
           # Runner pod needs enough CPU for the k8s-novolume hook's
           # workspace tar copy/extract and permission fixups.
@@ -359,6 +422,14 @@ template:
           - name: hooks-snapshot
             mountPath: /opt/runner-hooks
             readOnly: true
+          # BEGIN_ACTIONS_CACHE
+          - name: actions-cache
+            mountPath: /mnt/actions-cache
+            readOnly: true
+          - name: actions-cache-view
+            mountPath: /opt/actions-cache-view
+            readOnly: true
+          # END_ACTIONS_CACHE
 
     volumes:
       - name: patched-hooks
@@ -368,6 +439,20 @@ template:
       - name: hooks-snapshot
         emptyDir:
           sizeLimit: 50Mi
+      # BEGIN_ACTIONS_CACHE
+      - name: actions-cache
+        hostPath:
+          path: /mnt/actions-cache
+          type: DirectoryOrCreate
+      - name: actions-cache-view
+        emptyDir:
+          sizeLimit: 1Mi
+      - name: actions-cache-sync-script
+        configMap:
+          name: actions-cache-sync-script
+          optional: true
+          defaultMode: 0444
+      # END_ACTIONS_CACHE
       - name: hook-extensions
         configMap:
           name: arc-runner-hook-{{RUNNER_NAME_NORMALIZED}}

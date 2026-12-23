@@ -154,6 +154,31 @@ def listener_resources(cluster_config):
     return cpu, memory, f"{gomemlimit_mib}MiB"
 
 
+DEFAULT_ACTIONS_CACHE_REPOS = "pytorch/pytorch:main,pytorch/test-infra:main"
+DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT = 110
+# The init container's hard kill comes this many seconds after sync.py's own
+# deadline, so sync.py normally exits by itself and the kill only bounds a hang.
+ACTIONS_CACHE_KILL_GRACE_SECONDS = 10
+_ACTIONS_CACHE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(:[A-Za-z0-9_./-]+)?$")
+
+
+def actions_cache_settings(cluster_cfg, defaults):
+    """Return (repos, wait_timeout_seconds) for the actions-cache init container.
+
+    Raises ValueError when repos is not a comma-separated list of
+    ``owner/repo[:branch]`` or the wait timeout is not a positive integer.
+    """
+    repos = resolve_value(cluster_cfg, defaults, "actions_cache.repos") or DEFAULT_ACTIONS_CACHE_REPOS
+    if not isinstance(repos, str) or not all(_ACTIONS_CACHE_REPO_RE.match(r) for r in repos.split(",")):
+        raise ValueError(f"actions_cache.repos must be comma-separated owner/repo[:branch] entries, got {repos!r}")
+    wait = resolve_value(cluster_cfg, defaults, "actions_cache.wait_timeout_seconds")
+    if wait is None:
+        wait = DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT
+    if isinstance(wait, bool) or not isinstance(wait, int) or wait < 1:
+        raise ValueError(f"actions_cache.wait_timeout_seconds must be a positive integer, got {wait!r}")
+    return repos, wait
+
+
 def load_clusters_yaml(repo_root):
     """Load clusters.yaml from the repository root."""
     config_path = repo_root / "clusters.yaml"
@@ -277,6 +302,7 @@ def generate_runner(
     available_modules=None,
     cluster_cfg=None,
     org_override=None,
+    actions_cache_enabled=False,
 ):
     """Generate a single runner config from its definition.
 
@@ -297,6 +323,11 @@ def generate_runner(
     with an org-unique Kubernetes name (``{resource_slug}-{runner_name}``) but
     the SAME GitHub runner label ({{RUNNER_NAME}}). org_override=None reproduces
     the primary-org output unchanged.
+
+    actions_cache_enabled keeps (True) or strips (False) the
+    `# BEGIN_ACTIONS_CACHE` / `# END_ACTIONS_CACHE` blocks of the runner pod.
+    Their repos and wait timeout come from cluster_config's
+    actions_cache_repos / actions_cache_wait_timeout, which main() stamps.
     """
     available_modules = available_modules or set()
     with open(def_file) as f:
@@ -535,6 +566,8 @@ def generate_runner(
     # Replace all template placeholders
     output_content = template_content
     output_content = strip_conditional_block(output_content, "HF_CACHE", keep=hf_cache_enabled)
+    output_content = strip_conditional_block(output_content, "ACTIONS_CACHE", keep=actions_cache_enabled)
+    actions_cache_wait = cluster_config.get("actions_cache_wait_timeout", DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT)
     listener_cpu, listener_memory, listener_gomemlimit = listener_resources(cluster_config)
 
     replacements = {
@@ -560,6 +593,11 @@ def generate_runner(
         # upload); read path is the /mnt/hf_cache mount. Bucket is per-cluster.
         "{{HF_CACHE_BUCKET}}": f"pytorch-hf-model-cache-{cluster_config.get('cluster_id', '')}",
         "{{HF_CACHE_REGION}}": cluster_config.get("region", ""),
+        "{{ACTIONS_CACHE_REPOS}}": cluster_config.get("actions_cache_repos", DEFAULT_ACTIONS_CACHE_REPOS),
+        "{{ACTIONS_CACHE_BUCKET}}": f"pytorch-actions-cache-{cluster_config.get('cluster_id', '')}",
+        "{{ACTIONS_CACHE_REGION}}": cluster_config.get("region", ""),
+        "{{ACTIONS_CACHE_WAIT_TIMEOUT}}": str(actions_cache_wait),
+        "{{ACTIONS_CACHE_KILL_TIMEOUT}}": str(actions_cache_wait + ACTIONS_CACHE_KILL_GRACE_SECONDS),
         "{{RUNNER_GROUP}}": runner_group,
         "{{RUNNER_CLASS_JOB_AFFINITY}}": runner_class_job_affinity,
         "{{MAX_RUNNERS_LINE}}": max_runners_line,
@@ -800,6 +838,16 @@ def main():
                 log_error(err)
             return 1
 
+    actions_cache_enabled = "actions-cache" in (cluster_cfg.get("modules") or [])
+    if actions_cache_enabled:
+        try:
+            cluster_config["actions_cache_repos"], cluster_config["actions_cache_wait_timeout"] = (
+                actions_cache_settings(cluster_cfg, defaults)
+            )
+        except ValueError as e:
+            log_error(f"Cluster '{cluster_id}': {e}")
+            return 1
+
     for org in additional_orgs:
         org_idx, org_count = compute_cluster_sharding(
             clusters_yaml, cluster_id, module_name, prefix, org_key=org_key_of(org.get("github_config_url"))
@@ -857,6 +905,7 @@ def main():
             hf_cache_enabled,
             available_modules,
             cluster_cfg=cluster_cfg,
+            actions_cache_enabled=actions_cache_enabled,
         ):
             count += 1
         for org in additional_orgs:
@@ -870,6 +919,7 @@ def main():
                 available_modules,
                 cluster_cfg=cluster_cfg,
                 org_override=org,
+                actions_cache_enabled=actions_cache_enabled,
             ):
                 count += 1
 
