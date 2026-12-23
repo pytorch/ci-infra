@@ -5,7 +5,13 @@ import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
-from resolve_pytorch_image import resolve_ci_docker_hash
+from resolve_pytorch_image import RETRY_DELAYS_S, resolve_ci_docker_hash
+
+
+@pytest.fixture(autouse=True)
+def sleeps():
+    with patch("resolve_pytorch_image.time.sleep") as mock_sleep:
+        yield mock_sleep
 
 
 class TestResolveCiDockerHash:
@@ -31,6 +37,21 @@ class TestResolveCiDockerHash:
         )
         with pytest.raises(RuntimeError, match=r"gh api .* failed"):
             resolve_ci_docker_hash()
+
+    @patch("resolve_pytorch_image.subprocess.run")
+    def test_retries_with_backoff_until_github_answers(self, mock_run, sleeps):
+        refused = subprocess.CalledProcessError(returncode=1, cmd=["gh"], stderr="HTTP 429")
+        mock_run.side_effect = [refused, refused, MagicMock(stdout=json.dumps({"sha": "abc123"}))]
+        assert resolve_ci_docker_hash() == "abc123"
+        assert [call.args[0] for call in sleeps.call_args_list] == list(RETRY_DELAYS_S[:2])
+
+    @patch("resolve_pytorch_image.subprocess.run")
+    def test_gives_up_after_the_last_delay(self, mock_run, sleeps):
+        mock_run.side_effect = subprocess.CalledProcessError(returncode=1, cmd=["gh"], stderr="HTTP 429")
+        with pytest.raises(RuntimeError, match="HTTP 429"):
+            resolve_ci_docker_hash()
+        assert mock_run.call_count == len(RETRY_DELAYS_S) + 1
+        assert sleeps.call_count == len(RETRY_DELAYS_S)
 
     @patch("resolve_pytorch_image.subprocess.run")
     def test_invalid_json_raises(self, mock_run):

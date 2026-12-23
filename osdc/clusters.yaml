@@ -132,6 +132,13 @@ defaults:
     rclone_image: "rclone/rclone:1.69.1"
     # Per-node rclone cache cap; "<N>%" = N% of the node's cache disk, or absolute (200G).
     vfs_cache_max_size: "75%"
+  actions_cache:
+    # GitHub Actions archive cache (modules/actions-cache), enabled per cluster via the modules
+    # list; bucket pytorch-actions-cache-<cluster_id>. Only pytorch/pytorch's archive draws codeload 429s.
+    repos: "pytorch/pytorch:main"
+    poll_interval_seconds: 30
+    retention_hours: 24
+    wait_timeout_seconds: 110
 
 clusters:
   meta-staging-aws-ue1:
@@ -222,11 +229,13 @@ clusters:
     modules:
       - karpenter
       - arc
+      - actions-cache
       - hf-cache
       - nodepools
       - nodepools-agent-sandbox
       - bin-pack-scheduler
       - arc-runners
+      - arc-runners-cache-test
       - keda
       - buildkit
       - agent-sandbox
@@ -329,6 +338,7 @@ clusters:
     modules:
       - karpenter
       - arc
+      - actions-cache
       - hf-cache
       - nodepools
       # The gVisor fleet. Its AMI is REGIONAL and must exist in us-east-2 before the
@@ -336,6 +346,7 @@ clusters:
       - nodepools-agent-sandbox
       - bin-pack-scheduler
       - arc-runners
+      - arc-runners-cache-test
       - keda
       - buildkit
       - agent-sandbox
@@ -391,6 +402,7 @@ clusters:
     modules:
       - karpenter
       - arc
+      - actions-cache
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
       - nodepools-agent-sandbox
@@ -477,6 +489,7 @@ clusters:
     modules:
       - karpenter
       - arc
+      - actions-cache
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
       - nodepools-agent-sandbox
@@ -545,6 +558,7 @@ clusters:
     modules:
       - karpenter
       - arc
+      - actions-cache
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
       - nodepools-agent-sandbox
@@ -589,6 +603,7 @@ clusters:
     modules:
       - karpenter
       - arc
+      - actions-cache
       - nodepools
       - bin-pack-scheduler
       - arc-runners

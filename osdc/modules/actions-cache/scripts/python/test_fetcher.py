@@ -130,7 +130,7 @@ def test_config_defaults():
     cfg = fetcher.load_config(ENV)
     assert [r.full for r in cfg.repos] == ["pytorch/pytorch", "pytorch/test-infra"]
     assert (cfg.bucket, cfg.region) == ("pytorch-actions-cache-meta-prod-aws-ue1", "us-east-1")
-    assert (cfg.poll_interval, cfg.retention_hours, cfg.data_dir, cfg.port) == (10, 24, Path("/data"), 8080)
+    assert (cfg.poll_interval, cfg.retention_hours, cfg.data_dir, cfg.port) == (30, 24, Path("/data"), 8080)
 
 
 def test_config_overrides():
@@ -183,7 +183,7 @@ def test_observations_only_move_forward(tmp_path):
     assert worker.updated_at is not None
 
 
-def test_refresh_uses_cached_answer_for_one_second(tmp_path):
+def test_refresh_reuses_the_answer_for_the_minimum_interval(tmp_path):
     calls, holder, clock = [], [SHA_A], Clock()
     worker = make_worker(tmp_path, runner=ls_remote_runner(holder, calls), clock=clock)
     assert worker.needs_refresh() is True
@@ -191,11 +191,11 @@ def test_refresh_uses_cached_answer_for_one_second(tmp_path):
     assert worker.sha == SHA_A
     assert calls[0][:2] == ["git", "ls-remote"]
     holder[0] = SHA_B
-    clock.t += 0.5
+    clock.t += fetcher.REFRESH_MIN_INTERVAL_S - 1
     assert worker.needs_refresh() is False
     worker.refresh()
     assert (len(calls), worker.sha) == (1, SHA_A)
-    clock.t += 0.6
+    clock.t += 1
     assert worker.needs_refresh() is True
     worker.refresh()
     assert (len(calls), worker.sha) == (2, SHA_B)

@@ -508,6 +508,29 @@ class TestCloneRepo:
         assert len(fetches) == 2
         assert slept == [20]
 
+    @pytest.mark.parametrize(("fetch_s", "slept"), [(1, [10, 20, 40, 60]), (sandbox.CLONE_TIMEOUT_S, [10])])
+    def test_retries_back_off_but_no_fetch_starts_after_the_window(
+        self, local_github, tmp_path, monkeypatch, fetch_s, slept
+    ):
+        """A refused fetch fails at once and gets every retry; a stalled one gets the one that fits."""
+        clock, sleeps = [0.0], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        def fail(args, _kw):
+            clock[0] += fetch_s
+            raise subprocess.CalledProcessError(128, args, stderr="The requested URL returned error: 429")
+
+        monkeypatch.setattr(sandbox, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+        monkeypatch.setattr(sandbox, "FETCH_RETRY_DELAYS_S", (10, 20, 40, 60))
+        self._fail_first_fetches(monkeypatch, 99, fail)
+        with pytest.raises(subprocess.CalledProcessError):
+            sandbox.clone_repo("org/repo", "main", str(tmp_path / "dest"))
+        assert sleeps == slept
+        assert clock[0] <= 260
+
     def test_a_fetch_killed_at_its_timeout_does_not_block_the_retry(self, local_github, tmp_path, monkeypatch):
         """subprocess.run SIGKILLs git at the timeout, and git leaves shallow.lock behind:
         the next fetch would fail with "File exists" (checked against a real kill)."""

@@ -827,6 +827,68 @@ jobs:
           echo "PASS: pulled image from 308535385114.dkr.ecr.us-east-1.amazonaws.com/pytorch/trusted/ci-image:{{ECR_PULL_RESOLVED_TAG}}"
   # END_ARC_RUNNERS
 
+  # BEGIN_ACTIONS_CACHE
+  # ── Actions Archive Cache ──────────────────────────────────────────────
+  # The two `uses:` steps never run, but the runner downloads the actions of every
+  # step in "Set up job", before any `if:` is evaluated, so each repo the cluster's
+  # actions_cache.repos lists must come from the node's actions-cache and the others from
+  # codeload. The runner logs both only in its _diag trace, which is deleted
+  # with the ephemeral runner pod: the orchestrator (actions_cache_check.py) reads it
+  # with kubectl exec while the last step keeps the pod alive, and fails the run unless
+  # every cached repo was a hit and every other one a codeload download.
+  test-actions-cache:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
+    container:
+      image: python:3.12-slim
+    steps:
+      - name: Fetch a pytorch/pytorch action (never runs)
+        if: false
+        uses: pytorch/pytorch/.github/actions/chown-workspace@main
+      - name: Fetch a pytorch/test-infra action (never runs)
+        if: false
+        uses: pytorch/test-infra/.github/actions/check-disk-space@main
+      - name: Verify actions-cache job running
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 120
+  # END_ACTIONS_CACHE
+
+  # BEGIN_ACTIONS_CACHE_LIVE
+  # ── Actions Archive Cache: down, and cold ──────────────────────────────
+  # The runner types of modules/arc-runners-cache-test: one whose init container cannot
+  # reach the fetcher, one whose runners share a node and a cache directory of their own.
+  # The orchestrator (actions_cache_live_checks.py) reads each runner pod while its last
+  # step keeps it alive.
+  test-actions-cache-down:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-2-4-cache-down"] }
+    container:
+      image: python:3.12-slim
+    steps:
+      # Not a pytorch/pytorch action: codeload can refuse any commit of that repo with HTTP 429.
+      - name: Fetch a pytorch/test-infra action (never runs)
+        if: false
+        uses: pytorch/test-infra/.github/actions/check-disk-space@main
+      - name: Keep the runner pod alive
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 300
+
+  test-actions-cache-cold:
+    name: test-actions-cache-cold-${{ matrix.runner }}
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-2-4-cache-cold"] }
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4]
+    container:
+      image: python:3.12-slim
+    steps:
+      - name: Keep the runner pod alive
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 300
+  # END_ACTIONS_CACHE_LIVE
+
 
   # BEGIN_RELEASE
   # ── Release Runner Tests ───────────────────────────────────────────────
@@ -860,7 +922,19 @@ jobs:
           # Python 3.12.
           export PATH="/opt/python/cp312-cp312/bin:$PATH"
           pip install --no-cache-dir --upgrade pip setuptools wheel
-          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch
+          # GitHub can refuse a clone with HTTP 429.
+          for DELAY in 15 30 60 120 240 0; do
+            if git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch; then
+              break
+            fi
+            if [ "$DELAY" -eq 0 ]; then
+              echo "FAIL: could not clone pytorch/pytorch"
+              exit 1
+            fi
+            echo "Clone failed, retrying in ${DELAY}s"
+            rm -rf /tmp/pytorch
+            sleep "$DELAY"
+          done
           cd /tmp/pytorch
           pip install --no-cache-dir -r requirements.txt
           export USE_CUDA=0 USE_ROCM=0 USE_XPU=0 BUILD_TEST=0 MAX_JOBS="$(nproc)"
@@ -895,7 +969,19 @@ jobs:
           # Python 3.12.
           export PATH="/opt/python/cp312-cp312/bin:$PATH"
           pip install --no-cache-dir --upgrade pip setuptools wheel
-          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch
+          # GitHub can refuse a clone with HTTP 429.
+          for DELAY in 15 30 60 120 240 0; do
+            if git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/pytorch/pytorch /tmp/pytorch; then
+              break
+            fi
+            if [ "$DELAY" -eq 0 ]; then
+              echo "FAIL: could not clone pytorch/pytorch"
+              exit 1
+            fi
+            echo "Clone failed, retrying in ${DELAY}s"
+            rm -rf /tmp/pytorch
+            sleep "$DELAY"
+          done
           cd /tmp/pytorch
           pip install --no-cache-dir -r requirements.txt
           export USE_CUDA=0 USE_ROCM=0 USE_XPU=0 BUILD_TEST=0 MAX_JOBS="$(nproc)"

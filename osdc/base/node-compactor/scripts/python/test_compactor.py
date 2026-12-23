@@ -226,7 +226,7 @@ class TestNodeState:
         assert node.utilization == pytest.approx(0.8)
 
     def test_uptime_hours(self):
-        node = make_node("n1", creation_time=NOW - timedelta(hours=5))
+        node = make_node("n1", creation_time=datetime.now(UTC) - timedelta(hours=5))
         assert node.uptime_hours == pytest.approx(5.0, abs=0.01)
 
     def test_youngest_pod_age_no_pods(self):

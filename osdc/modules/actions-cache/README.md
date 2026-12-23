@@ -1,8 +1,8 @@
 # actions-cache
 
 A per-cluster cache of the GitHub Actions archives that runner pods download for local
-actions of busy repositories (by default `pytorch/pytorch@main` and
-`pytorch/test-infra@main`).
+actions of busy repositories (as configured, `pytorch/pytorch@main`; the code also supports
+`pytorch/test-infra@main` and other repos through `actions_cache.repos`).
 
 ## What it solves
 
@@ -48,8 +48,8 @@ enabled per cluster by listing `actions-cache` in its `modules:` right after `ar
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `repos` | `pytorch/pytorch:main,pytorch/test-infra:main` | Comma-separated `owner/repo:branch` the fetcher follows |
-| `poll_interval_seconds` | `10` | How often the fetcher checks each branch |
+| `repos` | `pytorch/pytorch:main` | Comma-separated `owner/repo:branch` the fetcher follows (one branch per repo); with the key unset, the scripts fall back to `pytorch/pytorch:main,pytorch/test-infra:main` |
+| `poll_interval_seconds` | `30` | How often the fetcher checks each branch. It never asks GitHub more than once every 30 s per repo (`REFRESH_MIN_INTERVAL_S`), because GitHub also rate-limits git requests |
 | `retention_hours` | `24` | Age after which the fetcher deletes an archive from the bucket |
 | `wait_timeout_seconds` | `110` | How long the init container may wait for the current archives before the pod starts without them |
 
@@ -88,6 +88,8 @@ Every failure falls back to codeload, as without the cache:
 
 - Fetcher down, not ready or unreachable: the init container gives up within
   `wait_timeout_seconds` and the pod starts with an empty view.
+- A merge the fetcher has not seen yet (up to 30 s): the init container links the previous
+  commit's archive, and a job that resolves `@main` to the new one downloads it from codeload.
 - Archive missing, not yet published for a brand-new SHA, or failing verification:
   that repo is left out of the view.
 - Init container error of any kind: it logs the error and exits 0; the pod starts.
@@ -103,6 +105,34 @@ Found action archive '/opt/actions-cache-view/pytorch_pytorch/<sha>.tar.gz' in c
 
 The init container's log (`kubectl logs <runner pod> -c actions-cache-sync -n arc-runners`)
 shows what it linked, and the error behind anything it skipped.
+
+## Live tests
+
+`just integration-test <cluster>` checks the cache on every cluster that has the module:
+
+| Report row | What must hold |
+|------------|----------------|
+| `Actions cache` | In a real job, the runner takes each repo in `actions_cache.repos` from the cache and downloads the others from codeload |
+| `Actions cache unreachable` | In a pod on the runner fleet, `sync.py` pointed at a port where nothing listens gives up within 20 s, exits 0 and links nothing |
+| `Actions cache cold` | In such a pod, 4 copies of `sync.py` started together on an empty cache download each archive once, and all of them link it |
+
+Clusters that also deploy `arc-runners-cache-test` (staging) run two more, in real GitHub jobs on
+test-only runner types:
+
+| Report row | What must hold |
+|------------|----------------|
+| `Actions cache job down` | On a runner whose init container cannot reach the fetcher, that container ends within 20 s, the runner downloads its action (from `pytorch/test-infra`: codeload can refuse `pytorch/pytorch` with HTTP 429) and the job succeeds |
+| `Actions cache job cold` | Four runners placed on one node, on a cache directory only they use, download each archive once between them |
+
+The cold test needs a fresh node. A repeat while the node is still up fails with "the cache was not
+cold": wait until Karpenter has removed the idle node.
+
+The canary job references `pytorch/pytorch` and `pytorch/test-infra`. It proves the codeload
+fallback only while one of them is not cached: a cluster that caches both needs an uncached
+action added to the job to keep that proof.
+
+The pod checks use emptyDirs, never the node's cache. Their pods carry the label
+`osdc.io/integration-test=actions-cache`.
 
 ## Measuring
 

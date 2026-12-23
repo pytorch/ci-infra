@@ -382,7 +382,7 @@ def print_report(
         print()
 
     # Validation results (with output on failure)
-    for name in ["smoke", "compactor"]:
+    for name in ["smoke", "compactor", *(name for name in validation_results if name.startswith("actions_cache"))]:
         res = validation_results.get(name, {})
         status = res.get("status", "unknown")
         if status == "passed":
@@ -391,12 +391,14 @@ def print_report(
             icon = "\u2298"
         else:
             icon = "\u2717"
-        label = name.capitalize()
+        label = name.replace("_", " ").capitalize()
         if status not in ("passed", "skipped", "interrupted"):
             overall_pass = False
         duration = res.get("duration_s")
         dur_str = f" ({format_duration(duration)})" if duration is not None else ""
         print(f"  {label:16s} {icon} {status.upper()}{dur_str}")
+        if res.get("reason"):
+            print(f"    {res['reason']}")
         if status == "failed":
             output = res.get("output", "")
             if output:
