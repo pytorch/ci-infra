@@ -1,0 +1,139 @@
+# actions-cache
+
+A per-cluster cache of the GitHub Actions archives that runner pods download for local
+actions of busy repositories (by default `pytorch/pytorch@main` and
+`pytorch/test-infra@main`).
+
+## What it solves
+
+Workflows that reference actions in `pytorch/pytorch@main` make every runner download
+that repo's tarball from `codeload.github.com` in "Set up job". Right after a merge to main,
+hundreds of runner pods ask codeload for the same new tarball at once, and codeload
+answers HTTP 429: the job fails before its first step.
+
+The actions/runner (since v2.310.0) can take archives from a local directory instead:
+with `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=<dir>` set, it looks for
+`<dir>/<owner>_<repo>/<resolved sha>.tar.gz`, copies it and extracts it. A missing
+file, or a failed copy, falls back to codeload. A file that copies but fails to
+extract fails the job, so the runner is only ever shown archives whose full SHA-256 was
+checked.
+
+## How it works
+
+1. **Fetcher** (Deployment `actions-cache-fetcher` in namespace `actions-cache`, one
+   replica on the base nodes): keeps a shallow bare mirror of each configured repo,
+   polls its branch every `poll_interval_seconds` with `git ls-remote`, and on a new
+   SHA builds a deterministic archive (`git archive` + `pigz`, one top-level directory
+   `<owner>-<repo>-<sha>/` as codeload has), validates it and uploads it to the bucket
+   with its SHA-256 as object metadata. It serves the current state at
+   `http://actions-cache-fetcher.actions-cache.svc.cluster.local:8080/v1/state`, with a
+   presigned GET URL for each archive (signed for 600 s, reused for at most 60 s), and
+   prunes archives older than
+   `retention_hours`.
+2. **S3**: one private bucket per cluster, `pytorch-actions-cache-<cluster_id>`, in the
+   cluster's region (`terraform/`). Objects expire after 30 days as a backstop.
+3. **Init container** `actions-cache-sync` in every ARC runner pod (the
+   `BEGIN_ACTIONS_CACHE` block of `modules/arc-runners/templates/runner.yaml.tpl`) runs
+   `sync.py` from the ConfigMap `arc-runners/actions-cache-sync-script`. It asks the
+   fetcher for the state, makes sure each current archive is on the node under
+   `/mnt/actions-cache` (one download per node, under a lock), verifies its full SHA-256
+   and only then links it into the pod's own view directory `/opt/actions-cache-view`.
+4. **Runner**: mounts both directories read-only and runs with
+   `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/actions-cache-view`. Job pods get nothing.
+
+## Configuration
+
+`actions_cache` in `clusters.yaml` (`defaults`, overridable per cluster); the module is
+enabled per cluster by listing `actions-cache` in its `modules:` right after `arc`.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `repos` | `pytorch/pytorch:main,pytorch/test-infra:main` | Comma-separated `owner/repo:branch` the fetcher follows |
+| `poll_interval_seconds` | `10` | How often the fetcher checks each branch |
+| `retention_hours` | `24` | Age after which the fetcher deletes an archive from the bucket |
+| `wait_timeout_seconds` | `110` | How long the init container may wait for the current archives before the pod starts without them |
+
+## Deploy
+
+```bash
+just deploy-module <cluster> arc            # creates the arc-runners namespace
+just deploy-module <cluster> actions-cache  # bucket, role, fetcher, sync ConfigMap
+just deploy-module <cluster> arc-runners    # and every other arc-runners* module
+```
+
+`deploy.sh` builds the fetcher image into Harbor (`harbor:30002/osdc/actions-cache-fetcher`)
+only when its content tag (`scripts/python/image_tag.py`) is new, pins it by digest, and
+waits up to 15 minutes for the fetcher to publish every repo's first archive.
+`just smoke <cluster>` checks the deployed state end to end.
+
+## Security model
+
+- **Only the fetcher writes.** The bucket policy denies object writes and deletes to
+  every principal but the fetcher's IRSA role, whatever their IAM policies say, and
+  denies any request without TLS. Public access is blocked.
+- **Runners hold no AWS identity for the bucket.** They read through the presigned GET
+  URLs the fetcher signs: one object, one GET, 600 s. The init container accepts a URL
+  only for `https://<bucket>.s3.<region>.amazonaws.com/<owner>_<repo>/<sha>.tar.gz`,
+  with the bucket and region taken from its own pod spec, not from the fetcher.
+- **Full verification.** Every archive is hashed whole and compared with the SHA-256
+  the fetcher published before the runner can see it; a partial or corrupt download is
+  never linked.
+- **NetworkPolicy.** Only ARC runner pods in `arc-runners` (label
+  `actions-ephemeral-runner: "True"`, which ARC's controller sets on every runner pod)
+  reach the fetcher, on TCP 8080. Job pods running workflow code do not.
+
+## Failure modes
+
+Every failure falls back to codeload, as without the cache:
+
+- Fetcher down, not ready or unreachable: the init container gives up within
+  `wait_timeout_seconds` and the pod starts with an empty view.
+- Archive missing, not yet published for a brand-new SHA, or failing verification:
+  that repo is left out of the view.
+- Init container error of any kind: it logs the error and exits 0; the pod starts.
+- ConfigMap missing: the init container's command skips the script.
+
+## Checking a hit
+
+In a runner pod, the runner's `_diag/Worker_*.log` logs a cache hit as:
+
+```
+Found action archive '/opt/actions-cache-view/pytorch_pytorch/<sha>.tar.gz' in cache directory '/opt/actions-cache-view'
+```
+
+The init container's log (`kubectl logs <runner pod> -c actions-cache-sync -n arc-runners`)
+shows what it linked, and the error behind anything it skipped.
+
+## Measuring
+
+Codeload failures in "Set up job" per 30 minutes per runner group, from the PyTorch HUD
+ClickHouse database (`default.workflow_job`). Compare the weeks before and after a
+cluster gets the module.
+
+```sql
+SELECT
+    toStartOfInterval(started_at, INTERVAL 30 MINUTE) AS bucket,
+    runner_group_name,
+    uniqExact(id) AS codeload_failures
+FROM default.workflow_job
+WHERE
+    created_at >= now() - INTERVAL 7 DAY
+    AND workflow_name != 'Claude CI Advisor'
+    AND conclusion = 'failure'
+    AND arrayExists(s -> s.name = 'Set up job' AND s.conclusion = 'failure', steps)
+    AND (
+        torchci_classification.line LIKE '%429 (Too Many Requests)%'
+        OR torchci_classification.rule = 'Action archive download failure'
+    )
+GROUP BY bucket, runner_group_name
+ORDER BY bucket, runner_group_name
+```
+
+## Removal
+
+1. Remove `actions-cache` from the cluster's `modules:` in `clusters.yaml`.
+2. Redeploy every `arc-runners*` module on that cluster, so no runner pod mounts the
+   ConfigMap or carries the init container.
+3. `just remove-module <cluster> actions-cache`: deletes the fetcher, the namespace, the
+   sync ConfigMap (labelled `osdc.io/module=actions-cache`) and, through `tofu destroy`,
+   the role and the bucket (`force_destroy` empties it first).

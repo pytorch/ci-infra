@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: actions-cache
+  labels:
+    osdc.io/module: actions-cache
+    app.kubernetes.io/name: actions-cache
