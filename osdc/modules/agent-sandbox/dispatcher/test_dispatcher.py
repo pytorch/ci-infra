@@ -328,7 +328,7 @@ class TestTaskEnv:
         source = (Path(__file__).parent.parent / "agent" / "task.py").read_text()
         reads = set(re.findall(r'^\s+"(SANDBOX_[A-Z_]+)":', source.split("SPEC_ENV = {", 1)[1].split("}", 1)[0], re.M))
         assert reads, "parsed nothing out of task.py's SPEC_ENV — its shape changed"
-        assert set(kube.task_env(a_grant(), 0)) - {"GIT_PROXY"} == reads
+        assert set(kube.task_env(a_grant(), 0)) - {"GIT_PROXY", "GIT_PROXY_GRANT"} == reads
 
 
 class TestHarnessEnv:
@@ -448,6 +448,7 @@ class TestGitProxy:
             "SANDBOX_HARNESS_ARGS",  # the caller's harness arguments, checked by harness.py
             "SANDBOX_MCP_SERVICES",  # granted MCP service NAMES; the gateway holds the credentials
             "SANDBOX_MCP_TOKEN",  # the signed MCP grant: opens only the gateway, only from this pod
+            "GIT_PROXY_GRANT",  # the same signed grant, for git-proxy: only this pod's private clone
             "SANDBOX_REPO",
             "SANDBOX_REF",
             "SANDBOX_TASK",
@@ -567,7 +568,16 @@ class TestMcpGrant:
     def test_no_mcp_services_no_grant(self, fake_k8s):
         tasks._run_to_completion("abc123abc123", a_grant())
         env = fake_k8s["executions"][0]["env"]
-        assert (env["SANDBOX_MCP_SERVICES"], env["SANDBOX_MCP_TOKEN"]) == ("", "")
+        assert (env["SANDBOX_MCP_SERVICES"], env["SANDBOX_MCP_TOKEN"], env["GIT_PROXY_GRANT"]) == ("", "", "")
+
+    def test_a_private_clone_gets_a_grant_for_git_proxy(self, grant_key, fake_k8s):
+        grant = dataclasses.replace(a_grant(), clone_repo="pytorch/ciforge")
+        _, errors, _ = tasks._run_to_completion("abc123abc123", grant)
+        assert errors == {}
+        env = fake_k8s["executions"][0]["env"]
+        assert env["SANDBOX_MCP_TOKEN"] == ""
+        doc = _grant_doc(env["GIT_PROXY_GRANT"])
+        assert (doc["pod_ip"], doc["services"], doc["git_repo"]) == ("fd00::42", {}, "pytorch/ciforge")
 
 
 class TestRunToCompletion:
@@ -854,7 +864,7 @@ class TestHTTPSurface:
             _post(f"{server}/run", body)
         assert exc.value.code == 400
 
-    def test_allowed_effects_reach_the_task_and_proposals_are_screened(self, server, fake_k8s, signed):
+    def test_allowed_effects_reach_the_task_and_proposals_are_screened(self, grant_key, server, fake_k8s, signed):
         fake_k8s["log"] = (
             json.dumps(
                 {
@@ -1323,7 +1333,7 @@ class TestAuthenticatedSurface:
     def _token(self, keys, **overrides):
         return test_oidc.a_token(keys, **{**test_authorize.GOOD_CLAIMS, **overrides})
 
-    def test_a_real_token_from_the_allowed_caller_runs_a_task(self, server, signed):
+    def test_a_real_token_from_the_allowed_caller_runs_a_task(self, grant_key, server, signed):
         assert self._authed_post(server, self._token(signed), self._run(task="hello"))["result"]["report"] == "ok"
 
     def test_a_token_without_a_manifest_is_403(self, server, signed):

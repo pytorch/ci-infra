@@ -815,3 +815,15 @@ def test_git_proxy_admits_task_pods_to_clone_and_the_dispatcher_to_contents_only
             "ports": [{"protocol": "TCP", "port": 8081}],
         },
     ]
+
+
+def test_every_clone_location_needs_the_tasks_grant():
+    clone = _servers()["8080"]
+    fetches = re.findall(r"location ~ \^/\(\?<owner>.*?\n    \}", clone, re.S)
+    assert len(fetches) == 2
+    assert all("auth_request /_grant;" in f for f in fetches)
+    check = re.search(r"location = /_grant \{.*?\n    \}", clone, re.S).group(0)
+    assert "internal;" in check
+    assert "proxy_pass http://$gateway:8080/git-grant;" in check
+    assert "GIT_PROXY_BASIC_AUTH" not in check
+    assert 'proxy_set_header X-Sandbox-Grant "";' in clone, "the grant must not be forwarded to GitHub"

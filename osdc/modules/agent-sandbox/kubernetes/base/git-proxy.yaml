@@ -13,6 +13,10 @@
 # the same argument that keeps the capability manifests in git: this is the answer to
 # "whose private code may leave the cluster", so it belongs in review and in git history.
 #
+# AND EACH FETCH NEEDS THE FETCHING TASK'S GRANT. Every task pod may connect, so the
+# allowlist alone would let any task fetch any repo on it. nginx asks the MCP gateway
+# (/_grant below) whether the task's signed grant names the repo, for that pod's address.
+#
 # READ ONLY, and the boundary is the LOCATION SET, not a check on the query string.
 # Only the two endpoints `git fetch` uses have a location at all:
 #   GET  /<repo>.git/info/refs?service=git-upload-pack
@@ -100,6 +104,8 @@ data:
         # Replaces whatever the caller sent; proxy_set_header does not append.
         proxy_set_header Authorization "Basic ${GIT_PROXY_BASIC_AUTH}";
         proxy_set_header Host github.com;
+        # The task's grant is for /_grant below, not for GitHub.
+        proxy_set_header X-Sandbox-Grant "";
 
         # Ref advertisement. The service parameter is matched EXACTLY, not denylisted.
         location ~ ^/(?<owner>[A-Za-z0-9._-]+)/(?<repo>[A-Za-z0-9._-]+)\.git/info/refs$ {
@@ -112,6 +118,7 @@ data:
             if ($args != "service=git-upload-pack") {
                 return 403 "this proxy is read-only\n";
             }
+            auth_request /_grant;
             proxy_pass https://github.com/$owner/$repo.git/info/refs?service=git-upload-pack;
         }
 
@@ -124,7 +131,25 @@ data:
             if ($repo_allowed = 0) {
                 return 403 "repository is not on the git-proxy allowlist\n";
             }
+            auth_request /_grant;
             proxy_pass https://github.com/$owner/$repo.git/git-upload-pack;
+        }
+
+        # Every fetch needs the fetching task's signed grant (X-Sandbox-Grant), which the
+        # MCP gateway checks for this pod's address and this repository
+        # (mcp-gateway/gateway.py, /git-grant): the allowlist alone would let any task pod
+        # fetch any repository on it. Its own proxy_set_header list, so the GitHub
+        # credential above is not inherited; GET, whatever the fetch's own method.
+        location = /_grant {
+            internal;
+            set $gateway mcp-gateway.ai-sandbox.svc.cluster.local;
+            proxy_pass http://$gateway:8080/git-grant;
+            proxy_method GET;
+            proxy_pass_request_body off;
+            proxy_set_header Content-Length "";
+            proxy_set_header X-Sandbox-Grant $http_x_sandbox_grant;
+            proxy_set_header X-Sandbox-Source $remote_addr;
+            proxy_set_header X-Original-URI $request_uri;
         }
 
         location / {

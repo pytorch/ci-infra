@@ -99,13 +99,15 @@ def _run_to_completion(
             else:
                 time.sleep(POLL_INTERVAL_S)
 
-        # The grant the task presents to the MCP gateway, bound to this pod's IP now that
-        # it is known, and good until the claim's own end (mcp_grant.py).
+        # The grant the task presents to the MCP gateway, and to git-proxy for a private
+        # clone, bound to this pod's IP now that it is known, and good until the claim's
+        # own end (mcp_grant.py).
         mcp_token = ""
-        if grant.mcp_services:
+        git_repo = grant.clone_repo if grant.clone_repo in kube.PRIVATE_REPOS else ""
+        if grant.mcp_services or git_repo:
             expires_at = int(time.time() + (deadline - time.monotonic())) + kube.CLAIM_GRACE_S
             try:
-                mcp_token = mcp_grant.sign(task_id, pod_ip, grant.mcp_services, expires_at)
+                mcp_token = mcp_grant.sign(task_id, pod_ip, grant.mcp_services, expires_at, git_repo)
             except mcp_grant.GrantError as exc:
                 return {}, {"dispatch": f"MCP grant: {exc}"}, []
 

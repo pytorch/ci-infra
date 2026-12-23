@@ -57,6 +57,8 @@ class Grant:
     services: dict[str, ServiceGrant]
     # Epoch seconds; past it the grant opens nothing.
     expires_at: int
+    # The private repository git-proxy may fetch for this task, or empty (/git-grant).
+    git_repo: str = ""
 
 
 def normalise(address: str) -> str:
@@ -120,9 +122,13 @@ def _parse(doc) -> Grant:
         raise ValueError("pod_ip")
     if isinstance(expires_at, bool) or not isinstance(expires_at, int):
         raise ValueError("expires_at")
-    if not isinstance(services, dict) or not services:
+    git_repo = doc.get("git_repo", "")
+    if not isinstance(git_repo, str):
+        raise ValueError("git_repo")
+    if not isinstance(services, dict) or not (services or git_repo):
         raise ValueError("services")
-    return Grant(task_id, normalise(pod_ip), {n: _service(n, v) for n, v in services.items()}, expires_at)
+    services = {n: _service(n, v) for n, v in services.items()}
+    return Grant(task_id, normalise(pod_ip), services, expires_at, git_repo)
 
 
 def verify(token: str, keys: list[bytes], source: str, now: float | None = None) -> Grant | None:

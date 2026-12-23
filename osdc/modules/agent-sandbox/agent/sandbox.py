@@ -38,6 +38,9 @@ SIGV4_PROXY = os.environ.get("SIGV4_PROXY", "sigv4-proxy.ai-sandbox.svc.cluster.
 # deliberately does not. Empty means fetch github.com directly and anonymously, which is
 # the pre-proxy behaviour and reaches public repositories only.
 GIT_PROXY = os.environ.get("GIT_PROXY", "")
+# The task's signed grant, which git-proxy has the MCP gateway check (pod IP, repository,
+# expiry) before it fetches; without it the proxy refuses.
+GIT_PROXY_GRANT = os.environ.get("GIT_PROXY_GRANT", "")
 DEFAULT_MODEL = os.environ.get("BEDROCK_DEFAULT_MODEL_ID", "")
 CLONE_TIMEOUT_S = 120
 BEDROCK_TIMEOUT_S = 120
@@ -142,7 +145,15 @@ def _git_env() -> dict:
     # GIT_TERMINAL_PROMPT=0 still matters with a proxy in front: a repo the proxy's
     # allowlist refuses answers 403, and git would otherwise prompt for a username and
     # block until the timeout instead of failing with the reason.
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if GIT_PROXY and GIT_PROXY_GRANT:
+        # Through the environment, not `-c`, so the grant is not on a command line.
+        env |= {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"X-Sandbox-Grant: {GIT_PROXY_GRANT}",
+        }
+    return env
 
 
 def _fetch(repo: str, dest: str, ref: str, deadline: float = math.inf) -> None:

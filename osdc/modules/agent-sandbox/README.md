@@ -329,7 +329,8 @@ a run:
   of Anthropic and OpenAI models (see [Choosing the Bedrock model](#choosing-the-bedrock-model));
 - private repositories are reachable only through `kube.PRIVATE_REPOS` and the git-proxy
   allowlist, which name only `pytorch/ciforge`, and through an MCP grant, read-only and only
-  on repositories the GitHub App is installed on. A pinned file may name, in `sandbox.repos`
+  on repositories the GitHub App is installed on. git-proxy fetches one only for a task whose
+  signed grant names it. A pinned file may name, in `sandbox.repos`
   or an MCP grant, no private repository but its client's own;
 - a pinned file may grant only the MCP services its delegation lists in
   `delegate.mcp_services`, none by default: `ciforge-pinned` lists `github` and `clickhouse`;
@@ -546,7 +547,7 @@ is the answer, and it is the same shape as `sigv4-proxy`: the credential lives i
 proxy, the agent sends an unauthenticated request, and the proxy authenticates it on
 the way out. The agent never learns the token.
 
-Two properties do the security work, and neither is the token's own scope:
+Three properties do the security work, and none is the token's own scope:
 
 - **An allowlist**, a literal in `kubernetes/base/git-proxy.yaml`. A proxy that
   forwarded any path with a token attached would let anything that can reach it read
@@ -555,6 +556,13 @@ Two properties do the security work, and neither is the token's own scope:
 - **Read only.** Only the two endpoints `git fetch` uses are routed; `git-receive-pack`
   is not a location and `service=git-receive-pack` is refused, so a token that happens
   to carry write access cannot push through it.
+- **The task's own grant.** Every task pod may connect, so the allowlist alone would let
+  any task fetch any repository on it, a shell included. A task whose granted clone is
+  private gets the repository in its signed MCP grant (`dispatcher/mcp_grant.py`), passed
+  as `GIT_PROXY_GRANT` and sent by git as `X-Sandbox-Grant`. Before each fetch, nginx
+  asks the MCP gateway (`auth_request` to `/git-grant`), which allows it only for that
+  pod's address, that repository and before the grant expires. Other tasks get no grant,
+  so the proxy refuses them.
 
 A second server, on `:8081`, serves the dispatcher a pinned manifest: `GET
 /contents/<owner>/<repo>/<40-hex sha>/.github/agent-sandbox/<name>.yaml`, for a
@@ -1198,19 +1206,6 @@ OSDC logs to return this cluster's kubelet journal and nothing for `fleet="ai-sa
   and the agent holds no credentials, so the worst outcome is a misleading report
   returned to the caller — or, where the manifest lists effects, a misleading comment or
   neutral check on the pull request under review, which is all screening lets through.
-- **git-proxy authorizes on repository, not on caller.** `repo_allowed` matches the URL
-  path, and `git-proxy-ingress` admits every pod labelled `app: sandbox-task` — which is
-  every task pod, whatever `Grant.clone_repo` its caller was issued. So a task dispatched
-  by one allowed caller can reach any repo on the proxy's allowlist, not just its own.
-  Not reachable with the built-in agent: the task image clones `SANDBOX_REPO` and nothing
-  else, and that model has no tool that runs commands. It IS reachable under
-  `harness: claude-code` once Claude Code may run shell commands: with `Bash` allowed,
-  and possibly through the read-only commands it auto-approves. Until it is closed, a
-  `claude-code` manifest should pass `--disallowedTools Bash` (as pytorch's review does)
-  or `--tools` without Bash. Closing it means a
-  per-claim marker the dispatcher sets and the task cannot forge, or having the dispatcher
-  fetch the pack and hand it over — the same shape as the `GITHUB_TOKEN` init-container
-  note above.
 - **The clone reaches the internet directly.** `sandbox-task-egress` allows TCP 443
   to any address because `NetworkPolicy` selects on CIDR and GitHub's ranges move.
   Closing it means git behind a proxy the way Bedrock is, landing together with the
