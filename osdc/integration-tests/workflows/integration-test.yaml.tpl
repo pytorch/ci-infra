@@ -830,11 +830,12 @@ jobs:
   # BEGIN_ACTIONS_CACHE
   # ── Actions Archive Cache ──────────────────────────────────────────────
   # The two `uses:` steps never run, but the runner downloads the actions of every
-  # step in "Set up job", before any `if:` is evaluated, so both archives must come
-  # from the node's actions-cache instead of codeload. The runner logs a cache hit
-  # only in its _diag trace, which is deleted with the ephemeral runner pod: the
-  # orchestrator (actions_cache_check.py) reads it with kubectl exec while the last
-  # step keeps the pod alive, and fails the run unless both archives were hits.
+  # step in "Set up job", before any `if:` is evaluated, so each repo the cluster's
+  # actions_cache.repos lists must come from the node's actions-cache (the others use
+  # codeload). The runner logs a cache hit only in its _diag trace, which is deleted
+  # with the ephemeral runner pod: the orchestrator (actions_cache_check.py) reads it
+  # with kubectl exec while the last step keeps the pod alive, and fails the run unless
+  # every cached repo was a hit.
   test-actions-cache:
     runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
     container:

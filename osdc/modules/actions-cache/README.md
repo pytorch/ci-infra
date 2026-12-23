@@ -1,8 +1,8 @@
 # actions-cache
 
 A per-cluster cache of the GitHub Actions archives that runner pods download for local
-actions of busy repositories (by default `pytorch/pytorch@main` and
-`pytorch/test-infra@main`).
+actions of busy repositories (as configured, `pytorch/pytorch@main`; the code also supports
+`pytorch/test-infra@main` and other repos through `actions_cache.repos`).
 
 ## What it solves
 
@@ -48,7 +48,7 @@ enabled per cluster by listing `actions-cache` in its `modules:` right after `ar
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `repos` | `pytorch/pytorch:main,pytorch/test-infra:main` | Comma-separated `owner/repo:branch` the fetcher follows |
+| `repos` | `pytorch/pytorch:main` | Comma-separated `owner/repo:branch` the fetcher follows (one branch per repo); with the key unset, the scripts fall back to `pytorch/pytorch:main,pytorch/test-infra:main` |
 | `poll_interval_seconds` | `10` | How often the fetcher checks each branch |
 | `retention_hours` | `24` | Age after which the fetcher deletes an archive from the bucket |
 | `wait_timeout_seconds` | `110` | How long the init container may wait for the current archives before the pod starts without them |

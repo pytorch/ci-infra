@@ -134,8 +134,8 @@ defaults:
     vfs_cache_max_size: "75%"
   actions_cache:
     # GitHub Actions archive cache (modules/actions-cache), enabled per cluster via the modules
-    # list; bucket pytorch-actions-cache-<cluster_id>.
-    repos: "pytorch/pytorch:main,pytorch/test-infra:main"
+    # list; bucket pytorch-actions-cache-<cluster_id>. Only pytorch/pytorch's archive draws codeload 429s.
+    repos: "pytorch/pytorch:main"
     poll_interval_seconds: 10
     retention_hours: 24
     wait_timeout_seconds: 110
