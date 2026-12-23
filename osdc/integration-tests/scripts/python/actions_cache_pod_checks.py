@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -16,8 +17,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from actions_cache_sync_log import configured_repos, evaluate_single_download, evaluate_unreachable
-from run import format_duration, run_cmd
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "modules" / "arc-runners" / "scripts" / "python"))
+
+from actions_cache_overrides import DEFAULT_FETCHER_URL  # noqa: E402
+from actions_cache_sync_log import configured_repos, evaluate_single_download, evaluate_unreachable  # noqa: E402
+from run import format_duration, run_cmd  # noqa: E402
 
 log = logging.getLogger("osdc-integration-test")
 
@@ -27,9 +31,8 @@ CHECK_LABEL_VALUE = "actions-cache"
 RUN_LABEL = "osdc.io/integration-test-run"
 CONTAINER = "sync"
 SCRIPT_CONFIGMAP = "actions-cache-sync-script"
-FETCHER_URL = "http://actions-cache-fetcher.actions-cache.svc.cluster.local:8080/v1/state"
 # The fetcher's Service exposes only 8080, so nothing answers here.
-UNREACHABLE_FETCHER_URL = FETCHER_URL.replace(":8080/", ":9/")
+UNREACHABLE_FETCHER_URL = DEFAULT_FETCHER_URL.replace(":8080/", ":9/")
 
 COLD_SYNCS = 4
 MAX_UNREACHABLE_SECONDS = 20
@@ -362,7 +365,7 @@ def start_pod_checks(settings: SyncSettings, run_id: str, run: Callable = run_cm
             settings,
             "actions-cache-check-cold",
             run_id,
-            fetcher_url=FETCHER_URL,
+            fetcher_url=DEFAULT_FETCHER_URL,
             syncs=COLD_SYNCS,
             evaluate=lambda runs, repos, _seconds: evaluate_cold_probe(runs, repos),
             run=run,

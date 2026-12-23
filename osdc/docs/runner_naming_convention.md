@@ -16,7 +16,7 @@ Reference: [actions/actions-runner-controller#2697](https://github.com/actions/a
 
 `[c-]{provider}-[rel-]{os}-[b]{arch}{vendor}{features}-{vcpu}-{memory}[-{gpu_type}[-{gpu_count}]]`
 
-Defs live in `modules/arc-runners/defs/` (CPU runners + A100 GPU + release defs), `modules/arc-runners-h100/defs/` (H100 GPU), and `modules/arc-runners-b200/defs/` (B200 GPU). The naming convention is identical across all three modules — the split is operational (per-module capacity reservation handling), not semantic.
+Defs live in `modules/arc-runners/defs/` (CPU runners + A100 GPU + release defs), `modules/arc-runners-h100/defs/` (H100 GPU), and `modules/arc-runners-b200/defs/` (B200 GPU). The naming convention is identical across all three modules — the split is operational (per-module capacity reservation handling), not semantic. The test-only runners of `modules/arc-runners-cache-test/defs/` add what they test as a suffix (`l-x86iamx-2-4-cache-down`, `l-x86iamx-2-4-cache-cold`).
 
 ## Fields
 

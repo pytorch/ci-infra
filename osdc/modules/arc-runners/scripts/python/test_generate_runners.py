@@ -3914,3 +3914,54 @@ class TestActionsCacheTemplate:
         assert env["ACTIONS_CACHE_REPOS"] == "pytorch/pytorch:main,pytorch/test-infra:main"
         assert env["ACTIONS_CACHE_WAIT_TIMEOUT"] == "110"
         assert "timeout -s KILL 120 " in init["command"][2]
+
+
+class TestActionsCacheOverrides:
+    def _spec(self, tmp_path, real_template, overrides, enabled=True):
+        def_file = make_def_file(tmp_path, "r1", "c7i.24xlarge", 8, 16)
+        data = yaml.safe_load(def_file.read_text())
+        if overrides is not None:
+            data["runner"]["actions_cache"] = overrides
+        def_file.write_text(yaml.dump(data))
+        output_dir = tmp_path / "out"
+        output_dir.mkdir()
+        cluster_config = {
+            "github_config_url": "https://github.com/pytorch",
+            "github_secret_name": "s",
+            "cluster_id": "c1",
+            "region": "us-west-2",
+        }
+        assert generate_runner(
+            def_file, real_template, cluster_config, output_dir, "arc-runners", actions_cache_enabled=enabled
+        )
+        text = (output_dir / "r1.yaml").read_text()
+        assert "{{" not in text
+        assert "ACTIONS_CACHE_COLOCATE" not in text
+        return next(iter(yaml.safe_load_all(text)))["template"]
+
+    def test_overrides_reach_the_pod(self, tmp_path, real_template):
+        url = "http://fetcher.ns.svc:9/v1/state"
+        template = self._spec(
+            tmp_path, real_template, {"fetcher_url": url, "cache_dir": "/mnt/actions-cache-x", "colocate": True}
+        )
+        spec = template["spec"]
+        env = {e["name"]: e["value"] for e in _by_name(spec["initContainers"])["actions-cache-sync"]["env"]}
+        assert env["ACTIONS_CACHE_FETCHER_URL"] == url
+        assert env["ACTIONS_CACHE_DIR"] == "/mnt/actions-cache"
+        assert _by_name(spec["volumes"])["actions-cache"]["hostPath"]["path"] == "/mnt/actions-cache-x"
+        (term,) = spec["affinity"]["podAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        assert term == {
+            "topologyKey": "kubernetes.io/hostname",
+            "labelSelector": {"matchLabels": template["metadata"]["labels"]},
+        }
+        assert template["metadata"]["labels"] == {"osdc.io/actions-cache-colocate": "r1"}
+
+    @pytest.mark.parametrize(("overrides", "enabled"), [(None, True), ({"colocate": True}, False)])
+    def test_no_affinity_without_colocate_or_without_the_module(self, tmp_path, real_template, overrides, enabled):
+        template = self._spec(tmp_path, real_template, overrides, enabled)
+        assert "labels" not in template["metadata"]
+        assert "affinity" not in template["spec"]
+
+    def test_invalid_overrides_fail(self, tmp_path, real_template):
+        with pytest.raises(ValueError, match="cache_dir"):
+            self._spec(tmp_path, real_template, {"cache_dir": "/etc"})

@@ -126,10 +126,43 @@ def list_run_jobs(repo: str, run_id: int, gh: Callable = gh_api) -> list[dict] |
 # ── Observer ────────────────────────────────────────────────────────────
 
 
-class ActionsCacheObserver(threading.Thread):
-    """Waits for the canary job's keep-alive step, then checks its runner's _diag log.
+class KubectlError(Exception):
+    """kubectl kept failing."""
 
-    Never raises: every outcome ends in ``self.result``
+
+def run_kubectl(args: list[str], run: Callable = run_cmd, sleep: Callable[[float], None] = time.sleep) -> str:
+    """The output of a kubectl command in RUNNER_NAMESPACE, retried; no output counts as a failure."""
+    error = ""
+    for attempt in range(1, KUBECTL_ATTEMPTS + 1):
+        try:
+            proc = run(["kubectl", "-n", RUNNER_NAMESPACE, *args], check=False, timeout=KUBECTL_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as exc:
+            log.warning("actions-cache check: kubectl %s timed out", args[0], exc_info=True)
+            error = f"kubectl {args[0]} timed out after {exc.timeout}s"
+        else:
+            if proc.returncode == 0 and proc.stdout:
+                return proc.stdout
+            error = f"kubectl {args[0]} exited {proc.returncode}: {(proc.stderr or '').strip()[:300]}"
+        log.warning("actions-cache check: attempt %d/%d failed: %s", attempt, KUBECTL_ATTEMPTS, error)
+        if attempt < KUBECTL_ATTEMPTS:
+            sleep(KUBECTL_RETRY_DELAY_SECONDS)
+    raise KubectlError(error)
+
+
+def read_diag_log(runner_name: str, run: Callable = run_cmd, sleep: Callable[[float], None] = time.sleep) -> str:
+    try:
+        return run_kubectl(
+            ["exec", runner_name, "-c", RUNNER_CONTAINER, "--", "sh", "-c", DIAG_LOG_COMMAND], run, sleep
+        )
+    except KubectlError as exc:
+        raise KubectlError(f"could not read the _diag log of pod {runner_name}: {exc}") from exc
+
+
+class JobPodsObserver(threading.Thread):
+    """Reads the runner pod of each job in *job_names* while the job's *step_name* keeps it alive, then judges them.
+
+    Subclasses say what to read (``capture``) and what must hold (``judge``). Never raises:
+    every outcome ends in ``self.result``
     (``{"status": "passed"|"failed", "reason": str, "duration_s": float}``).
     """
 
@@ -139,8 +172,8 @@ class ActionsCacheObserver(threading.Thread):
         pr_created_at: datetime,
         canary_repo: str,
         *,
-        repo_keys: Iterable[str] = JOB_REPO_KEYS,
-        codeload_keys: Iterable[str] = (),
+        job_names: Iterable[str],
+        step_name: str,
         timeout_s: float = OBSERVE_TIMEOUT_SECONDS,
         poll_s: float = POLL_SECONDS,
         fetch_runs: Callable = _fetch_latest_runs,
@@ -153,8 +186,8 @@ class ActionsCacheObserver(threading.Thread):
         self._branch = branch
         self._pr_created_at = pr_created_at
         self._repo = canary_repo
-        self._repo_keys = tuple(repo_keys)
-        self._codeload_keys = tuple(codeload_keys)
+        self._job_names = tuple(job_names)
+        self._step_name = step_name
         self._timeout_s = timeout_s
         self._poll_s = poll_s
         self._fetch_runs = fetch_runs
@@ -164,93 +197,103 @@ class ActionsCacheObserver(threading.Thread):
         self._clock = clock
         self.result: dict | None = None
 
+    def capture(self, runner_name: str) -> object:
+        raise NotImplementedError
+
+    def judge(self, captured: dict[str, object]) -> tuple[bool, str]:
+        """The verdict on what ``capture`` returned for each runner, by runner name."""
+        raise NotImplementedError
+
     def run(self) -> None:
         start = self._clock()
         try:
             passed, reason = self._observe()
+        except KubectlError as exc:
+            passed, reason = False, str(exc)
         except Exception as exc:
             log.exception("actions-cache check: observer failed")
             passed, reason = False, f"observer error: {type(exc).__name__}: {exc}"
         status = "passed" if passed else "failed"
-        log.info("actions-cache check %s: %s", status, reason)
+        log.info("actions-cache check of %s %s: %s", ", ".join(self._job_names), status, reason)
         self.result = {"status": status, "reason": reason, "duration_s": self._clock() - start}
 
     def _observe(self) -> tuple[bool, str]:
-        runner_name, failure = self._wait_for_runner()
-        if runner_name is None:
-            return False, failure
-        log.info("actions-cache check: reading the _diag log of runner pod %s", runner_name)
-        text, failure = self._read_diag_log(runner_name)
-        if text is None:
-            return False, failure
-        passed, reason = evaluate_diag_log(text, self._repo_keys, self._codeload_keys)
-        return passed, f"runner {runner_name}: {reason}"
-
-    def _wait_for_runner(self) -> tuple[str | None, str]:
+        captured: dict[str, tuple[str, object]] = {}
         deadline = self._clock() + self._timeout_s
         note = "not polled yet"
         while self._clock() < deadline:
-            runner_name, failure, note = self._poll()
-            if runner_name:
-                return runner_name, ""
+            failure, note = self._poll(captured)
             if failure:
-                return None, failure
+                return False, failure
+            if len(captured) == len(self._job_names):
+                return self.judge(dict(captured.values()))
             log.debug("actions-cache check: %s", note)
             self._sleep(self._poll_s)
-        return None, f"timed out after {format_duration(self._timeout_s)} waiting for step '{STEP_NAME}' ({note})"
+        return (
+            False,
+            f"timed out after {format_duration(self._timeout_s)} waiting for step '{self._step_name}' ({note})",
+        )
 
-    def _poll(self) -> tuple[str | None, str | None, str]:
-        """One look at the runs: (runner name, terminal failure, progress note)."""
+    def _poll(self, captured: dict[str, tuple[str, object]]) -> tuple[str | None, str]:
+        """One look at the runs, adding (runner name, capture) per job to *captured*: (terminal failure, progress note)."""
         runs = self._fetch_runs(self._branch, self._pr_created_at, canary_repo=self._repo)
         if not runs:
-            return None, None, "no workflow run yet"
+            return None, "no workflow run yet"
         for run in sorted(runs, key=lambda r: r.get("createdAt") or "", reverse=True):
             run_id = run["databaseId"]
             jobs = list_run_jobs(self._repo, run_id, gh=self._gh)
             if jobs is None:
-                return None, None, f"could not list the jobs of run {run_id}"
-            job = find_job(jobs)
-            if job is None:
-                continue
-            if job.get("status") == "completed":
-                failure = (
-                    f"job {JOB_NAME} finished ({job.get('conclusion')}) before step '{STEP_NAME}' was seen running"
-                )
-                return None, failure, ""
-            if step_status(job) == "in_progress" and job.get("runner_name"):
-                return job["runner_name"], None, ""
-            return None, None, f"job {JOB_NAME} is {job.get('status')}"
-        return None, None, f"job {JOB_NAME} not in the run yet"
+                return None, f"could not list the jobs of run {run_id}"
+            if any(find_job(jobs, name) for name in self._job_names):
+                return self._capture_ready(jobs, captured)
+        return None, f"job {', '.join(self._job_names)} not in the run yet"
 
-    def _read_diag_log(self, runner_name: str) -> tuple[str | None, str]:
-        cmd = [
-            "kubectl",
-            "exec",
-            "-n",
-            RUNNER_NAMESPACE,
-            runner_name,
-            "-c",
-            RUNNER_CONTAINER,
-            "--",
-            "sh",
-            "-c",
-            DIAG_LOG_COMMAND,
-        ]
-        error = ""
-        for attempt in range(1, KUBECTL_ATTEMPTS + 1):
-            try:
-                proc = self._run(cmd, check=False, timeout=KUBECTL_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired as exc:
-                log.warning("actions-cache check: kubectl exec timed out", exc_info=True)
-                error = f"kubectl exec timed out after {exc.timeout}s"
+    def _capture_ready(self, jobs: list[dict], captured: dict[str, tuple[str, object]]) -> tuple[str | None, str]:
+        notes = []
+        for name in self._job_names:
+            if name in captured:
+                continue
+            job = find_job(jobs, name)
+            if job is None:
+                notes.append(f"job {name} not in the run yet")
+            elif job.get("status") == "completed":
+                return (
+                    f"job {name} finished ({job.get('conclusion')}) before step '{self._step_name}' was seen running",
+                    "",
+                )
+            elif step_status(job, self._step_name) == "in_progress" and job.get("runner_name"):
+                runner_name = job["runner_name"]
+                log.info("actions-cache check: reading runner pod %s of job %s", runner_name, name)
+                captured[name] = (runner_name, self.capture(runner_name))
             else:
-                if proc.returncode == 0 and proc.stdout:
-                    return proc.stdout, ""
-                error = f"kubectl exec exited {proc.returncode}: {(proc.stderr or '').strip()[:300]}"
-            log.warning("actions-cache check: attempt %d/%d failed: %s", attempt, KUBECTL_ATTEMPTS, error)
-            if attempt < KUBECTL_ATTEMPTS:
-                self._sleep(KUBECTL_RETRY_DELAY_SECONDS)
-        return None, f"could not read the _diag log of pod {runner_name}: {error}"
+                notes.append(f"job {name} is {job.get('status')}")
+        return None, "; ".join(notes)
+
+
+class ActionsCacheObserver(JobPodsObserver):
+    """Checks where the canary job's runner took its action archives from."""
+
+    def __init__(
+        self,
+        branch: str,
+        pr_created_at: datetime,
+        canary_repo: str,
+        *,
+        repo_keys: Iterable[str] = JOB_REPO_KEYS,
+        codeload_keys: Iterable[str] = (),
+        **kwargs,
+    ):
+        super().__init__(branch, pr_created_at, canary_repo, job_names=(JOB_NAME,), step_name=STEP_NAME, **kwargs)
+        self._repo_keys = tuple(repo_keys)
+        self._codeload_keys = tuple(codeload_keys)
+
+    def capture(self, runner_name: str) -> str:
+        return read_diag_log(runner_name, self._run, self._sleep)
+
+    def judge(self, captured: dict[str, str]) -> tuple[bool, str]:
+        ((runner_name, text),) = captured.items()
+        passed, reason = evaluate_diag_log(text, self._repo_keys, self._codeload_keys)
+        return passed, f"runner {runner_name}: {reason}"
 
 
 # ── Wiring for run.py ───────────────────────────────────────────────────
@@ -278,7 +321,7 @@ def start_observer(
     return observer
 
 
-def collect_result(observer: ActionsCacheObserver, timeout: float = JOIN_TIMEOUT_SECONDS) -> dict:
+def collect_result(observer: threading.Thread, timeout: float = JOIN_TIMEOUT_SECONDS) -> dict:
     observer.join(timeout)
     if observer.is_alive() or observer.result is None:
         return {"status": "failed", "reason": f"observer still running {format_duration(timeout)} after the workflows"}

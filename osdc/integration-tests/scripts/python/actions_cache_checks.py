@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
-from actions_cache_check import REQUIRED_MODULES, ActionsCacheObserver, collect_result, start_observer
+from actions_cache_check import REQUIRED_MODULES, JobPodsObserver, collect_result, start_observer
+from actions_cache_live_checks import start_live_checks
 from actions_cache_pod_checks import (
     PodCheck,
     PodCheckError,
@@ -26,7 +27,7 @@ class ActionsCacheChecks:
 
     def __init__(self) -> None:
         self._run_id = uuid.uuid4().hex[:8]
-        self._checks: dict[str, ActionsCacheObserver | PodCheck] = {}
+        self._checks: dict[str, JobPodsObserver | PodCheck] = {}
         self._failed: dict[str, dict] = {}
 
     def start(
@@ -39,10 +40,12 @@ class ActionsCacheChecks:
         if observer is not None:
             self._checks["actions_cache"] = observer
         try:
-            self._checks.update(start_pod_checks(sync_settings(cfg, cluster_id, upstream_dir), self._run_id))
+            settings = sync_settings(cfg, cluster_id, upstream_dir)
+            self._checks.update(start_live_checks(modules, branch, pr_created_at, canary_repo, settings.repos))
+            self._checks.update(start_pod_checks(settings, self._run_id))
         except (PodCheckError, ValueError, OSError) as exc:
-            log.exception("actions-cache pod checks: could not start")
-            self._failed["actions_cache_pods"] = {"status": "failed", "reason": f"could not start: {exc}"}
+            log.exception("actions-cache checks: could not start")
+            self._failed["actions_cache_start"] = {"status": "failed", "reason": f"could not start: {exc}"}
 
     def results(self) -> dict[str, dict]:
         return {**{name: collect_result(check) for name, check in self._checks.items()}, **self._failed}

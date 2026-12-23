@@ -235,6 +235,7 @@ clusters:
       - nodepools-agent-sandbox
       - bin-pack-scheduler
       - arc-runners
+      - arc-runners-cache-test
       - keda
       - buildkit
       - agent-sandbox
@@ -345,6 +346,7 @@ clusters:
       - nodepools-agent-sandbox
       - bin-pack-scheduler
       - arc-runners
+      - arc-runners-cache-test
       - keda
       - buildkit
       - agent-sandbox

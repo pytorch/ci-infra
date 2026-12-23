@@ -29,7 +29,8 @@ def starts(monkeypatch):
     mocks.start_observer.return_value = observer
     mocks.start_pod_checks.return_value = {"actions_cache_cold": pod}
     mocks.pod = pod
-    for name in ("start_observer", "start_pod_checks", "stop_pod_checks"):
+    mocks.start_live_checks.return_value = {}
+    for name in ("start_observer", "start_live_checks", "start_pod_checks", "stop_pod_checks"):
         monkeypatch.setattr(actions_cache_checks, name, getattr(mocks, name))
     return mocks
 
@@ -73,10 +74,19 @@ def test_pod_checks_run_even_when_the_canary_has_no_cached_repo(starts):
     assert list(_start().results()) == ["actions_cache_cold"]
 
 
+def test_live_checks_are_collected(starts):
+    starts.start_live_checks.return_value = {"actions_cache_job_down": starts.start_observer.return_value}
+    results = _start().results()
+    assert results["actions_cache_job_down"] == {"status": "passed"}
+    modules, *_, repos = starts.start_live_checks.call_args.args
+    assert "arc-runners" in modules
+    assert repos == "pytorch/pytorch:main"
+
+
 def test_a_failed_start_is_a_failed_row(starts, caplog):
     starts.start_pod_checks.side_effect = PodCheckError("no image")
     checks = _start()
-    assert checks.results()["actions_cache_pods"] == {"status": "failed", "reason": "could not start: no image"}
+    assert checks.results()["actions_cache_start"] == {"status": "failed", "reason": "could not start: no image"}
     assert "Traceback" in caplog.text
     checks.stop()
     starts.stop_pod_checks.assert_not_called()

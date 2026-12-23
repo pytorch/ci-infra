@@ -114,6 +114,17 @@ shows what it linked, and the error behind anything it skipped.
 | `Actions cache unreachable` | In a pod on the runner fleet, `sync.py` pointed at a port where nothing listens gives up within 20 s, exits 0 and links nothing |
 | `Actions cache cold` | In such a pod, 4 copies of `sync.py` started together on an empty cache download each archive once, and all of them link it |
 
+Clusters that also deploy `arc-runners-cache-test` (staging) run two more, in real GitHub jobs on
+test-only runner types:
+
+| Report row | What must hold |
+|------------|----------------|
+| `Actions cache job down` | On a runner whose init container cannot reach the fetcher, that container ends within 20 s, the runner downloads `pytorch/pytorch` from codeload and the job succeeds |
+| `Actions cache job cold` | Four runners placed on one node, on a cache directory only they use, download each archive once between them |
+
+The cold test needs a fresh node. A repeat while the node is still up fails with "the cache was not
+cold": wait until Karpenter has removed the idle node.
+
 The canary job references `pytorch/pytorch` and `pytorch/test-infra`. It proves the codeload
 fallback only while one of them is not cached: a cluster that caches both needs an uncached
 action added to the job to keep that proof.

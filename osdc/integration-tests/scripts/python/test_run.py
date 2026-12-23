@@ -1,6 +1,7 @@
 """Unit tests for the OSDC integration test orchestrator (run.py + phases.py)."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -669,6 +670,46 @@ class TestGenerateWorkflow:
             assert all(u.endswith("@main") for u in uses)
             assert all(s["if"] is False for s in steps if "uses" in s)
             assert steps[-1]["name"] == "Verify actions-cache job running"
+
+    @pytest.mark.parametrize(
+        ("modules", "kept"),
+        [
+            (["arc-runners", "actions-cache", "arc-runners-cache-test"], True),
+            (["arc-runners", "actions-cache"], False),
+            (["arc-runners", "arc-runners-cache-test"], False),
+        ],
+    )
+    def test_real_template_actions_cache_live_gating(self, modules, kept):
+        """The jobs on the test-only runner types exist only where those are deployed, and match their checks."""
+        from actions_cache_live_checks import COLD_JOBS, DOWN_JOB, MODULE, STEP_NAME
+
+        upstream = Path(__file__).resolve().parents[3]
+        result = generate_workflow(
+            upstream,
+            prefix="c-mt-",
+            cluster_id="x",
+            cluster_name="x",
+            cluster_modules=modules,
+            ecr_pull_resolved_tag="testtag",
+            ecr_pull_sha="testsha",
+        )
+        jobs = yaml.safe_load(result)["jobs"]
+        live = {"test-actions-cache-down", "test-actions-cache-cold"}
+        assert live & jobs.keys() == (live if kept else set())
+        assert "ACTIONS_CACHE" not in result
+        if not kept:
+            return
+        down, cold = jobs["test-actions-cache-down"], jobs["test-actions-cache-cold"]
+        names = [cold["name"].replace("${{ matrix.runner }}", str(i)) for i in cold["strategy"]["matrix"]["runner"]]
+        assert ("test-actions-cache-down", tuple(names)) == (DOWN_JOB, COLD_JOBS)
+        assert [job["steps"][-1]["name"] for job in (down, cold)] == [STEP_NAME] * 2
+        action = down["steps"][0]
+        assert action["if"] is False
+        assert re.fullmatch(r"pytorch/pytorch/\.github/actions/chown-workspace@[0-9a-f]{40}", action["uses"])
+        defs_dir = upstream / "modules" / MODULE / "defs"
+        defs = {p.stem: yaml.safe_load(p.read_text())["runner"] for p in defs_dir.glob("*.yaml")}
+        assert {job["runs-on"]["labels"][0] for job in (down, cold)} == {f"c-mt-{name}" for name in defs}
+        assert defs["l-x86iamx-2-4-cache-cold"]["max_runners"] == len(COLD_JOBS)
 
 
 class TestGenerateWorkflowNoopFallback:

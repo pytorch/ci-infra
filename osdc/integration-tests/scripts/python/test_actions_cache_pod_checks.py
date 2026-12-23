@@ -12,7 +12,7 @@ import pytest
 import yaml
 from actions_cache_pod_checks import (
     COLD_SYNCS,
-    FETCHER_URL,
+    DEFAULT_FETCHER_URL,
     POD_DEADLINE_SECONDS,
     PROBE_MARKER,
     PROBE_SCRIPT,
@@ -85,7 +85,7 @@ def _check(kubectl, evaluate=None, **kwargs):
         SETTINGS,
         "check",
         "run1",
-        fetcher_url=FETCHER_URL,
+        fetcher_url=DEFAULT_FETCHER_URL,
         syncs=1,
         evaluate=evaluate or (lambda runs, repos, seconds: (True, f"{len(runs)} {repos} {seconds}")),
         run=kubectl,
@@ -101,14 +101,15 @@ def _check(kubectl, evaluate=None, **kwargs):
 def runner_spec():
     content = TEMPLATE.read_text().split("\n---\n")[0]
     keep = [ln for ln in content.split("\n") if not ln.strip().startswith("{{")]
-    text = "\n".join(keep).replace("image: {{RUNNER_IMAGE}}", 'image: "x"')
+    text = "\n".join(keep).replace("{{RUNNER_IMAGE}}", "x").replace("{{ACTIONS_CACHE_HOST_DIR}}", "/x")
+    text = text.replace("{{ACTIONS_CACHE_FETCHER_URL}}", DEFAULT_FETCHER_URL)
     return yaml.safe_load(text)["template"]["spec"]
 
 
 def test_pod_runs_where_and_how_the_init_container_does(runner_spec):
     init = next(c for c in runner_spec["initContainers"] if c["name"] == "actions-cache-sync")
     settings = SyncSettings(sync_image(UPSTREAM), "a/b:main", 110, "bucket", "us-east-1")
-    spec = build_pod(settings, "p", "run1", FETCHER_URL, 1)["spec"]
+    spec = build_pod(settings, "p", "run1", DEFAULT_FETCHER_URL, 1)["spec"]
     container = spec["containers"][0]
     assert container["image"] == init["image"]
     assert container["resources"] == init["resources"]
@@ -125,7 +126,7 @@ def test_pod_runs_where_and_how_the_init_container_does(runner_spec):
 
 
 def test_pod_never_touches_the_node_cache_or_the_api():
-    pod = build_pod(SETTINGS, "p", "run1", FETCHER_URL, COLD_SYNCS)
+    pod = build_pod(SETTINGS, "p", "run1", DEFAULT_FETCHER_URL, COLD_SYNCS)
     assert [set(v) - {"name"} for v in pod["spec"]["volumes"]] == [{"emptyDir"}, {"configMap"}]
     assert pod["spec"]["automountServiceAccountToken"] is False
     assert pod["spec"]["activeDeadlineSeconds"] == POD_DEADLINE_SECONDS
@@ -376,7 +377,7 @@ def test_start_and_stop_pod_checks(monkeypatch):
     env = [
         {e["name"]: e["value"] for e in check._manifest["spec"]["containers"][0]["env"]} for check in checks.values()
     ]
-    assert [e["ACTIONS_CACHE_FETCHER_URL"] for e in env] == [UNREACHABLE_FETCHER_URL, FETCHER_URL]
+    assert [e["ACTIONS_CACHE_FETCHER_URL"] for e in env] == [UNREACHABLE_FETCHER_URL, DEFAULT_FETCHER_URL]
     assert [e["PROBE_SYNCS"] for e in env] == ["1", "4"]
     assert checks["actions_cache_cold"]._evaluate([_sync(), _sync("warm")], REPOS, 5)[0] is True
 
@@ -394,5 +395,8 @@ def test_stop_cancels_a_running_check():
     assert kubectl.verbs() == ["delete"]
 
 
-def test_unreachable_port_differs_from_the_service_port():
-    assert UNREACHABLE_FETCHER_URL == "http://actions-cache-fetcher.actions-cache.svc.cluster.local:9/v1/state"
+def test_unreachable_url_is_the_one_of_the_cache_down_runner():
+    def_file = UPSTREAM / "modules" / "arc-runners-cache-test" / "defs" / "l-x86iamx-2-4-cache-down.yaml"
+    override = yaml.safe_load(def_file.read_text())["runner"]["actions_cache"]["fetcher_url"]
+    assert override == UNREACHABLE_FETCHER_URL
+    assert UNREACHABLE_FETCHER_URL != DEFAULT_FETCHER_URL

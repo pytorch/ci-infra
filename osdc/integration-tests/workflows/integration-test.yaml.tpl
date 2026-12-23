@@ -853,6 +853,42 @@ jobs:
           sleep 120
   # END_ACTIONS_CACHE
 
+  # BEGIN_ACTIONS_CACHE_LIVE
+  # ── Actions Archive Cache: down, and cold ──────────────────────────────
+  # The runner types of modules/arc-runners-cache-test: one whose init container cannot
+  # reach the fetcher, one whose runners share a node and a cache directory of their own.
+  # The orchestrator (actions_cache_live_checks.py) reads each runner pod while its last
+  # step keeps it alive.
+  test-actions-cache-down:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-2-4-cache-down"] }
+    container:
+      image: python:3.12-slim
+    steps:
+      # A fixed commit: right after a merge, codeload can refuse @main with HTTP 429.
+      - name: Fetch a pytorch/pytorch action (never runs)
+        if: false
+        uses: pytorch/pytorch/.github/actions/chown-workspace@93a9c06b318dcb1ebe6b32a0642453bbfb862c11
+      - name: Keep the runner pod alive
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 300
+
+  test-actions-cache-cold:
+    name: test-actions-cache-cold-${{ matrix.runner }}
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-2-4-cache-cold"] }
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4]
+    container:
+      image: python:3.12-slim
+    steps:
+      - name: Keep the runner pod alive
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 300
+  # END_ACTIONS_CACHE_LIVE
+
 
   # BEGIN_RELEASE
   # ── Release Runner Tests ───────────────────────────────────────────────
