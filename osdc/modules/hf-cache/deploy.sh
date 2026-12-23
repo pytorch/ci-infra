@@ -78,8 +78,19 @@ echo "[hf-cache] Bucket: ${BUCKET} (${BUCKET_REGION}); role: ${ROLE_ARN}"
 # --- Namespace + ServiceAccount + RBAC, IRSA annotation ---
 echo "[hf-cache] Applying base resources..."
 kubectl_apply_if_changed -k "$MODULE_DIR/kubernetes/"
-kubectl annotate sa hf-cache-mount -n "$NAMESPACE" \
-  eks.amazonaws.com/role-arn="$ROLE_ARN" --overwrite
+# A failed read falls through to the annotate, which either fixes the
+# annotation or fails the deploy with the API's own error.
+if ! CURRENT_ROLE_ARN=$(kubectl get sa hf-cache-mount -n "$NAMESPACE" \
+  -o jsonpath='{.metadata.annotations.eks\.amazonaws\.com/role-arn}'); then
+  echo "[hf-cache] WARNING: could not read the hf-cache-mount ServiceAccount; annotating it anyway." >&2
+  CURRENT_ROLE_ARN=""
+fi
+if [[ "$CURRENT_ROLE_ARN" == "$ROLE_ARN" ]]; then
+  echo "[hf-cache] ServiceAccount hf-cache-mount already annotated with ${ROLE_ARN}."
+else
+  kubectl annotate sa hf-cache-mount -n "$NAMESPACE" \
+    eks.amazonaws.com/role-arn="$ROLE_ARN" --overwrite
+fi
 
 # --- taint-remover library ConfigMap ---
 # ConfigMaps are namespaced, so render the shared base taint_remover.py into this
