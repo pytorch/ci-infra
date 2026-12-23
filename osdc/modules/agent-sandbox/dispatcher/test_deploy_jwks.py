@@ -1,6 +1,8 @@
-"""deploy.sh's signing-key fetch: fatal only when the cluster has no keys to fall back on.
+"""deploy.sh's signing-key fetch: skipped while the keys are fresh, fatal only when the
+cluster has no keys to fall back on.
 
-Runs the real block from deploy.sh under bash, with a fake `kubectl` on PATH.
+Runs the real block from deploy.sh under bash, with a fake `kubectl` on PATH and a fake
+`uv` that runs scripts/jwks_check.py with this interpreter.
 """
 
 from __future__ import annotations
@@ -8,16 +10,19 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 
 DEPLOY_SH = Path(__file__).resolve().parent.parent / "deploy.sh"
 
 FAKE_KUBECTL = """#!/usr/bin/env bash
 case "$1 $2" in
-  "create job") exit "${FAKE_CREATE:-0}" ;;
+  "create job") echo "$*" >> "$FAKE_CREATE_LOG"; exit "${FAKE_CREATE:-0}" ;;
   "wait --for=condition=complete") echo "$*" >> "${FAKE_WAIT_LOG:-/dev/null}"; exit "${FAKE_WAIT:-0}" ;;
   "delete job") exit 0 ;;
   "get configmap")
@@ -29,47 +34,120 @@ case "$1 $2" in
 esac
 """
 
+FAKE_UV = f"""#!/usr/bin/env bash
+[[ "$1" == run ]] && shift
+[[ "$1" == --project ]] && shift 2
+exec {sys.executable} "$@"
+"""
 
-def keys(age_s: float = 3600, key_list=({"kty": "RSA", "kid": "k"},)) -> str:
-    """A refresher-shaped document. Key material is not what deploy.sh checks (see the
-    comment on JWKS_USABLE_PY), so the key here is a placeholder."""
-    return json.dumps({"fetched_at": time.time() - age_s, "jwks": {"keys": list(key_list)}})
+HOUR = 3600
+_PUBLIC_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key()
+RSA_JWK = {**RSAAlgorithm.to_jwk(_PUBLIC_KEY, as_dict=True), "kid": "k1", "use": "sig", "alg": "RS256"}
+
+
+def keys(age_s: float = HOUR, key_list=None) -> str:
+    """A refresher-shaped document, holding a real RSA key unless told otherwise."""
+    key_list = [RSA_JWK] if key_list is None else list(key_list)
+    return json.dumps({"fetched_at": time.time() - age_s, "jwks": {"keys": key_list}})
 
 
 def _jwks_block() -> str:
     text = DEPLOY_SH.read_text()
-    start = text.index("JWKS_USABLE_PY=")
+    start = text.index("JWKS_CHECK=(")
     end = text.index("# --- Prune objects")
     return text[start:end]
 
 
+def _fakes(tmp_path) -> dict:
+    for name, body in (("kubectl", FAKE_KUBECTL), ("uv", FAKE_UV)):
+        path = tmp_path / name
+        path.write_text(body)
+        path.chmod(0o755)
+    return {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "FAKE_CREATE_LOG": str(tmp_path / "create.log"),
+    }
+
+
+def _prelude() -> str:
+    return f"set -euo pipefail\nNAMESPACE=ai-sandbox\nMODULE_DIR={DEPLOY_SH.parent}\nUPSTREAM_ROOT=/unused\n"
+
+
 def run_block(tmp_path, **fake) -> subprocess.CompletedProcess:
-    kubectl = tmp_path / "kubectl"
-    kubectl.write_text(FAKE_KUBECTL)
-    kubectl.chmod(0o755)
     # The block records a fatal key problem in JWKS_FATAL; the end of deploy.sh (tested
     # separately) turns it into the failing exit.
-    script = (
-        "set -euo pipefail\nNAMESPACE=ai-sandbox\n"
-        + _jwks_block()
-        + '[[ -z "$JWKS_FATAL" ]] || exit 1\necho REACHED_END\n'
-    )
-    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", **{k.upper(): v for k, v in fake.items()}}
-    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30, check=False)
+    script = _prelude() + _jwks_block() + '[[ -z "$JWKS_FATAL" ]] || exit 1\necho REACHED_END\n'
+    env = {**_fakes(tmp_path), **{k.upper(): v for k, v in fake.items()}}
+    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+
+
+def job_created(tmp_path) -> bool:
+    log = tmp_path / "create.log"
+    return log.exists() and "jwks-refresher-deploy-" in log.read_text()
 
 
 def test_a_successful_fetch_continues(tmp_path):
     done = run_block(tmp_path)
     assert done.returncode == 0
+    assert job_created(tmp_path)
     assert "REACHED_END" in done.stdout
+
+
+def test_fresh_valid_keys_skip_the_refresh_job(tmp_path):
+    done = run_block(tmp_path, fake_keys=keys(age_s=HOUR))
+    assert done.returncode == 0, done.stderr
+    assert not job_created(tmp_path)
+    assert "no refresh Job" in done.stdout
+    assert "REACHED_END" in done.stdout
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [
+        keys(key_list=[{}]),
+        keys(key_list=[{"kty": "RSA", "kid": "k"}]),
+        keys(key_list=[{"kty": "oct", "k": "c2VjcmV0", "kid": "h"}]),
+        keys(key_list=[{k: v for k, v in RSA_JWK.items() if k != "kid"}]),
+        keys(age_s=13 * HOUR),
+        "",
+    ],
+    ids=["malformed", "rsa-without-material", "oct", "rsa-without-kid", "under-12h-left", "no-keys"],
+)
+def test_keys_the_dispatcher_cannot_rely_on_run_the_refresh_job(tmp_path, existing):
+    done = run_block(tmp_path, fake_keys=existing)
+    assert done.returncode == 0, done.stderr
+    assert job_created(tmp_path)
+    assert "need a refresh" in done.stdout
+    assert "REACHED_END" in done.stdout
+
+
+def test_an_unreadable_configmap_runs_the_refresh_job(tmp_path):
+    done = run_block(tmp_path, fake_get="1")
+    assert done.returncode == 0, done.stderr
+    assert job_created(tmp_path)
+    assert "could not be read; refreshing" in done.stdout
+
+
+def test_a_failed_check_command_runs_the_refresh_job(tmp_path):
+    """No PyJWT, or uv itself failing, must not count as "fresh"."""
+    script = _prelude() + _jwks_block() + "echo REACHED_END\n"
+    env = {**_fakes(tmp_path), "FAKE_KEYS": keys(age_s=HOUR)}
+    (tmp_path / "uv").write_text("#!/usr/bin/env bash\nexit 2\n")
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    assert job_created(tmp_path)
+    assert "need a refresh (check failed)" in done.stdout
 
 
 @pytest.mark.parametrize("failure", [{"fake_create": "1"}, {"fake_wait": "1"}], ids=["create", "wait"])
 def test_a_failed_fetch_with_keys_in_place_warns_and_continues(tmp_path, failure):
-    done = run_block(tmp_path, fake_keys=keys(age_s=3600), **failure)
+    """Past the skip threshold (12h left) but with more than the fallback's hour."""
+    done = run_block(tmp_path, fake_keys=keys(age_s=13 * HOUR), **failure)
     assert done.returncode == 0
+    assert job_created(tmp_path)
     assert "Warning" in done.stdout
-    assert "stay in use for about 1380 min" in done.stdout or "stay in use for about 1379 min" in done.stdout
+    assert "stay in use for about 660 min" in done.stdout or "stay in use for about 659 min" in done.stdout
     assert "REACHED_END" in done.stdout
 
 
@@ -133,12 +211,9 @@ def test_the_git_proxy_restart_runs_before_anything_that_can_fail_the_deploy():
 
 def test_the_block_itself_never_exits(tmp_path):
     """Cleanup below must run even when the keys are unusable."""
-    kubectl = tmp_path / "kubectl"
-    kubectl.write_text(FAKE_KUBECTL)
-    kubectl.chmod(0o755)
-    script = "set -euo pipefail\nNAMESPACE=ai-sandbox\n" + _jwks_block() + 'echo "FATAL=[$JWKS_FATAL]"\n'
-    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FAKE_WAIT": "1"}
-    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30, check=False)
+    script = _prelude() + _jwks_block() + 'echo "FATAL=[$JWKS_FATAL]"\n'
+    env = {**_fakes(tmp_path), "FAKE_WAIT": "1"}
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0
     assert "holds no signing keys" in done.stdout
 

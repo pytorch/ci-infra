@@ -35,6 +35,8 @@ source "$UPSTREAM_ROOT/scripts/mise-activate.sh"
 # shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/kubectl-apply.sh"
 # shellcheck source=/dev/null
+source "$UPSTREAM_ROOT/scripts/harbor-image.sh"
+# shellcheck source=/dev/null
 source "$UPSTREAM_ROOT/scripts/state-config.sh"
 : "${STATE_REGION:?state-config.sh did not export STATE_REGION}"
 CFG="$UPSTREAM_ROOT/scripts/cluster-config.py"
@@ -65,14 +67,27 @@ fi
 # immutable tag, an unchanged tree skips the build entirely, and editing one image does
 # not re-roll the other. Tests are excluded — they never enter an image, and hashing
 # them would rebuild on test-only edits. Every other file counts, not only code: the task
-# image also copies pi's lockfile (agent/pi/).
+# image also copies pi's lockfile (agent/pi/). In a git checkout only tracked files
+# count, so untracked local files (caches, coverage data, node_modules/) cannot change a
+# tag; on a clean checkout the set is the one find lists.
 IMAGE="harbor:30002/osdc/ci-agent-sandbox"
 DISPATCHER_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-dispatcher"
 POSTRUN_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-postrun"
 MCP_GATEWAY_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-mcp-gateway"
 _hash_dir() {
-  find "$1" -type f ! -name 'test_*' ! -name 'conftest.py' ! -path '*/__pycache__/*' ! -path '*/testdata/*' \
-    -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12
+  local dir="$1" rel
+  if ! git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    find "$dir" -type f ! -name 'test_*' ! -name 'conftest.py' ! -path '*/__pycache__/*' ! -path '*/testdata/*' \
+      -print0 | hash_files_content
+    return
+  fi
+  git -C "$dir" ls-files -z | while IFS= read -r -d '' rel; do
+    case "${rel##*/}" in test_* | conftest.py) continue ;; *) ;; esac
+    case "/$rel" in */__pycache__/* | */testdata/*) continue ;; *) ;; esac
+    if [[ -f "$dir/$rel" && ! -L "$dir/$rel" ]]; then
+      printf '%s\0' "$dir/$rel"
+    fi
+  done | hash_files_content
 }
 TAG=$(_hash_dir "$MODULE_DIR/agent")
 DISPATCHER_TAG=$(_hash_dir "$MODULE_DIR/dispatcher")
@@ -116,10 +131,14 @@ esac
 
 crane auth login localhost:8081 -u admin -p "$HARBOR_ADMIN_PW" --insecure
 build_and_push() {
-  local name="$1" tag="$2" context="$3"
-  if crane manifest "localhost:8081/osdc/${name}:${tag}" --insecure >/dev/null 2>&1; then
+  local name="$1" tag="$2" context="$3" rc=0
+  harbor_image_exists "localhost:8081/osdc/${name}:${tag}" || rc=$?
+  if [[ $rc -eq 0 ]]; then
     echo "[agent-sandbox] Image osdc/${name}:${tag} already exists — skipping build."
     return 0
+  elif [[ $rc -ne 1 ]]; then
+    echo "[agent-sandbox] ERROR: could not tell whether osdc/${name}:${tag} is in Harbor; not rebuilding it blind" >&2
+    return 1
   fi
   echo "[agent-sandbox] Building ${name} image (tag: ${tag})..."
   # amd64: the ai-sandbox fleet is a single x86 instance type (defs/ai-sandbox.yaml),
@@ -327,21 +346,21 @@ if ! kubectl get secret mcp-gateway-github-app -n "$NAMESPACE" >/dev/null 2>&1; 
 fi
 
 # Hash the rendered nginx template BEFORE applying, so the restart below can tell a real
-# config change from a no-op deploy.
-#
-# The `|| true` at both call sites is load-bearing, not defensive noise. On the FIRST
-# deploy to a cluster the ConfigMap does not exist yet, kubectl exits non-zero, and under
-# `set -o pipefail` the command substitution takes that status — aborting the whole
-# deploy before a single manifest is applied. Caught on meta-staging-aws-ue1, which had
-# never run git-proxy.
-#
-# A missing ConfigMap still yields a hash (shasum of empty input), which differs from the
-# post-apply one, so the first deploy restarts. That is the right answer anyway.
+# config change from a no-op deploy. On the FIRST deploy to a cluster the ConfigMap does
+# not exist yet: --ignore-not-found makes that an empty read, hashed as `absent`, which
+# differs from the post-apply hash, so the first deploy restarts. Any other failed read
+# returns non-zero rather than a hash: a guessed hash would restart git-proxy for nothing.
+# Failing here is safe, since nothing has been applied yet.
 git_proxy_config_hash() {
-  kubectl get configmap git-proxy-config -n "$NAMESPACE" \
-    -o jsonpath='{.data.default\.conf\.template}' 2>/dev/null | shasum -a 256 | cut -d' ' -f1
+  local doc
+  doc=$(kubectl get configmap git-proxy-config -n "$NAMESPACE" --ignore-not-found \
+    -o jsonpath='{.metadata.name}{"\n"}{.data.default\.conf\.template}') || return
+  printf '%s' "${doc:-absent}" | shasum -a 256 | cut -d' ' -f1
 }
-GIT_PROXY_CONFIG_HASH_BEFORE=$(git_proxy_config_hash || true)
+if ! GIT_PROXY_CONFIG_HASH_BEFORE=$(git_proxy_config_hash); then
+  echo "[agent-sandbox] ERROR: could not read configmap/git-proxy-config; nothing applied yet, re-run the deploy" >&2
+  exit 1
+fi
 
 # --- The agent-sandbox controller, before anything that uses its CRDs ---
 echo "[agent-sandbox] Applying the agent-sandbox controller..."
@@ -397,8 +416,10 @@ echo "[agent-sandbox] Applying base manifests (task image: ${AGENT_IMAGE}, dispa
 # The hash is of the rendered template, so a substituted kube-dns address counts as a
 # change too.
 GIT_PROXY_RESTART_FAILED=""
-GIT_PROXY_CONFIG_HASH=$(git_proxy_config_hash || true)
-if [[ "$GIT_PROXY_CONFIG_HASH" != "${GIT_PROXY_CONFIG_HASH_BEFORE:-}" ]]; then
+if ! GIT_PROXY_CONFIG_HASH=$(git_proxy_config_hash); then
+  GIT_PROXY_RESTART_FAILED="configmap/git-proxy-config could not be read after the apply, so whether git-proxy needs a restart is unknown; if this deploy changed its config, run \`kubectl rollout restart deployment/git-proxy -n ${NAMESPACE}\` — a re-run of this deploy will not, because it sees the config as unchanged."
+  echo "[agent-sandbox] ERROR: ${GIT_PROXY_RESTART_FAILED} (the deploy continues its other steps, then fails)" >&2
+elif [[ "$GIT_PROXY_CONFIG_HASH" != "$GIT_PROXY_CONFIG_HASH_BEFORE" ]]; then
   echo "[agent-sandbox] git-proxy config changed — restarting it to pick up the new template"
   # Guarded like the key fetch: a failed restart is recorded and fails the deploy at the
   # end, so it cannot cut short the key fetch, the prune and the IRSA revocation below.
@@ -414,15 +435,18 @@ fi
 # The ConfigMap carries no keys until a refresh runs, so until this succeeds the
 # dispatcher refuses every authenticated request. The CronJob is every 6 hours, which is
 # the wrong amount of time to wait after a first deploy. Named per run so repeated
-# deploys do not collide.
+# deploys do not collide. Skipped when oidc-jwks already holds a set the dispatcher loads
+# with at least 12h left: the CronJob keeps a healthy set at 18-24h, so less means it
+# missed a tick and a refresh is due.
 #
 # A failed fetch is fatal only when the ConfigMap holds no keys yet (a first deploy):
 # with REQUIRE_AUTH on, the dispatcher then answers 401 to every call until some later
 # refresh lands, up to 6 hours, and a deploy that reports success in that state is lying.
 # On a cluster that already has keys, the old set stays mounted (the dispatcher accepts it
 # for 24h from its fetch) and the CronJob retries, so a failure only warns — after checking
-# that set is one the dispatcher would still accept. Both kubectl
-# steps are guarded so that decision is made here rather than by `set -e`.
+# that set is one the dispatcher would still accept for another hour, past the rollout
+# waits below (up to 15 min). Both kubectl steps are guarded so that decision is made here
+# rather than by `set -e`.
 #
 # This Job is owned by NOBODY: the CronJob's successfulJobsHistoryLimit only reaps Jobs
 # the CronJob itself created, so without the delete below every deploy would leave a Job
@@ -431,46 +455,7 @@ fi
 # history limits for the scheduled Jobs — kube-linter rejects exactly that. Deleting only
 # on SUCCESS is the better trade anyway: a Job that did not complete is the one whose logs
 # you want. Residual: a deploy interrupted between create and delete leaks one Job.
-# Prints how long an existing key set stays acceptable, or why it is not (exit 1).
-# Checks what can go wrong with a set after it was written: its age (the dispatcher
-# refuses one older than 24h or more than 300s in the future; this also wants an hour left
-# so the set outlives the rest of the deploy) and its shape. Key material
-# is not re-validated here: the refresher is the only writer (its Role can patch only this
-# ConfigMap) and it parses every set with the dispatcher's own PyJWT before writing it,
-# which a deploy host without PyJWT cannot repeat.
-JWKS_USABLE_PY='
-import json, sys, time
-MAX_AGE_S, FUTURE_SKEW_S = 24 * 3600, 300
-# The rollout waits below can take 15 min; a set that expires before this script ends
-# would make "Deployed" a lie. A healthy set, refreshed every 6h, has about 18h left.
-MIN_LEFT_S = 3600
-def bad(why):
-    print(why)
-    sys.exit(1)
-try:
-    doc = json.load(sys.stdin)
-except ValueError:
-    bad("not valid JSON")
-if not isinstance(doc, dict):
-    bad("not a JSON object")
-fetched = doc.get("fetched_at")
-if isinstance(fetched, bool) or not isinstance(fetched, (int, float)):
-    bad("no fetched_at")
-jwks = doc.get("jwks")
-keys = jwks.get("keys") if isinstance(jwks, dict) else None
-if not isinstance(keys, list) or not keys:
-    bad("no keys")
-age = time.time() - fetched
-if age > MAX_AGE_S:
-    bad(f"{int(age)}s old, past the 24h limit")
-if age < -FUTURE_SKEW_S:
-    bad(f"timestamped {int(-age)}s in the future")
-if MAX_AGE_S - age < MIN_LEFT_S:
-    bad(f"{int(age)}s old, expiring within the hour")
-print(f"{int((MAX_AGE_S - age) // 60)} min")
-'
-JWKS_JOB="jwks-refresher-deploy-$(date +%s)"
-echo "[agent-sandbox] Fetching OIDC signing keys (${JWKS_JOB})..."
+JWKS_CHECK=(uv run --project "$UPSTREAM_ROOT" "$MODULE_DIR/scripts/jwks_check.py")
 jwks_failure=""
 # The Job's own limit is activeDeadlineSeconds 300 (kubernetes/base/oidc.yaml), retries
 # included, so wait past it: a shorter wait could fail a first deploy whose fetch, slowed
@@ -479,14 +464,27 @@ JWKS_WAIT_S=330
 # A key problem does not stop the script where it is found: the prune and IRSA-revocation
 # steps below must still run. It is recorded here and fails the deploy at the end.
 JWKS_FATAL=""
-if kubectl create job "$JWKS_JOB" --from=cronjob/jwks-refresher -n "$NAMESPACE"; then
-  if kubectl wait --for=condition=complete "job/$JWKS_JOB" -n "$NAMESPACE" --timeout="${JWKS_WAIT_S}s"; then
-    kubectl delete job "$JWKS_JOB" -n "$NAMESPACE" --ignore-not-found
-  else
-    jwks_failure="${JWKS_JOB} did not complete in ${JWKS_WAIT_S}s (kept for inspection; check its logs)"
-  fi
+jwks_refresh="yes"
+if ! current_keys=$(kubectl get configmap oidc-jwks -n "$NAMESPACE" -o jsonpath='{.data.jwks\.json}'); then
+  echo "[agent-sandbox] oidc-jwks could not be read; refreshing the signing keys."
+elif keys_left=$(printf '%s' "$current_keys" | "${JWKS_CHECK[@]}" --min-left-seconds 43200 --require-pyjwt); then
+  jwks_refresh=""
+  echo "[agent-sandbox] OIDC signing keys in oidc-jwks are good for about ${keys_left} more — no refresh Job."
 else
-  jwks_failure="could not start ${JWKS_JOB}"
+  echo "[agent-sandbox] OIDC signing keys in oidc-jwks need a refresh (${keys_left:-check failed})."
+fi
+if [[ -n "$jwks_refresh" ]]; then
+  JWKS_JOB="jwks-refresher-deploy-$(date +%s)"
+  echo "[agent-sandbox] Fetching OIDC signing keys (${JWKS_JOB})..."
+  if kubectl create job "$JWKS_JOB" --from=cronjob/jwks-refresher -n "$NAMESPACE"; then
+    if kubectl wait --for=condition=complete "job/$JWKS_JOB" -n "$NAMESPACE" --timeout="${JWKS_WAIT_S}s"; then
+      kubectl delete job "$JWKS_JOB" -n "$NAMESPACE" --ignore-not-found
+    else
+      jwks_failure="${JWKS_JOB} did not complete in ${JWKS_WAIT_S}s (kept for inspection; check its logs)"
+    fi
+  else
+    jwks_failure="could not start ${JWKS_JOB}"
+  fi
 fi
 if [[ -n "$jwks_failure" ]]; then
   # A failed read is not "no keys": it fails the deploy with its own message.
@@ -501,7 +499,7 @@ if [[ -n "$jwks_failure" ]]; then
   # Present is not usable: the dispatcher also refuses a malformed document, an empty key
   # set and keys older than 24h (dispatcher/oidc.py). Same checks here, so the warning
   # below is only printed when the old set really is still accepted.
-  elif ! keys_left=$(printf '%s' "$existing_keys" | python3 -c "$JWKS_USABLE_PY"); then
+  elif ! keys_left=$(printf '%s' "$existing_keys" | "${JWKS_CHECK[@]}" --min-left-seconds 3600); then
     key_state="the signing keys in oidc-jwks will not carry this deploy (${keys_left}), so calls with a token are refused once they go stale or if they are malformed"
     JWKS_FATAL="${jwks_failure}, and the signing keys in oidc-jwks cannot carry this deploy (${keys_left}): the dispatcher refuses every call once they are stale or if they are malformed. Fix the fetch and re-run the deploy."
   else

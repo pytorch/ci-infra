@@ -345,7 +345,10 @@ The manifest declares that ConfigMap with **no `data`** — the content belongs 
 refresher. That is load-bearing rather than tidy: seeding it in the manifest meant every
 `kubectl apply` put the seed back over live keys, so each deploy blanked them. `deploy.sh`
 runs a refresh immediately after applying, so the window with no keys is minutes rather
-than up to six hours, and the dispatcher fails closed throughout it. Minutes, not seconds,
+than up to six hours, and the dispatcher fails closed throughout it. It skips that
+refresh when the ConfigMap already holds a set PyJWT loads, with an RSA key that has a
+`kid`, and at least 12 hours left before the dispatcher's 24h limit
+(`scripts/jwks_check.py`); the CronJob keeps a healthy set at 18-24h. Minutes, not seconds,
 and not a bound anyone has measured: the refresh Job has to be scheduled and pull an image, the
 kubelet then notices the ConfigMap changed on its own sync period, and the dispatcher
 re-reads the mount only every `JWKS_RELOAD_INTERVAL_S`. If that refresh fails on a
@@ -371,7 +374,11 @@ the `GITHUB_TOKEN` init-container work is the case this is waiting for.
 (public, so nodes pull anonymously via the `harbor:30002` mirror) — same pattern as
 `modules/zombie-cleanup`. Each tag is a content hash of its own directory, so an
 unchanged tree skips the build, a code change deploys a new immutable tag, and editing
-one image does not re-roll another. Requires a local docker daemon.
+one image does not re-roll another. In a git checkout only tracked files count, so
+untracked local files (caches, coverage data, `node_modules/`) never change a tag, and
+files are hashed in byte order, so the tag does not depend on the deploy host's locale.
+A Harbor lookup that fails for any reason but a missing image fails the deploy rather
+than rebuild. Requires a local docker daemon.
 
 - `ci-agent-sandbox` (`agent/`) — the untrusted task: `task.py` runs one task and exits,
   `sandbox.py` is the clone + Bedrock library, and the pod runs `sandboxd` (copied in
