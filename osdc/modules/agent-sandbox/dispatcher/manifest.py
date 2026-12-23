@@ -109,13 +109,15 @@ MCP_TOOL_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 MAX_MCP_EXCLUDED_TOOLS = 64
 TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*")
 MAX_TRUSTED_FILES = 16
-# The triggers a delegating manifest may admit: events only someone with write access to
-# the client repository can cause, so the commit the pinned manifest is read at is one a
-# writer chose. A deliberate scope limit: a pull_request run of a workflow defined in the
-# PR reads the PR's own commit, letting its author write the manifest that judges it.
-# Telling that apart from a PR run of a reusable workflow pinned to a trusted ref is not
-# attempted; PR-triggered clients use a deployed manifest.
-DELEGATION_TRIGGERS = frozenset({"push", "workflow_dispatch", "schedule"})
+# The triggers a delegating manifest may admit: events whose run reads a commit a writer
+# of the client repository chose. push, workflow_dispatch and schedule only a writer can
+# cause; issue_comment anyone can cause, but GitHub always runs it from the default
+# branch's latest commit, so the pinned manifest is read at a commit someone merged. A
+# deliberate scope limit: a pull_request run of a workflow defined in the PR reads the
+# PR's own commit, letting its author write the manifest that judges it. Telling that
+# apart from a PR run of a reusable workflow pinned to a trusted ref is not attempted;
+# PR-triggered clients use a deployed manifest.
+DELEGATION_TRIGGERS = frozenset({"push", "workflow_dispatch", "schedule", "issue_comment"})
 # A delegating manifest has no sandbox, model or capabilities of its own: the pinned file
 # supplies them, so a region here would be one nobody applies.
 DELEGATION_KEYS = {"name", "owner", "clients", "delegate"}

@@ -269,7 +269,7 @@ owner: pytorch-dev-infra
 clients:
   repos:
     - {repository: pytorch/ciforge, repository_id: "1133856973", repository_owner_id: "21003710"}
-  triggers: [push, workflow_dispatch, schedule]   # a delegation allows only these three
+  triggers: [push, workflow_dispatch, schedule]   # a delegation also allows issue_comment
 delegate:
   path: .github/agent-sandbox
 ```
@@ -329,8 +329,13 @@ a run:
   on repositories the GitHub App is installed on;
 - effects are applied with the calling job's own token, which writes only where that job
   already could;
-- a delegation admits only write-gated triggers, so a pull request cannot write the
-  manifest it is judged by. PR-triggered review keeps using `ciforge-pr-review`.
+- a delegation admits only triggers whose commit a writer chose: `push`,
+  `workflow_dispatch` and `schedule`, which only a writer can cause, and `issue_comment`,
+  which GitHub runs from the default branch's latest commit. So a pull request cannot write
+  the manifest it is judged by. PR-triggered review keeps using `ciforge-pr-review`;
+- the client workflow decides who may start an `issue_comment` run: any GitHub user can
+  comment, so the workflow must check the commenter and treat comment and pull request text
+  as untrusted input, and a delegation's review should confirm it does.
 
 ### The signing keys
 
