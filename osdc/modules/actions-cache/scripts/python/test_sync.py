@@ -297,18 +297,39 @@ class TestInitialState:
     def test_unreachable_gives_up_quickly(self, cfg, clock, net):
         net.states = [urllib.error.URLError("connection refused")]
         assert sync.initial_state(cfg, clock.now + 110) is None
-        assert len(net.calls) == 3
-        assert all(url.endswith("?refresh=1") for url, _ in net.calls)
+        assert [url.endswith("?refresh=1") for url, _ in net.calls] == [True, False, False]
         assert clock.now - 1000.0 <= 3.0
 
-    def test_slow_failures_stop_at_the_window(self, cfg, clock, monkeypatch):
+    def test_slow_failures_are_bounded(self, cfg, clock, monkeypatch):
         def slow_fail(url, timeout):
             clock.now += timeout
             raise TimeoutError("timed out")
 
         monkeypatch.setattr(sync, "_urlopen", slow_fail)
         assert sync.initial_state(cfg, clock.now + 110) is None
-        assert clock.now - 1000.0 == pytest.approx(3.0)
+        assert clock.now - 1000.0 == pytest.approx(5.0)
+
+    def test_slow_refresh_falls_back_to_the_published_state(self, cfg, clock, net, monkeypatch):
+        def slow_refresh(url, timeout):
+            if url.endswith("?refresh=1"):
+                net.calls.append((url, timeout))
+                clock.now += timeout
+                raise TimeoutError("ls-remote is slow")
+            return net(url, timeout)
+
+        net.states = [{REPO: entry()}]
+        monkeypatch.setattr(sync, "_urlopen", slow_refresh)
+        assert sync.initial_state(cfg, clock.now + 110) == {REPO: entry()}
+        assert [(url.endswith("?refresh=1"), timeout) for url, timeout in net.calls] == [(True, 3.0), (False, 1.0)]
+
+    def test_retries_stop_at_the_deadline(self, cfg, clock, monkeypatch):
+        def slow_fail(url, timeout):
+            clock.now += timeout
+            raise TimeoutError("timed out")
+
+        monkeypatch.setattr(sync, "_urlopen", slow_fail)
+        assert sync.initial_state(cfg, clock.now + 1) is None
+        assert clock.now - 1000.0 == pytest.approx(1.0)
 
     def test_retry_then_success(self, cfg, clock, net):
         net.states = [urllib.error.URLError("refused"), {REPO: entry()}]

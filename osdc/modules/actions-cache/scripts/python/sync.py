@@ -150,14 +150,15 @@ def fetch_state(cfg: Config, refresh: bool, timeout: float) -> dict:
 def initial_state(cfg: Config, deadline: float) -> dict | None:
     window_end = min(deadline, _monotonic() + INITIAL_WINDOW)
     for attempt in range(1, INITIAL_ATTEMPTS + 1):
+        # Only the first attempt refreshes: when a slow ls-remote makes it time out, the last
+        # published state still gives hits for every SHA it already holds.
         try:
-            return fetch_state(cfg, True, min(15.0, max(1.0, window_end - _monotonic())))
+            return fetch_state(cfg, attempt == 1, min(15.0, max(1.0, window_end - _monotonic())))
         except Exception as e:
             log.warning("fetcher attempt %d failed: %s: %s", attempt, type(e).__name__, e, exc_info=True)
-        remaining = window_end - _monotonic()
-        if attempt == INITIAL_ATTEMPTS or remaining <= 0:
+        if attempt == INITIAL_ATTEMPTS or _monotonic() >= deadline:
             break
-        _sleep(min(0.5, remaining))
+        _sleep(min(0.5, max(0.0, window_end - _monotonic())))
     return None
 
 
