@@ -916,7 +916,7 @@ class TestPendingPodExclusionFilters:
             "future-pod",
             node_name=None,
             phase="Pending",
-            creation_timestamp=NOW + timedelta(seconds=30),
+            creation_timestamp=datetime.now(UTC) + timedelta(seconds=30),
         )
         _, pending = self._run_with_pending_pod(pod)
         assert len(pending) == 0
