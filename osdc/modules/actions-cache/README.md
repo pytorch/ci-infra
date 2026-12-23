@@ -104,6 +104,23 @@ Found action archive '/opt/actions-cache-view/pytorch_pytorch/<sha>.tar.gz' in c
 The init container's log (`kubectl logs <runner pod> -c actions-cache-sync -n arc-runners`)
 shows what it linked, and the error behind anything it skipped.
 
+## Live tests
+
+`just integration-test <cluster>` checks the cache on every cluster that has the module:
+
+| Report row | What must hold |
+|------------|----------------|
+| `Actions cache` | In a real job, the runner takes each repo in `actions_cache.repos` from the cache and downloads the others from codeload |
+| `Actions cache unreachable` | In a pod on the runner fleet, `sync.py` pointed at a port where nothing listens gives up within 20 s, exits 0 and links nothing |
+| `Actions cache cold` | In such a pod, 4 copies of `sync.py` started together on an empty cache download each archive once, and all of them link it |
+
+The canary job references `pytorch/pytorch` and `pytorch/test-infra`. It proves the codeload
+fallback only while one of them is not cached: a cluster that caches both needs an uncached
+action added to the job to keep that proof.
+
+The pod checks use emptyDirs, never the node's cache. Their pods carry the label
+`osdc.io/integration-test=actions-cache`.
+
 ## Measuring
 
 Codeload failures in "Set up job" per 30 minutes per runner group, from the PyTorch HUD

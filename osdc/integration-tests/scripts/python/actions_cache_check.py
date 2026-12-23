@@ -1,6 +1,7 @@
-"""Live check that the canary job's action archives came from the actions-cache.
+"""Live check of where the canary job's action archives came from.
 
-The runner logs a cache hit only in its _diag trace, inside the runner pod, and the
+Every repo the cluster caches must be an actions-cache hit, and every other one a codeload
+download. The runner logs both only in its _diag trace, inside the runner pod, and the
 ephemeral pod is deleted as soon as its job ends. So while the integration-test
 workflow runs, an observer thread waits for job JOB_NAME to reach STEP_NAME (a step
 that keeps the pod alive), then reads the trace with kubectl exec.
@@ -25,7 +26,7 @@ STEP_NAME = "Verify actions-cache job running"
 RUNNER_NAMESPACE = "arc-runners"
 RUNNER_CONTAINER = "runner"
 VIEW_DIR = "/opt/actions-cache-view"
-# The repos whose @main actions the canary job references; only those also in actions_cache.repos must hit.
+# The repos whose @main actions the canary job references: those in actions_cache.repos must hit, the others use codeload.
 JOB_REPO_KEYS = ("pytorch_pytorch", "pytorch_test-infra")
 COPY_FAILURE = "Failed to copy action archive"
 DIAG_LOG_COMMAND = "cat /home/runner/_diag/Worker_*.log"
@@ -58,15 +59,32 @@ def expected_repo_keys(repos: str | None) -> tuple[str, ...]:
     return tuple(key for key in JOB_REPO_KEYS if key in configured)
 
 
-def evaluate_diag_log(text: str, repo_keys: Iterable[str] = JOB_REPO_KEYS) -> tuple[bool, str]:
-    """Pass only when every repo in *repo_keys* was a cache hit and no copy failed."""
+def downloaded_from_codeload(text: str, repo_key: str) -> bool:
+    """Whether the runner downloaded *repo_key*'s archive (ActionManager.cs traces the URL before each download)."""
+    repo = re.escape(repo_key.replace("_", "/", 1))
+    return re.search(rf"Save archive '[^']*/{repo}/", text, re.IGNORECASE) is not None
+
+
+def evaluate_diag_log(
+    text: str, repo_keys: Iterable[str] = JOB_REPO_KEYS, codeload_keys: Iterable[str] = ()
+) -> tuple[bool, str]:
+    """Pass only when *repo_keys* were cache hits, *codeload_keys* codeload downloads, and no copy failed."""
     repo_keys = tuple(repo_keys)
+    codeload_keys = tuple(codeload_keys)
     missing = [key for key in repo_keys if hit_marker(key) not in text]
+    not_downloaded = [key for key in codeload_keys if not downloaded_from_codeload(text, key)]
+    unexpected_hits = [key for key in codeload_keys if hit_marker(key) in text]
     copy_failed = COPY_FAILURE in text
-    if not missing and not copy_failed:
-        return True, f"action archives served from the cache for {', '.join(repo_keys)}"
+    if not (missing or not_downloaded or unexpected_hits or copy_failed):
+        served = [f"served from the cache for {', '.join(repo_keys)}"] if repo_keys else []
+        fallback = [f"downloaded from codeload for {', '.join(codeload_keys)}"] if codeload_keys else []
+        return True, f"action archives {' and '.join(served + fallback)}"
 
     problems = []
+    if not_downloaded:
+        problems.append(f"no codeload download for {', '.join(not_downloaded)}")
+    if unexpected_hits:
+        problems.append(f"unexpected cache hit for {', '.join(unexpected_hits)}")
     if missing:
         problems.append(f"no cache hit for {', '.join(missing)}")
     if copy_failed:
@@ -122,6 +140,7 @@ class ActionsCacheObserver(threading.Thread):
         canary_repo: str,
         *,
         repo_keys: Iterable[str] = JOB_REPO_KEYS,
+        codeload_keys: Iterable[str] = (),
         timeout_s: float = OBSERVE_TIMEOUT_SECONDS,
         poll_s: float = POLL_SECONDS,
         fetch_runs: Callable = _fetch_latest_runs,
@@ -135,6 +154,7 @@ class ActionsCacheObserver(threading.Thread):
         self._pr_created_at = pr_created_at
         self._repo = canary_repo
         self._repo_keys = tuple(repo_keys)
+        self._codeload_keys = tuple(codeload_keys)
         self._timeout_s = timeout_s
         self._poll_s = poll_s
         self._fetch_runs = fetch_runs
@@ -163,7 +183,7 @@ class ActionsCacheObserver(threading.Thread):
         text, failure = self._read_diag_log(runner_name)
         if text is None:
             return False, failure
-        passed, reason = evaluate_diag_log(text, self._repo_keys)
+        passed, reason = evaluate_diag_log(text, self._repo_keys, self._codeload_keys)
         return passed, f"runner {runner_name}: {reason}"
 
     def _wait_for_runner(self) -> tuple[str | None, str]:
@@ -241,7 +261,7 @@ def start_observer(
 ) -> ActionsCacheObserver | None:
     """Start the observer on clusters with every REQUIRED_MODULES entry; None elsewhere.
 
-    *repos* is the cluster's actions_cache.repos: only the job's repos it lists are expected to hit.
+    *repos* is the cluster's actions_cache.repos: the job's repos it lists must hit, the others must use codeload.
     """
     if not all(m in modules for m in REQUIRED_MODULES):
         return None
@@ -249,7 +269,10 @@ def start_observer(
     if not repo_keys:
         log.warning("actions-cache check: skipped, actions_cache.repos (%s) caches none of %s", repos, JOB_REPO_KEYS)
         return None
-    observer = ActionsCacheObserver(branch, pr_created_at, canary_repo, repo_keys=repo_keys)
+    codeload_keys = [key for key in JOB_REPO_KEYS if key not in repo_keys]
+    observer = ActionsCacheObserver(
+        branch, pr_created_at, canary_repo, repo_keys=repo_keys, codeload_keys=codeload_keys
+    )
     observer.start()
     log.info("actions-cache check: observer started (waits for job %s)", JOB_NAME)
     return observer

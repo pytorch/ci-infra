@@ -301,6 +301,17 @@ class TestPrintReport:
         assert "Overall: FAILED" in out
 
 
+    def test_every_actions_cache_result_gets_a_row(self, capsys):
+        validation = {
+            "smoke": {"status": "skipped"},
+            "compactor": {"status": "skipped"},
+            "actions_cache": {"status": "passed"},
+            "actions_cache_cold": {"status": "failed", "reason": "2 syncs downloaded it"},
+        }
+        assert self.print_report("x", "x", [], validation) is False
+        assert "Actions cache cold \u2717 FAILED\n    2 syncs downloaded it" in capsys.readouterr().out
+
+
 class TestRunParallelValidationInterrupt:
     """Test that run_parallel_validation handles KeyboardInterrupt."""
 

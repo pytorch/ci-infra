@@ -13,6 +13,7 @@ from actions_cache_check import (
     STEP_NAME,
     ActionsCacheObserver,
     collect_result,
+    downloaded_from_codeload,
     evaluate_diag_log,
     expected_repo_keys,
     find_job,
@@ -39,6 +40,9 @@ LOOKUP_PYTORCH = (
     f"[WORKER] Check if action archive 'pytorch/pytorch@{SHA_A}' already exists in cache directory "
     "'/opt/actions-cache-view'\n"
 )
+
+
+SAVE_TEST_INFRA = f"[WORKER] Save archive 'https://codeload.github.com/pytorch/test-infra/tar.gz/{SHA_B}' into /home/runner/x.tar.gz.\n"
 
 
 def _job(status="in_progress", step="in_progress", runner="runner-abc", conclusion=None, name=JOB_NAME):
@@ -129,6 +133,37 @@ class TestEvaluateDiagLog:
         passed, reason = evaluate_diag_log(HIT_PYTORCH, ("pytorch_pytorch",))
         assert passed is True
         assert "pytorch_test-infra" not in reason
+
+    def test_uncached_repo_must_come_from_codeload(self):
+        passed, reason = evaluate_diag_log(HIT_PYTORCH + SAVE_TEST_INFRA, ("pytorch_pytorch",), ("pytorch_test-infra",))
+        assert passed is True
+        assert reason == (
+            "action archives served from the cache for pytorch_pytorch "
+            "and downloaded from codeload for pytorch_test-infra"
+        )
+
+    def test_uncached_repo_without_a_download_fails(self):
+        passed, reason = evaluate_diag_log(HIT_PYTORCH, ("pytorch_pytorch",), ("pytorch_test-infra",))
+        assert passed is False
+        assert "no codeload download for pytorch_test-infra" in reason
+
+    def test_uncached_repo_served_from_the_cache_fails(self):
+        text = HIT_PYTORCH + SAVE_TEST_INFRA + HIT_TEST_INFRA
+        passed, reason = evaluate_diag_log(text, ("pytorch_pytorch",), ("pytorch_test-infra",))
+        assert passed is False
+        assert "unexpected cache hit for pytorch_test-infra" in reason
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://codeload.github.com/pytorch/test-infra/tar.gz/abc", True),
+            ("https://api.github.com/repos/PyTorch/test-infra/tarball/abc", True),
+            ("https://codeload.github.com/pytorch/test-infra-extra/tar.gz/abc", False),
+            ("https://codeload.github.com/other/test-infra/tar.gz/abc", False),
+        ],
+    )
+    def test_downloaded_from_codeload(self, url, expected):
+        assert downloaded_from_codeload(f"Save archive '{url}' into /x.", "pytorch_test-infra") is expected
 
 
 class TestExpectedRepoKeys:
@@ -332,6 +367,7 @@ class TestStartObserver:
         monkeypatch.setattr(ActionsCacheObserver, "start", MagicMock())
         obs = start_observer({"arc-runners", "actions-cache"}, "b", PR_AT, REPO, "pytorch/pytorch:main")
         assert obs._repo_keys == ("pytorch_pytorch",)
+        assert obs._codeload_keys == ("pytorch_test-infra",)
 
     def test_not_started_when_no_job_repo_is_cached(self, monkeypatch):
         started = MagicMock()

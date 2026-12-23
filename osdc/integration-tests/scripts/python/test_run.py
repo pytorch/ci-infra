@@ -2173,8 +2173,8 @@ class TestMain:
         )
 
     @patch("run.parse_args")
-    def test_main_actions_cache_observer_feeds_report(self, mock_parse_args, tmp_path):
-        """With actions-cache on the cluster the observer starts after the PR and its result reaches the report."""
+    def test_main_actions_cache_checks_feed_report(self, mock_parse_args, tmp_path):
+        """With actions-cache on the cluster the checks start after the PR, reach the report and are stopped."""
         from run import main
 
         clusters_yaml = tmp_path / "clusters.yaml"
@@ -2192,8 +2192,8 @@ class TestMain:
             )
         )
         mock_parse_args.return_value = self._wired_args(clusters_yaml, tmp_path)
-        observer = MagicMock()
-        observed = {"status": "failed", "reason": "no cache hit for pytorch_pytorch"}
+        checks = MagicMock()
+        checks.results.return_value = {"actions_cache": {"status": "failed", "reason": "no cache hit"}}
 
         with (
             patch("phases.cleanup_stale_prs"),
@@ -2204,25 +2204,24 @@ class TestMain:
             patch("phases.prepare_pr", return_value=99),
             patch("phases_validation.run_parallel_validation", return_value={"smoke": {"status": "skipped"}}),
             patch("phases_validation.wait_for_workflows", return_value=[]),
-            patch("actions_cache_check.start_observer", return_value=observer) as mock_start,
-            patch("actions_cache_check.collect_result", return_value=observed) as mock_collect,
+            patch("actions_cache_checks.ActionsCacheChecks", return_value=checks),
             patch("phases_validation.print_report", return_value=False) as mock_report,
             pytest.raises(SystemExit) as exc_info,
         ):
             main()
 
         assert exc_info.value.code == 1
-        modules, branch, _, repo, repos = mock_start.call_args.args
-        assert repos == "pytorch/pytorch:main"
-        assert {"arc-runners", "actions-cache"} <= modules
+        cfg, cluster_id, upstream_dir, branch, _, repo = checks.start.call_args.args
+        assert cfg["defaults"]["actions_cache"]["repos"] == "pytorch/pytorch:main"
+        assert (cluster_id, upstream_dir) == ("meta-staging-aws-ue1", tmp_path)
         assert branch == "osdc-integration-test-meta-staging-aws-ue1"
         assert repo == CANARY_REPO
-        mock_collect.assert_called_once_with(observer)
-        assert mock_report.call_args.args[3]["actions_cache"] == observed
+        assert mock_report.call_args.args[3] == {"smoke": {"status": "skipped"}, **checks.results.return_value}
+        checks.stop.assert_called_once_with()
 
     @patch("run.parse_args")
     def test_main_without_actions_cache_reports_no_row(self, mock_parse_args, clusters_yaml, tmp_path):
-        """Clusters without actions-cache start no observer and add nothing to the report."""
+        """Clusters without actions-cache start no check and add nothing to the report."""
         from run import main
 
         mock_parse_args.return_value = self._wired_args(clusters_yaml, tmp_path)
@@ -2237,6 +2236,7 @@ class TestMain:
             patch("phases_validation.run_parallel_validation", return_value={}),
             patch("phases_validation.wait_for_workflows", return_value=[]),
             patch("actions_cache_check.ActionsCacheObserver") as mock_observer,
+            patch("actions_cache_checks.start_pod_checks") as mock_pod_checks,
             patch("phases_validation.print_report", return_value=True) as mock_report,
             pytest.raises(SystemExit) as exc_info,
         ):
@@ -2244,6 +2244,7 @@ class TestMain:
 
         assert exc_info.value.code == 0
         mock_observer.assert_not_called()
+        mock_pod_checks.assert_not_called()
         assert "actions_cache" not in mock_report.call_args.args[3]
 
 
