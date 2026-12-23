@@ -2,7 +2,7 @@
 #
 # The upstream Harbor Helm chart (v1.18.2) does not generate PDBs. This
 # template is sed-substituted (__MAX_UNAVAILABLE__) and applied by the
-# _deploy-harbor recipe in the justfile via kubectl_apply_if_changed.
+# base/kubernetes/harbor/deploy.sh (the _deploy-harbor recipe) via kubectl_apply_if_changed.
 #
 # Per-cluster value: clusters.yaml -> harbor.pdb_max_unavailable
 #   default:     1       (conservative — at most 1 pod down per component)
