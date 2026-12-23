@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Base resources only. The fetcher Deployment + Service are rendered from
+# fetcher-deployment.yaml.tpl by deploy.sh (they need the image digest and per-cluster
+# config), so they are not part of this kustomization.
+resources:
+  - namespace.yaml
+  - serviceaccounts.yaml
+  - networkpolicy.yaml

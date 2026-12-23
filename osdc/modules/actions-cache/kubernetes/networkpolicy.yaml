@@ -1,0 +1,35 @@
+# Ingress to the fetcher: TCP 8080 from ARC runner pods only, where the
+# actions-cache-sync init container asks for the current archives. Job pods (untrusted
+# workflow code) share the arc-runners namespace but are not runner pods, so they are
+# left out. ARC's controller sets actions-ephemeral-runner: "True" on every
+# EphemeralRunner pod it creates, after the pod template's own labels, so the template
+# cannot drop it; the container hooks never set it on job pods.
+#
+# Enforcement follows vpc_cni.enable_network_policy in clusters.yaml (see
+# docs/operations.md). Traffic from the fetcher's own node is always allowed (kubelet
+# probes), and a newly started pod accepts all traffic until its policy is programmed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: actions-cache-fetcher-ingress
+  namespace: actions-cache
+  labels:
+    osdc.io/module: actions-cache
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: actions-cache-fetcher
+  policyTypes:
+    - Ingress
+  ingress:
+    # One peer: the namespace AND the pod labels must both match.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: arc-runners
+          podSelector:
+            matchLabels:
+              actions-ephemeral-runner: "True"
+      ports:
+        - protocol: TCP
+          port: 8080

@@ -218,6 +218,15 @@ ARC runner scale sets for GitHub Actions self-hosted runners. Requires `arc` (co
 - **scripts/python/split_scaleset_clients.py**: Post-Helm step giving each scale set its own GitHub Actions client (per-scale-set copy of the org GitHub App secret on the EphemeralRunnerSet and its runners), because the ARC controller serializes GitHub calls per client. Non-fatal; skips org secrets that are not GitHub App secrets. The copies carry the org key: after rotating an org secret, redeploy every `arc-runners*` module before revoking the old key
 - **deploy.sh**: Generates configs, validates QoS, applies the per-runner hook ConfigMaps and Helm releases, then splits GitHub clients per scale set (enforces `arc` module presence)
 
+### actions-cache
+
+Per-cluster cache of the GitHub Actions archives ARC runner pods download for busy repos' actions, so a merge to main does not send every runner to codeload at once. See the module README.
+
+- **terraform/**: private bucket `pytorch-actions-cache-<cluster_id>` (only the fetcher role may write) + the fetcher's IRSA role
+- **kubernetes/**: namespace, fetcher ServiceAccount, NetworkPolicy (kustomize), and the fetcher Deployment + Service template
+- **docker/**, **scripts/python/**: fetcher image and the runner pods' `sync.py` init script
+- **deploy.sh**: content-addressed image build/push to Harbor, sync script ConfigMap in `arc-runners`, fetcher rollout (requires `arc`; deploy before `arc-runners`)
+
 ### logging
 
 Centralized log collection — Grafana Alloy DaemonSet (systemd journal only) and Events Deployment → Grafana Cloud Loki. Container stdout/stderr is intentionally not shipped.
