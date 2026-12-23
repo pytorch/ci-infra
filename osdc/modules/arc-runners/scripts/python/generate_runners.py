@@ -31,6 +31,7 @@ _scripts_python = str(Path(__file__).resolve().parents[4] / "scripts" / "python"
 if _scripts_python not in sys.path:
     sys.path.insert(0, _scripts_python)
 
+from actions_cache_overrides import parse_overrides  # noqa: E402
 from conditional_blocks import strip_conditional_block  # noqa: E402
 from fleet_naming import derive_fleet_name, derive_release_runner_group  # noqa: E402
 from nodepool_defs import load_excluded_instance_types  # noqa: E402
@@ -328,6 +329,7 @@ def generate_runner(
     `# BEGIN_ACTIONS_CACHE` / `# END_ACTIONS_CACHE` blocks of the runner pod.
     Their repos and wait timeout come from cluster_config's
     actions_cache_repos / actions_cache_wait_timeout, which main() stamps.
+    A def's own ``actions_cache`` map overrides the rest (actions_cache_overrides.py).
     """
     available_modules = available_modules or set()
     with open(def_file) as f:
@@ -368,6 +370,8 @@ def generate_runner(
     if not runner_name or not instance_type:
         log_error(f"Invalid definition file: {def_file}")
         return False
+
+    cache_overrides = parse_overrides(runner.get("actions_cache"), def_file)
 
     max_runners_source = (
         org_override["max_runners"]
@@ -567,6 +571,9 @@ def generate_runner(
     output_content = template_content
     output_content = strip_conditional_block(output_content, "HF_CACHE", keep=hf_cache_enabled)
     output_content = strip_conditional_block(output_content, "ACTIONS_CACHE", keep=actions_cache_enabled)
+    output_content = strip_conditional_block(
+        output_content, "ACTIONS_CACHE_COLOCATE", keep=actions_cache_enabled and cache_overrides.colocate
+    )
     actions_cache_wait = cluster_config.get("actions_cache_wait_timeout", DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT)
     listener_cpu, listener_memory, listener_gomemlimit = listener_resources(cluster_config)
 
@@ -596,6 +603,8 @@ def generate_runner(
         "{{ACTIONS_CACHE_REPOS}}": cluster_config.get("actions_cache_repos", DEFAULT_ACTIONS_CACHE_REPOS),
         "{{ACTIONS_CACHE_BUCKET}}": f"pytorch-actions-cache-{cluster_config.get('cluster_id', '')}",
         "{{ACTIONS_CACHE_REGION}}": cluster_config.get("region", ""),
+        "{{ACTIONS_CACHE_FETCHER_URL}}": cache_overrides.fetcher_url,
+        "{{ACTIONS_CACHE_HOST_DIR}}": cache_overrides.cache_dir,
         "{{ACTIONS_CACHE_WAIT_TIMEOUT}}": str(actions_cache_wait),
         "{{ACTIONS_CACHE_KILL_TIMEOUT}}": str(actions_cache_wait + ACTIONS_CACHE_KILL_GRACE_SECONDS),
         "{{RUNNER_GROUP}}": runner_group,

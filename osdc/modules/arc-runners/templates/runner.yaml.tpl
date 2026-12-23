@@ -221,7 +221,20 @@ template:
   metadata:
     annotations:
       karpenter.sh/do-not-disrupt: "true"
+    # BEGIN_ACTIONS_CACHE_COLOCATE
+    labels:
+      osdc.io/actions-cache-colocate: "{{RUNNER_NAME_NORMALIZED}}"
+    # END_ACTIONS_CACHE_COLOCATE
   spec:
+    # BEGIN_ACTIONS_CACHE_COLOCATE
+    affinity:
+      podAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          - topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                osdc.io/actions-cache-colocate: "{{RUNNER_NAME_NORMALIZED}}"
+    # END_ACTIONS_CACHE_COLOCATE
     serviceAccountName: arc-runner
     # Priority 0 — preempts placeholder-runner (-10), does NOT preempt
     # placeholder-workflow (10). Required for the proactive-capacity
@@ -309,7 +322,7 @@ template:
             exit 0
         env:
           - name: ACTIONS_CACHE_FETCHER_URL
-            value: "http://actions-cache-fetcher.actions-cache.svc.cluster.local:8080/v1/state"
+            value: "{{ACTIONS_CACHE_FETCHER_URL}}"
           - name: ACTIONS_CACHE_REPOS
             value: "{{ACTIONS_CACHE_REPOS}}"
           - name: ACTIONS_CACHE_BUCKET
@@ -442,7 +455,7 @@ template:
       # BEGIN_ACTIONS_CACHE
       - name: actions-cache
         hostPath:
-          path: /mnt/actions-cache
+          path: {{ACTIONS_CACHE_HOST_DIR}}
           type: DirectoryOrCreate
       - name: actions-cache-view
         emptyDir:

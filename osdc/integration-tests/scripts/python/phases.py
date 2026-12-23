@@ -46,6 +46,7 @@ TAG_REQUIREMENTS: dict[str, list[str]] = {
     # the network, so it needs both arc-runners and the agent-sandbox module.
     "AGENT_SANDBOX": ["arc-runners", "agent-sandbox"],
     "ACTIONS_CACHE": ["arc-runners", "actions-cache"],
+    "ACTIONS_CACHE_LIVE": ["arc-runners", "actions-cache", "arc-runners-cache-test"],
 }
 
 # Blocks stripped on prod clusters. Prod release runner groups are restricted to

@@ -1,0 +1,19 @@
+# ARC runner definition (integration tests only): l-x86iamx-2-4-cache-down
+# Instance type: c7i.12xlarge (pool: c7i-12xl)
+# Its actions-cache init container asks a port where nothing listens, so its jobs must fall back to codeload.
+runner:
+  name: l-x86iamx-2-4-cache-down
+  instance_type: c7i.12xlarge
+  node_fleet: c7i-12xl
+  disk_size: 15
+  vcpu: 2
+  memory: 4Gi
+  gpu: 0
+  max_runners: 2
+  proactive_capacity: 0
+  hud_failure_base_capacity: 2
+  max_burst_capacity: 2
+  # Two clusters share this label's HUD queue: 2.0 makes each one's half cover every queued job.
+  fresh_multiplier: 2.0
+  actions_cache:
+    fetcher_url: "http://actions-cache-fetcher.actions-cache.svc.cluster.local:9/v1/state"

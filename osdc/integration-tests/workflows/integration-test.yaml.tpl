@@ -831,11 +831,11 @@ jobs:
   # ── Actions Archive Cache ──────────────────────────────────────────────
   # The two `uses:` steps never run, but the runner downloads the actions of every
   # step in "Set up job", before any `if:` is evaluated, so each repo the cluster's
-  # actions_cache.repos lists must come from the node's actions-cache (the others use
-  # codeload). The runner logs a cache hit only in its _diag trace, which is deleted
+  # actions_cache.repos lists must come from the node's actions-cache and the others from
+  # codeload. The runner logs both only in its _diag trace, which is deleted
   # with the ephemeral runner pod: the orchestrator (actions_cache_check.py) reads it
   # with kubectl exec while the last step keeps the pod alive, and fails the run unless
-  # every cached repo was a hit.
+  # every cached repo was a hit and every other one a codeload download.
   test-actions-cache:
     runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
     container:
@@ -852,6 +852,42 @@ jobs:
           echo "RUNNER_NAME=$RUNNER_NAME"
           sleep 120
   # END_ACTIONS_CACHE
+
+  # BEGIN_ACTIONS_CACHE_LIVE
+  # ── Actions Archive Cache: down, and cold ──────────────────────────────
+  # The runner types of modules/arc-runners-cache-test: one whose init container cannot
+  # reach the fetcher, one whose runners share a node and a cache directory of their own.
+  # The orchestrator (actions_cache_live_checks.py) reads each runner pod while its last
+  # step keeps it alive.
+  test-actions-cache-down:
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-2-4-cache-down"] }
+    container:
+      image: python:3.12-slim
+    steps:
+      # A fixed commit: right after a merge, codeload can refuse @main with HTTP 429.
+      - name: Fetch a pytorch/pytorch action (never runs)
+        if: false
+        uses: pytorch/pytorch/.github/actions/chown-workspace@93a9c06b318dcb1ebe6b32a0642453bbfb862c11
+      - name: Keep the runner pod alive
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 300
+
+  test-actions-cache-cold:
+    name: test-actions-cache-cold-${{ matrix.runner }}
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-2-4-cache-cold"] }
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4]
+    container:
+      image: python:3.12-slim
+    steps:
+      - name: Keep the runner pod alive
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 300
+  # END_ACTIONS_CACHE_LIVE
 
 
   # BEGIN_RELEASE

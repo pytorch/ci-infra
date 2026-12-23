@@ -42,6 +42,7 @@ Current modules:
 | `actions-cache` | Per-cluster cache of GitHub Actions archives (S3 bucket + fetcher Deployment); ARC runner pods take busy repos' action archives from it instead of codeload. Deploy after `arc`, before `arc-runners` |
 | `arc-runners` | ARC runner scale sets generated from `defs/` + templates — GitHub Actions self-hosted runners (requires `arc` + `nodepools`) |
 | `arc-runners-b200` | B200 ARC runner scale sets — delegates to upstream arc-runners deploy with B200-specific definitions |
+| `arc-runners-cache-test` | Test-only runner types for the live `actions-cache` integration tests (staging) — delegates to upstream arc-runners deploy |
 | `arc-runners-h100` | H100 ARC runner scale sets — delegates to upstream arc-runners deploy with H100-specific definitions |
 | `nodepools-dev` | Minimal NodePools for the cost-minimal dev cluster (small `c7i-runner` pool + the workflow fleets of the dev runners) — replaces `nodepools`; see `docs/dev-cluster.md` |
 | `arc-runners-dev` | Small ARC runner set for the dev cluster — delegates to upstream arc-runners deploy with dev definitions |
