@@ -136,7 +136,7 @@ defaults:
     # GitHub Actions archive cache (modules/actions-cache), enabled per cluster via the modules
     # list; bucket pytorch-actions-cache-<cluster_id>. Only pytorch/pytorch's archive draws codeload 429s.
     repos: "pytorch/pytorch:main"
-    poll_interval_seconds: 10
+    poll_interval_seconds: 30
     retention_hours: 24
     wait_timeout_seconds: 110
 

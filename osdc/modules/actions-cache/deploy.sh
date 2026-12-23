@@ -61,7 +61,7 @@ fi
 
 # --- Read actions_cache config ---
 REPOS=$(uv run "$CFG" "$CLUSTER" actions_cache.repos "pytorch/pytorch:main,pytorch/test-infra:main")
-POLL_INTERVAL_SECONDS=$(uv run "$CFG" "$CLUSTER" actions_cache.poll_interval_seconds "10")
+POLL_INTERVAL_SECONDS=$(uv run "$CFG" "$CLUSTER" actions_cache.poll_interval_seconds "30")
 RETENTION_HOURS=$(uv run "$CFG" "$CLUSTER" actions_cache.retention_hours "24")
 # The values are sed-substituted into a quoted YAML string, so only owner/repo:branch
 # characters and plain integers get through.

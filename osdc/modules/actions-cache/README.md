@@ -49,7 +49,7 @@ enabled per cluster by listing `actions-cache` in its `modules:` right after `ar
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `repos` | `pytorch/pytorch:main` | Comma-separated `owner/repo:branch` the fetcher follows (one branch per repo); with the key unset, the scripts fall back to `pytorch/pytorch:main,pytorch/test-infra:main` |
-| `poll_interval_seconds` | `10` | How often the fetcher checks each branch |
+| `poll_interval_seconds` | `30` | How often the fetcher checks each branch. It never asks GitHub more than once every 30 s per repo (`REFRESH_MIN_INTERVAL_S`), because GitHub also rate-limits git requests |
 | `retention_hours` | `24` | Age after which the fetcher deletes an archive from the bucket |
 | `wait_timeout_seconds` | `110` | How long the init container may wait for the current archives before the pod starts without them |
 
@@ -88,6 +88,8 @@ Every failure falls back to codeload, as without the cache:
 
 - Fetcher down, not ready or unreachable: the init container gives up within
   `wait_timeout_seconds` and the pod starts with an empty view.
+- A merge the fetcher has not seen yet (up to 30 s): the init container links the previous
+  commit's archive, and a job that resolves `@main` to the new one downloads it from codeload.
 - Archive missing, not yet published for a brand-new SHA, or failing verification:
   that repo is left out of the view.
 - Init container error of any kind: it logs the error and exits 0; the pod starts.

@@ -40,7 +40,7 @@ log = logging.getLogger("fetcher")
 
 BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
-REFRESH_MIN_INTERVAL_S = 1.0
+REFRESH_MIN_INTERVAL_S = 30.0
 REFRESH_WAIT_S = LS_REMOTE_TIMEOUT_S + 5
 VERIFY_INTERVAL_S = 60
 GC_INTERVAL_S = 24 * 3600
@@ -83,7 +83,7 @@ def load_config(env=os.environ) -> Config:
         repos=tuple(parse_repos(env.get("ACTIONS_CACHE_REPOS", ""))),
         bucket=bucket,
         region=region,
-        poll_interval=_int_env(env, "POLL_INTERVAL_SECONDS", 10, 1, 3600),
+        poll_interval=_int_env(env, "POLL_INTERVAL_SECONDS", 30, 1, 3600),
         retention_hours=_int_env(env, "RETENTION_HOURS", 24, 1, 24 * 365),
         data_dir=Path(data_dir),
         port=_int_env(env, "PORT", 8080, 1, 65535),
@@ -161,7 +161,7 @@ class RepoWorker:
             return done is None or self.clock() - done >= REFRESH_MIN_INTERVAL_S
 
     def refresh(self) -> None:
-        """Refresh `sha` with ls-remote, sharing a call in flight and skipping one that finished under 1 s ago."""
+        """Refresh `sha` with ls-remote, sharing a call in flight; a no-op until needs_refresh()."""
         with self.refresh_cond:
             if not self.needs_refresh():
                 return
