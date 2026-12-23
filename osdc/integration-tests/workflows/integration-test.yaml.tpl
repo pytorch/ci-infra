@@ -864,10 +864,10 @@ jobs:
     container:
       image: python:3.12-slim
     steps:
-      # A fixed commit: right after a merge, codeload can refuse @main with HTTP 429.
-      - name: Fetch a pytorch/pytorch action (never runs)
+      # Not a pytorch/pytorch action: codeload can refuse any commit of that repo with HTTP 429.
+      - name: Fetch a pytorch/test-infra action (never runs)
         if: false
-        uses: pytorch/pytorch/.github/actions/chown-workspace@93a9c06b318dcb1ebe6b32a0642453bbfb862c11
+        uses: pytorch/test-infra/.github/actions/check-disk-space@main
       - name: Keep the runner pod alive
         run: |
           echo "RUNNER_NAME=$RUNNER_NAME"

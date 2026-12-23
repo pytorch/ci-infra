@@ -119,7 +119,7 @@ test-only runner types:
 
 | Report row | What must hold |
 |------------|----------------|
-| `Actions cache job down` | On a runner whose init container cannot reach the fetcher, that container ends within 20 s, the runner downloads `pytorch/pytorch` from codeload and the job succeeds |
+| `Actions cache job down` | On a runner whose init container cannot reach the fetcher, that container ends within 20 s, the runner downloads its action (from `pytorch/test-infra`: codeload can refuse `pytorch/pytorch` with HTTP 429) and the job succeeds |
 | `Actions cache job cold` | Four runners placed on one node, on a cache directory only they use, download each archive once between them |
 
 The cold test needs a fresh node. A repeat while the node is still up fails with "the cache was not

@@ -1,7 +1,6 @@
 """Unit tests for the OSDC integration test orchestrator (run.py + phases.py)."""
 
 import json
-import re
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -681,7 +680,7 @@ class TestGenerateWorkflow:
     )
     def test_real_template_actions_cache_live_gating(self, modules, kept):
         """The jobs on the test-only runner types exist only where those are deployed, and match their checks."""
-        from actions_cache_live_checks import COLD_JOBS, DOWN_JOB, MODULE, STEP_NAME
+        from actions_cache_live_checks import COLD_JOBS, DOWN_JOB, DOWN_JOB_REPO_KEY, MODULE, STEP_NAME
 
         upstream = Path(__file__).resolve().parents[3]
         result = generate_workflow(
@@ -705,7 +704,8 @@ class TestGenerateWorkflow:
         assert [job["steps"][-1]["name"] for job in (down, cold)] == [STEP_NAME] * 2
         action = down["steps"][0]
         assert action["if"] is False
-        assert re.fullmatch(r"pytorch/pytorch/\.github/actions/chown-workspace@[0-9a-f]{40}", action["uses"])
+        assert action["uses"].startswith("pytorch/test-infra/")
+        assert DOWN_JOB_REPO_KEY == "pytorch_test-infra"
         defs_dir = upstream / "modules" / MODULE / "defs"
         defs = {p.stem: yaml.safe_load(p.read_text())["runner"] for p in defs_dir.glob("*.yaml")}
         assert {job["runs-on"]["labels"][0] for job in (down, cold)} == {f"c-mt-{name}" for name in defs}

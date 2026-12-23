@@ -13,7 +13,7 @@ STEP_NAME = "Keep the runner pod alive"
 DOWN_JOB = "test-actions-cache-down"
 COLD_JOBS = tuple(f"test-actions-cache-cold-{i}" for i in range(1, 5))
 SYNC_CONTAINER = "actions-cache-sync"
-DOWN_JOB_REPO_KEY = "pytorch_pytorch"
+DOWN_JOB_REPO_KEY = "pytorch_test-infra"
 ANY_HIT = "Found action archive '"
 
 

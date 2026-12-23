@@ -24,7 +24,7 @@ SHA = "a" * 40
 REPO = "pytorch/pytorch"
 REPOS = (REPO,)
 PR_AT = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
-SAVED = f"Save archive 'https://codeload.github.com/pytorch/pytorch/tar.gz/{SHA}' into /home/runner/x.tar.gz.\n"
+SAVED = f"Save archive 'https://codeload.github.com/pytorch/test-infra/tar.gz/{SHA}' into /home/runner/x.tar.gz.\n"
 HIT = f"Found action archive '/opt/actions-cache-view/pytorch_pytorch/{SHA}.tar.gz' in cache directory '/opt'\n"
 
 
@@ -51,7 +51,7 @@ class TestEvaluateDown:
             (_sync("warm"), SAVED, "pytorch/pytorch: warm"),
             (_sync(end=21), SAVED, "took 21s, more than 20s"),
             (_sync(), SAVED + HIT, "took an archive from the cache"),
-            (_sync(), "", "did not download pytorch_pytorch from codeload"),
+            (_sync(), "", "did not download pytorch_test-infra from codeload"),
         ],
     )
     def test_failures(self, sync, diag, problem):
