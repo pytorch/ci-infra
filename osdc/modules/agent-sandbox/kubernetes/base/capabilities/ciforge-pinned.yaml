@@ -16,3 +16,5 @@ clients:
   triggers: [push, workflow_dispatch, schedule]
 delegate:
   path: .github/agent-sandbox
+  # The MCP services its pinned manifests grant today.
+  mcp_services: [github, clickhouse]

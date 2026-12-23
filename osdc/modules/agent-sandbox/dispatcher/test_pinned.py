@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import authorize
+import kube
 import manifest
 import pinned
 import pytest
@@ -447,6 +448,40 @@ def test_a_pinned_manifest_admits_exactly_its_own_repository(repos):
 def test_a_pinned_manifest_cannot_widen_the_delegations_triggers(extra):
     with pytest.raises(Denied, match="does not admit"):
         run(with_pinned(clients={"repos": [dict(CIFORGE)], "triggers": ["workflow_dispatch", extra]}))
+
+
+def test_a_pinned_manifest_may_clone_its_clients_own_private_repository():
+    sandbox = {**PINNED["sandbox"], "repos": ["pytorch/ciforge"]}
+    assert run(with_pinned(sandbox=sandbox)).clone_repo == "pytorch/ciforge"
+
+
+@pytest.mark.parametrize(
+    "sandbox",
+    [
+        {"repos": ["pytorch/pytorch", "pytorch/secret"]},
+        {"repos": ["pytorch/pytorch", "PyTorch/Secret"]},
+        {"mcp_services": {"github": {"repos": ["pytorch/secret"], "toolsets": ["issues"]}}},
+    ],
+    ids=["clone", "clone-other-case", "mcp"],
+)
+def test_a_pinned_manifest_reaches_no_other_private_repository(monkeypatch, sandbox):
+    monkeypatch.setattr(kube, "PRIVATE_REPOS", kube.PRIVATE_REPOS | {"pytorch/secret"})
+    with pytest.raises(Denied, match=r"names private repositories \['pytorch/secret'\]"):
+        run(with_pinned(sandbox={**PINNED["sandbox"], **sandbox}))
+
+
+def test_a_delegation_names_only_known_mcp_services():
+    document = copy.deepcopy(DELEGATION)
+    document["delegate"]["mcp_services"] = ["github", "nope"]
+    with pytest.raises(manifest.ManifestError, match=r"unknown services \['nope'\]"):
+        manifest.parse(document, "example")
+
+
+def test_a_pinned_manifest_grants_only_the_mcp_services_its_delegation_allows():
+    assert MANIFESTS["ciforge-pinned"].mcp_services == {"github", "clickhouse"}
+    sandbox = {**PINNED["sandbox"], "mcp_services": {"grafana_metrics": {}}}
+    with pytest.raises(Denied, match=r"grants MCP services \['grafana_metrics'\] that ciforge-pinned does not allow"):
+        run(with_pinned(sandbox=sandbox))
 
 
 def test_the_pinned_manifests_own_clients_region_also_applies():

@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass, field
 
 import harness
+import kube
 import manifest as manifest_schema
 import pinned
 import sizes
@@ -210,6 +211,16 @@ def _pinned(delegation, name: str, claims: dict):
     # claim is made for a pool that does not exist. The default size is checked at startup.
     if manifest.size != manifest_schema.DEFAULT_SIZE and manifest.size not in sizes.load():
         raise Denied(f"pinned manifest {path} names sandbox size {manifest.size!r}, which has no pool here")
+    # Anyone with write access to the client writes this file, so it reaches no private
+    # repository but the client's own. Lowercased: GitHub matches names case-insensitively.
+    named = [*manifest.sandbox_repos, *(r for s in manifest.mcp_services for r in s.repos)]
+    private = ({r.lower() for r in named} & kube.PRIVATE_REPOS) - {client.repository.lower()}
+    if private:
+        raise Denied(
+            f"pinned manifest {path} names private repositories {sorted(private)}, not {client.repository}'s own"
+        )
+    if extra := sorted({s.name for s in manifest.mcp_services} - delegation.mcp_services):
+        raise Denied(f"pinned manifest {path} grants MCP services {extra} that {delegation.name} does not allow")
     admit(manifest, claims)
     return manifest, client, sha
 

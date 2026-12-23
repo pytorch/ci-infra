@@ -272,6 +272,7 @@ clients:
   triggers: [push, workflow_dispatch, schedule]   # a delegation also allows issue_comment
 delegate:
   path: .github/agent-sandbox
+  mcp_services: [github, clickhouse]   # what a pinned file may grant; none by default
 ```
 
 A request naming `ciforge-pinned/<name>` is admitted by the delegation's `clients` region
@@ -283,8 +284,10 @@ can try a manifest change through `workflow_dispatch` without a change or deploy
 
 The pinned file is an ordinary manifest, with the same schema and ceilings, named
 `<name>`. It must also list exactly one client, the delegating repository with its ids,
-and only triggers the delegation lists, and it may not delegate again. Its own `clients`
-region then applies as well. Tasks are owned by `<repo>:ciforge-pinned/<name>@<sha>`,
+and only triggers the delegation lists, and it may not delegate again. It may grant only
+the MCP services the delegation lists, and name no private repository but its client's
+own. Its own `clients` region then applies as well.
+Tasks are owned by `<repo>:ciforge-pinned/<name>@<sha>`,
 so `/status` keeps pinned manifests, and commits of one, apart; the dispatcher log records
 the commit beside each grant. A missing or invalid file is a `403` naming the reason (a
 GitHub 404 can also mean an unknown commit or a git-proxy token that cannot read the
@@ -326,7 +329,10 @@ a run:
   of Anthropic and OpenAI models (see [Choosing the Bedrock model](#choosing-the-bedrock-model));
 - private repositories are reachable only through `kube.PRIVATE_REPOS` and the git-proxy
   allowlist, which name only `pytorch/ciforge`, and through an MCP grant, read-only and only
-  on repositories the GitHub App is installed on;
+  on repositories the GitHub App is installed on. A pinned file may name, in `sandbox.repos`
+  or an MCP grant, no private repository but its client's own;
+- a pinned file may grant only the MCP services its delegation lists in
+  `delegate.mcp_services`, none by default: `ciforge-pinned` lists `github` and `clickhouse`;
 - effects are applied with the calling job's own token, which writes only where that job
   already could;
 - a delegation admits only triggers whose commit a writer chose: `push`,
