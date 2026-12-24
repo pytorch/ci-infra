@@ -13,6 +13,10 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy.sh"
     [
         ("arc", "forbidden", ""),
         ("arc agent-sandbox", "absent", ""),  # first install, before the sandbox module
+        ("agent-sandbox", "legacy", ""),
+        ("agent-sandbox", "lost", None),
+        ("agent-sandbox", "unreadable", None),
+        ("agent-sandbox", "resuming:abc", "--set maxRunners=0"),
         ("agent-sandbox", "", None),
         ("agent-sandbox", "normal:initial\n", None),
         ("agent-sandbox", "normal:initial", ""),
@@ -34,7 +38,16 @@ def test_maintenance_override(modules, state, expected):
             uv() { echo "$MODULES"; }
             kubectl() {
                 [[ $STATE != forbidden ]] || return 1
-                [[ $STATE != absent ]] || return 0
+                if [[ $* == *'get deployment sandbox-dispatcher'* ]]; then
+                    case $STATE in
+                        absent) return 0 ;;
+                        legacy) echo oidc-jwks ;;
+                        lost) echo sandbox-drain ;;
+                        *) return 1 ;;
+                    esac
+                    return 0
+                fi
+                case $STATE in absent|legacy|lost|unreadable) return 0 ;; esac
                 [[ $* == *'go-template={{.data.state}}:' ]] || return 1
                 printf '%s:' "$STATE"
             }
@@ -42,7 +55,7 @@ def test_maintenance_override(modules, state, expected):
             + decision
             + '\nset -- ${drain_args[@]+"${drain_args[@]}"}; printf "%s" "$*"',
         ],
-        env={"MODULES": modules, "STATE": state},
+        env={"MODULES": modules, "STATE": state, "UPSTREAM_ROOT": str(DEPLOY.parents[2])},
         capture_output=True,
         text=True,
         check=False,

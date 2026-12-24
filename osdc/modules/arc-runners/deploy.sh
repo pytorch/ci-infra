@@ -94,9 +94,13 @@ if [[ " $modules " == *" agent-sandbox "* ]]; then
   # Frame the value so an empty key isn't mistaken for a missing ConfigMap
   # and command substitution can't strip a newline from the generation.
   state=$(kubectl -n ai-sandbox get configmap sandbox-drain --ignore-not-found -o 'go-template={{.data.state}}:')
-  if [[ "$state" =~ ^paused:[[:alnum:]]+:$ ]]; then
+  if [[ -z "$state" ]]; then
+    # shellcheck source=../../scripts/sandbox-bootstrap.sh
+    source "$UPSTREAM_ROOT/scripts/sandbox-bootstrap.sh"
+    require_sandbox_bootstrap
+  elif [[ "$state" =~ ^(paused|resuming):[[:alnum:]]+:$ ]]; then
     drain_args=(--set maxRunners=0)
-  elif [[ -n "$state" && ! "$state" =~ ^normal:[[:alnum:]]+:$ ]]; then
+  elif [[ ! "$state" =~ ^normal:[[:alnum:]]+:$ ]]; then
     echo "Invalid sandbox-drain state; refusing to restore runner capacity" >&2
     exit 1
   fi
