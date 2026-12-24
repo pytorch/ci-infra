@@ -30,7 +30,7 @@ on:
         type: boolean
         default: true
       run_resume_runners:
-        description: "Restore AutoscalingRunnerSet maxRunners from def files"
+        description: "Resume Agent Sandbox where enabled and restore ARC maxRunners from runner definitions"
         required: false
         type: boolean
         default: true
@@ -81,8 +81,9 @@ jobs:
         if: ${{ inputs.run_untaint_nodes }}
         run: just untaint-nodes "${{ inputs.cluster }}"
 
-      - name: Resume runners (restore maxRunners from def files)
-        if: ${{ !cancelled() && inputs.run_resume_runners }}
+      # The implicit success() gate blocks resume after a failed untaint, but allows resume-only runs.
+      - name: Resume Agent Sandbox where enabled and restore ARC maxRunners
+        if: ${{ inputs.run_resume_runners }}
         run: just resume-runners "${{ inputs.cluster }}"
         env:
           OSDC_UNTAINT_NODES: "no"

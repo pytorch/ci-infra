@@ -7,6 +7,7 @@ on:
       - "osdc/**"
       - ".github/workflows/osdc-test.yml"
       - ".github/workflows/osdc-drain.yml"
+      - ".github/workflows/osdc-undrain.yml"
       # osdc/scripts/python/test_plan_prod_paths.py reads osdc-plan-prod.yml and _osdc-plan.yml.
       - ".github/workflows/osdc-plan-prod.yml"
       - ".github/workflows/_osdc-plan.yml"
@@ -20,6 +21,7 @@ on:
       - "osdc/**"
       - ".github/workflows/osdc-test.yml"
       - ".github/workflows/osdc-drain.yml"
+      - ".github/workflows/osdc-undrain.yml"
       # osdc/scripts/python/test_plan_prod_paths.py reads osdc-plan-prod.yml and _osdc-plan.yml.
       - ".github/workflows/osdc-plan-prod.yml"
       - ".github/workflows/_osdc-plan.yml"
