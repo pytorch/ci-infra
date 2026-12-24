@@ -91,10 +91,12 @@ trap cleanup EXIT
 drain_args=()
 modules=$(uv run "$CFG" "$CLUSTER" enabled-modules)
 if [[ " $modules " == *" agent-sandbox "* ]]; then
-  state=$(kubectl -n ai-sandbox get configmap sandbox-drain --ignore-not-found -o 'go-template={{.data.state}}')
-  if [[ "$state" =~ ^paused:[[:alnum:]]+$ ]]; then
+  # Frame the value so an empty key isn't mistaken for a missing ConfigMap
+  # and command substitution can't strip a newline from the generation.
+  state=$(kubectl -n ai-sandbox get configmap sandbox-drain --ignore-not-found -o 'go-template={{.data.state}}:')
+  if [[ "$state" =~ ^paused:[[:alnum:]]+:$ ]]; then
     drain_args=(--set maxRunners=0)
-  elif [[ -n "$state" && ! "$state" =~ ^normal:[[:alnum:]]+$ ]]; then
+  elif [[ -n "$state" && ! "$state" =~ ^normal:[[:alnum:]]+:$ ]]; then
     echo "Invalid sandbox-drain state; refusing to restore runner capacity" >&2
     exit 1
   fi
@@ -119,7 +121,7 @@ deploy_one_runner() {
     helm_upgrade_if_changed "arc-${runner_name}" arc-runners \
       --history-max 2 \
       -f "$tmpfile" \
-      "${drain_args[@]}" \
+      ${drain_args[@]+"${drain_args[@]}"} \
       --set template.spec.securityContext.runAsUser=1000 \
       --set template.spec.securityContext.runAsGroup=1000 \
       --set template.spec.securityContext.fsGroup=1000 \
