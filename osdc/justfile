@@ -1046,7 +1046,7 @@ drain-runners cluster:
     REMAINING=$(kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
     while [ "$REMAINING" -gt 0 ] && [ "$SECONDS" -lt "$DRAIN_DEADLINE" ]; do
         echo "  ${REMAINING} runner pod(s) still running (elapsed: ${SECONDS}s)..."
-        sleep "$DRAIN_INTERVAL"
+        sleep "$(( DRAIN_DEADLINE - SECONDS < DRAIN_INTERVAL ? DRAIN_DEADLINE - SECONDS : DRAIN_INTERVAL ))"
         REMAINING=$(kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
     done
 
@@ -1079,10 +1079,21 @@ drain-runners cluster:
     TAINTED_NODES_MSG="taint skipped"
     if [[ "$EXIT_CODE" == 0 ]]; then
         if [[ -n "$SANDBOX_STATE" ]]; then
-            uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" wait --state "$SANDBOX_STATE" --timeout "$((DRAIN_DEADLINE - SECONDS))"
+            BUDGET=$((DRAIN_DEADLINE - SECONDS))
+            if (( BUDGET <= 0 )); then
+                echo "Drain timeout exhausted before sandbox verification; retry with a longer timeout." >&2
+                exit 1
+            fi
+            uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" wait --state "$SANDBOX_STATE" --timeout "$BUDGET"
             # ARC could have changed while waiting for asynchronous sandbox tasks.
-            kubectl get autoscalingrunnersets -n arc-runners -o json | jq -e '(.items | length > 0) and all(.items[]; .spec.maxRunners == 0)' >/dev/null
-            kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner -o json | jq -e '.items == []' >/dev/null
+            if ! kubectl get autoscalingrunnersets -n arc-runners --request-timeout=15s -o json | jq -e '(.items | length > 0) and all(.items[]; .spec.maxRunners == 0)' >/dev/null; then
+                echo "Cannot confirm ARC is paused: check for missing scale sets, nonzero limits or API errors. Retry the drain." >&2
+                exit 1
+            fi
+            if ! kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --request-timeout=15s -o json | jq -e '.items == []' >/dev/null; then
+                echo "Cannot confirm runner pods are gone: check for new pods or API errors. Retry the drain." >&2
+                exit 1
+            fi
         fi
         if [[ "${OSDC_TAINT_NODES:-yes}" == yes ]]; then
             just taint-nodes "$CLUSTER"

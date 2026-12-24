@@ -36,26 +36,32 @@ def set_mode(mode: str) -> str:
     return state
 
 
-def replicas() -> dict[str, str]:
+def replicas() -> tuple[dict[str, str], list[str]]:
     pods = kubectl("get", "pods", "-l", "app=sandbox-dispatcher")["items"]
     ready = {}
+    waiting = []
     for pod in pods:
         meta = pod["metadata"]
+        status = pod.get("status", {})
+        if not meta.get("deletionTimestamp") and status.get("phase") in ("Failed", "Succeeded"):
+            continue  # Kubernetes can retain terminal pods after replacement.
         if meta.get("deletionTimestamp") or not any(
-            c["type"] == "Ready" and c["status"] == "True" for c in pod.get("status", {}).get("conditions", [])
+            c["type"] == "Ready" and c["status"] == "True" for c in status.get("conditions", [])
         ):
-            return {}
-        ready[meta["name"]] = meta["uid"]
-    return ready
+            waiting.append(meta["name"])
+        else:
+            ready[meta["name"]] = meta["uid"]
+    return ready, waiting
 
 
 def pending(state: str) -> list[str]:
     mode, generation = state.split(":")
     paused = mode == "paused"
     expected = kubectl("get", "deployment", "sandbox-dispatcher")["spec"]["replicas"]
-    pods = replicas()
-    if not pods or len(pods) != expected:
-        return [f"waiting for {expected} ready dispatchers, found {len(pods)}"]
+    pods, waiting = replicas()
+    if waiting or not pods or len(pods) != expected:
+        detail = f"; not ready: {', '.join(waiting)}" if waiting else ""
+        return [f"waiting for {expected} ready dispatchers, found {len(pods)}{detail}"]
     blockers = []
     for name in pods:
         health = kubectl("exec", name, "-c", "dispatcher", "--", "python3", "-c", PROBE)
@@ -79,7 +85,7 @@ def pending(state: str) -> list[str]:
                 blockers.append(pod["metadata"]["name"])
     if kubectl("get", "configmap", "sandbox-drain")["data"]["state"] != state:
         raise RuntimeError("sandbox drain state changed during verification")
-    if not blockers and replicas() != pods:
+    if not blockers and replicas() != (pods, waiting):
         blockers.append("dispatcher replicas changed")
     return blockers
 
@@ -91,7 +97,9 @@ def wait(state: str, timeout: int) -> None:
             blockers = pending(state)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             blockers = [f"could not verify sandbox: {exc}"]
-        if not blockers and time.monotonic() <= deadline:
+        if not blockers:
+            if time.monotonic() > deadline:
+                raise SystemExit(f"Verification of {state} finished after the deadline; retry before proceeding")
             print(f"All sandbox dispatchers confirmed {state}")
             return
         print("Waiting for sandbox:", ", ".join(blockers), flush=True)

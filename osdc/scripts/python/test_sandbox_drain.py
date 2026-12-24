@@ -44,6 +44,7 @@ def cluster(monkeypatch):
                 }
                 for name in data.get("replicas", ["a", "b"])
             ]
+            + data.get("extra", [])
         }
 
     monkeypatch.setattr(drain, "kubectl", kubectl)
@@ -110,8 +111,25 @@ def test_kubectl_output(monkeypatch):
     assert commands[1][-1] == "a"
 
 
+@pytest.mark.parametrize("mode", ["normal", "paused"])
+def test_dispatcher_lifecycle(cluster, mode):
+    state = drain.set_mode(mode)
+    pod = {"metadata": {"name": "old"}, "status": {"phase": "Failed", "reason": "Evicted"}}
+    cluster["extra"] = [pod]
+    assert not drain.pending(state)
+    pod["status"] = {"phase": "Succeeded"}
+    assert not drain.pending(state)
+    pod["metadata"]["deletionTimestamp"] = "now"
+    assert drain.pending(state)
+    del pod["metadata"]["deletionTimestamp"]
+    pod["status"] = {"phase": "Pending"}
+    assert drain.pending(state)  # even with two healthy replicas during rollout
+    cluster["replicas"] = ["a"]
+    assert "found 1; not ready: old" in drain.pending(state)[0]
+
+
 def test_replaced_replica(cluster, monkeypatch):
-    observations = iter([{"a": "1", "b": "2"}, {"a": "1", "b": "3"}])
+    observations = iter([({"a": "1", "b": "2"}, []), ({"a": "1", "b": "3"}, [])])
     monkeypatch.setattr(drain, "replicas", lambda: next(observations))
     assert drain.pending(drain.set_mode("paused")) == ["dispatcher replicas changed"]
 

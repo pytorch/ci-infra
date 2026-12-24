@@ -950,7 +950,8 @@ class DrainTest:
         if not self.resume_limits_restored:
             # Also establish a baseline for standalone restore-only runs.
             self.remember_refresh_nodes(self.runner_nodes())
-            self.recipe("resume-runners", timeout=210)
+            # Allow for 180s of sandbox verification plus kubeconfig and sequential ARC patches.
+            self.recipe("resume-runners", timeout=390)
             require_limits(runner_limits(self.scale_sets()), self.desired)
             self.resume_limits_restored = True
         self.verify_refresh_taints()

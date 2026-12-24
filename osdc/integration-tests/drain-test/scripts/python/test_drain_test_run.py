@@ -407,7 +407,7 @@ def test_cleanup_and_recovery_preserve_all_taints_without_waiting_for_probes(
     assert not test.draining
     assert json.dumps(nodes) == before
     assert set(test.refresh_nodes) == {"stale", "test-added"}
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
     probes.assert_not_called()
 
 
@@ -1774,7 +1774,7 @@ def test_resume_verifies_limits_and_taints(controller, monkeypatch):
     kube = Mock(return_value='{"items":[]}')
     monkeypatch.setattr(module, "kubectl", kube)
     controller.resume()
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
     assert not controller.draining
     controller.draining = True
     controller.resume_limits_restored = False
@@ -1948,7 +1948,7 @@ def test_resume_retries_only_taint_query(controller, monkeypatch, clock, state):
     assert controller.draining == (state == "missing")
     assert kube.call_count == 2
     assert clock[0] == 5
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
 
 
 @pytest.mark.parametrize("phase", ["cleanup", "run", "restore"])
@@ -1986,7 +1986,7 @@ def test_missing_taint_stops_resume_retries_but_cleans_resources(
         call(f"git/refs/heads/{controller.branch}", method="DELETE"),
     ]
     assert not controller.cleanup()  # atexit must retain the failure without resuming again.
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
     kube.assert_called_once()
 
 
@@ -2007,7 +2007,7 @@ def test_taint_query_timeout_does_not_repeat_resume_or_report_limits_recovery(co
     assert clock[0] == controller.cleanup_deadline == 220
     assert "Runner limits restored; refresh-taint verification incomplete" in caplog.text
     assert "RECOVERY REQUIRED" not in caplog.text
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
 
 
 def test_cleanup_can_finish_taint_query_after_timeout_without_resuming(controller, monkeypatch, clock):
@@ -2025,7 +2025,7 @@ def test_cleanup_can_finish_taint_query_after_timeout_without_resuming(controlle
     kube.return_value = json.dumps({"items": [node]})
     assert controller.cleanup()
     assert not controller.draining
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
 
 
 def test_startup_repairs_mixed_limits_before_creating_canary(controller, monkeypatch):

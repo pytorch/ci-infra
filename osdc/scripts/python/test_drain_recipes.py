@@ -1,9 +1,11 @@
 """Run the actual recipe bodies, replacing every external cluster operation."""
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -12,6 +14,7 @@ def recipe(name, modules="agent-sandbox", failure=""):
     text = (ROOT / "justfile").read_text().split(f"\n{name} cluster:\n", 1)[1].split("\n#", 1)[0]
     text = text.replace("{{UPSTREAM}}", str(ROOT)).replace("{{CFG}}", "config").replace("{{cluster}}", "test")
     stubs = r"""
+    [[ $FAILURE != deadline ]] || export OSDC_DRAIN_TIMEOUT_SECS=0
     just() { echo "$*" >&2; }
     uv() {
         echo "$*" >&2
@@ -27,22 +30,54 @@ def recipe(name, modules="agent-sandbox", failure=""):
     kubectl() {
         echo "$*" >&3
         case "$*" in
-            'get autoscalingrunnersets '*'-o json') echo '{"items":[{"spec":{"maxRunners":0}}]}' ;;
+            'get autoscalingrunnersets '*'-o json')
+                case "$FAILURE" in
+                    empty) echo '{"items":[]}' ;;
+                    reopened) echo '{"items":[{"spec":{"maxRunners":3}}]}' ;;
+                    *) echo '{"items":[{"spec":{"maxRunners":0}}]}' ;;
+                esac ;;
             'get autoscalingrunnersets '*) echo ars ;;
             'patch '*) [[ "$FAILURE" != patch ]] ;;
-            'get pods '*'-o json') echo '{"items":[]}' ;;
+            'get pods '*'-o json')
+                if [[ $FAILURE == newpod ]]; then echo '{"items":[{}]}'; else echo '{"items":[]}'; fi ;;
             'get pods '*) return 0 ;;
         esac
     }
     """
     return subprocess.run(
         ["bash", "-c", stubs + text],
-        env={"PATH": "/usr/bin:/bin", "MODULES": modules, "FAILURE": failure},
+        env={"PATH": os.environ["PATH"], "MODULES": modules, "FAILURE": failure},
         text=True,
         capture_output=True,
         timeout=5,
         check=False,
     )
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("deadline", "timeout exhausted before sandbox verification"),
+        ("empty", "Cannot confirm ARC is paused"),
+        ("reopened", "Cannot confirm ARC is paused"),
+        ("newpod", "Cannot confirm runner pods are gone"),
+    ],
+)
+def test_failed_verification_stops_before_taint(failure, message):
+    result = recipe("drain-runners", failure=failure)
+    assert result.returncode
+    assert message in result.stderr
+    assert "taint-nodes" not in result.stderr
+
+
+def test_workflow_uses_default_success_gate_before_taint():
+    workflow = yaml.safe_load((ROOT.parent / ".github/workflows/osdc-drain.yml").read_text())
+    steps = workflow["jobs"]["drain"]["steps"]
+    settle = next(step for step in steps if step.get("run") == "sleep 180")
+    taint = next(step for step in steps if step.get("run", "").startswith("just taint-nodes"))
+    # Status functions like !cancelled() would override the implicit success() check.
+    assert settle["if"] == "${{ inputs.run_drain_runners && inputs.run_taint_nodes }}"
+    assert taint["if"] == "${{ inputs.run_taint_nodes }}"
 
 
 def test_drain_order():
