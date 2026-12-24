@@ -17,6 +17,7 @@ from phases import (
 )
 from run import (
     CANARY_REPO,
+    CANARY_WORKFLOW_NAME,
     branch_name,
     derive_release_runner_group,
     format_duration,
@@ -560,6 +561,7 @@ class TestGenerateWorkflow:
             ecr_pull_sha="testsha",
         )
         parsed = yaml.safe_load(result)
+        assert parsed["name"] == CANARY_WORKFLOW_NAME
         assert "jobs" in parsed
         assert "test-ecr-pull" in parsed["jobs"]
 
@@ -595,12 +597,14 @@ class TestGenerateWorkflow:
         assert ("Verify runner pods cannot reach Harbor internals" in steps) is network_policy
         assert "NETWORK_POLICY" not in result
 
-    AGENT_SANDBOX_JOBS = {
-        "test-agent-sandbox",
-        "test-agent-sandbox-claude",
-        "test-agent-sandbox-pi",
-        "test-agent-sandbox-mcp",
-    }
+    AGENT_SANDBOX_JOBS = frozenset(
+        {
+            "test-agent-sandbox",
+            "test-agent-sandbox-claude",
+            "test-agent-sandbox-pi",
+            "test-agent-sandbox-mcp",
+        }
+    )
 
     @staticmethod
     def _real_template(cluster_modules):
@@ -1879,7 +1883,7 @@ class TestMain:
             patch("run.resolve_ci_docker_hash", return_value="abc"),
             patch("phases.prepare_pr", return_value=99),
             patch("phases_validation.run_parallel_validation", side_effect=KeyboardInterrupt),
-            patch("phases_validation._fetch_latest_runs", return_value=[]),
+            patch("phases_validation._fetch_latest_runs", return_value=[]) as mock_fetch,
             patch("phases_validation._collect_run_details", return_value=[]),
             patch("phases_validation.print_report", return_value=False) as mock_report,
             patch("phases_validation.close_pr") as mock_close,
@@ -1889,8 +1893,8 @@ class TestMain:
 
         assert exc_info.value.code == 1
         mock_report.assert_called_once()
-        # interrupted flag should be set
-        assert mock_report.call_args[1].get("interrupted") is True or mock_report.call_args[0][-1] is True  # positional
+        assert mock_fetch.call_args.kwargs["workflow_name"] == CANARY_WORKFLOW_NAME
+        assert mock_report.call_args.kwargs["interrupted"] is True
         mock_close.assert_called_once()
 
     @patch("run.parse_args")
@@ -1922,7 +1926,7 @@ class TestMain:
             patch("run.resolve_ci_docker_hash", return_value="abc"),
             patch("phases.prepare_pr", return_value=99),
             patch("phases_validation.run_parallel_validation", return_value={}),
-            patch("phases_validation.wait_for_workflows", return_value=[]),
+            patch("phases_validation.wait_for_workflows", return_value=[]) as mock_wait,
             patch("phases_validation.print_report", return_value=True),
             patch("phases_validation.close_pr") as mock_close,
             pytest.raises(SystemExit) as exc_info,
@@ -1930,6 +1934,7 @@ class TestMain:
             main()
 
         assert exc_info.value.code == 0
+        assert mock_wait.call_args.kwargs["workflow_name"] == CANARY_WORKFLOW_NAME
         mock_close.assert_not_called()
 
     @patch("run.parse_args")
