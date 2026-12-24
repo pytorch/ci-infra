@@ -345,6 +345,16 @@ GIT_PROXY_CONFIG_HASH_BEFORE=$(git_proxy_config_hash || true)
 
 # --- The agent-sandbox controller, before anything that uses its CRDs ---
 echo "[agent-sandbox] Applying the agent-sandbox controller..."
+# Bootstrap only. Applying a default on every deploy would reopen a drained cluster.
+kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/base/namespace.yaml"
+drain=$(kubectl -n "$NAMESPACE" get configmap sandbox-drain --ignore-not-found -o name)
+if [[ -z "$drain" ]]; then
+  # shellcheck source=../../scripts/sandbox-bootstrap.sh
+  source "$UPSTREAM_ROOT/scripts/sandbox-bootstrap.sh"
+  require_sandbox_bootstrap
+  kubectl -n "$NAMESPACE" create configmap sandbox-drain --from-literal=state=normal:initial
+fi
+
 kubectl_apply_if_changed -k "$MODULE_DIR/kubernetes/controller/"
 kubectl wait --for=condition=Established --timeout=2m \
   crd/sandboxes.agents.x-k8s.io \

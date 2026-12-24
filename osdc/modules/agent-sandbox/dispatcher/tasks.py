@@ -215,6 +215,43 @@ def _finish(task_id: str, record: dict, hold: bool = False) -> None:
         }
 
 
+def _drain_state() -> tuple[str, str]:
+    """One projected file so mode and generation always come from the same update."""
+    path = os.environ.get("SANDBOX_DRAIN_FILE")
+    if path is None:  # standalone dispatcher without the Kubernetes volume
+        return "normal", "standalone"
+    try:
+        with open(path, encoding="utf-8") as f:
+            mode, _, generation = f.read().partition(":")
+        if mode in ("paused", "resuming", "normal") and generation.isalnum():
+            return mode, generation
+    except (OSError, UnicodeError):
+        pass
+    return "invalid", ""
+
+
+def check_drain_mount() -> None:
+    """Don't start a replacement replica on a stale projection during maintenance."""
+    if "SANDBOX_DRAIN_FILE" in os.environ:
+        current = kube.api_request("GET", f"/api/v1/namespaces/{kube.NAMESPACE}/configmaps/sandbox-drain")
+        mode, generation = _drain_state()
+        if not generation or current["data"]["state"] != f"{mode}:{generation}":
+            raise RuntimeError("sandbox drain volume is invalid or out of date")
+
+
+def health() -> dict:
+    # A pause acknowledgment must include every slot reserved before the pause.
+    with _TASKS_LOCK:
+        mode, generation = _drain_state()
+        return {
+            "status": "error" if mode == "invalid" else "ok",
+            "capacity": MAX_CONCURRENT_TASKS if mode in ("normal", "resuming") else 0,
+            "in_flight": _running_locked(),
+            "draining": mode == "paused",
+            "generation": generation,
+        }
+
+
 def slots_in_use() -> int:
     with _TASKS_LOCK:
         return _running_locked()
@@ -246,7 +283,7 @@ def start_task(owner: str) -> str | None:
     now = time.monotonic()
     with _TASKS_LOCK:
         _prune_locked(now)
-        if _running_locked() >= MAX_CONCURRENT_TASKS:
+        if _drain_state()[0] not in ("normal", "resuming") or _running_locked() >= MAX_CONCURRENT_TASKS:
             return None
         # Retried rather than assumed unique. 12 hex characters is 48 bits, which makes a
         # collision vanishingly unlikely — but now that entries carry an owner, a reused

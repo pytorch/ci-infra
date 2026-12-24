@@ -746,6 +746,48 @@ class TestHTTPSurface:
         assert body["in_flight"] == 0
         assert body["capacity"] == tasks.MAX_CONCURRENT_TASKS
 
+    def test_pause_preserves_admitted_work(self, server, monkeypatch, tmp_path):
+        state = tmp_path / "state"
+        monkeypatch.setenv("SANDBOX_DRAIN_FILE", str(state))
+        state.write_text("normal:initial")
+        tasks._TASKS.clear()
+        task_id = tasks.start_task("owner")
+        assert task_id
+        state.write_text("paused:cutover")
+        assert _get(f"{server}/healthz") == {
+            "status": "ok",
+            "capacity": 0,
+            "in_flight": 1,
+            "draining": True,
+            "generation": "cutover",
+        }
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"{server}/run", {"task": "hello"})
+        assert exc.value.code == 429
+        assert exc.value.headers["Retry-After"]
+        assert list(tasks._TASKS) == [task_id]
+        tasks.abandon(task_id)
+        for invalid in ("", "normal:", "unknown:one"):
+            state.write_text(invalid)
+            assert tasks.start_task("owner") is None
+        state.unlink()
+        assert tasks.start_task("owner") is None
+        for mode in ("resuming", "normal"):
+            state.write_text(f"{mode}:resumed")
+            assert _get(f"{server}/healthz")["capacity"] == tasks.MAX_CONCURRENT_TASKS
+            assert tasks.start_task("owner")
+            tasks._TASKS.clear()
+
+    def test_check_drain_mount(self, monkeypatch, tmp_path):
+        state = tmp_path / "state"
+        monkeypatch.setenv("SANDBOX_DRAIN_FILE", str(state))
+        monkeypatch.setattr(kube, "api_request", lambda *_: {"data": {"state": "paused:b"}})
+        state.write_text("normal:a")
+        with pytest.raises(RuntimeError, match="drain"):
+            tasks.check_drain_mount()
+        state.write_text("paused:b")
+        tasks.check_drain_mount()
+
     def test_healthz_counts_a_running_task(self, server):
         tasks._TASKS.clear()
         tasks.start_task("unauthenticated")

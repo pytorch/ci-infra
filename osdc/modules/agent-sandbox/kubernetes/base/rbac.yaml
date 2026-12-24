@@ -30,6 +30,11 @@ metadata:
 # symmetry. No `list` — it only ever addresses the claim it created, by name. No `watch`
 # anywhere — it polls.
 rules:
+  # Check the projected maintenance state once before serving requests.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sandbox-drain"]
+    verbs: ["get"]
   # POST .../sandboxclaims, GET and DELETE .../sandboxclaims/sandbox-task-<id>
   - apiGroups: ["extensions.agents.x-k8s.io"]
     resources: ["sandboxclaims"]
