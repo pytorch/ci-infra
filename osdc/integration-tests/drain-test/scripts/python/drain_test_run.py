@@ -63,8 +63,9 @@ WORKFLOW_NAME_PREFIX = "OSDC Drain Test "
 UPSTREAM = Path(__file__).resolve().parents[4]
 RUN_TIMEOUT = 75 * 60
 DRAIN_PHASE_TIMEOUT = 15 * 60
-CLEANUP_TIMEOUT = 10 * 60
-RESTORE_TIMEOUT = 10 * 60
+# Two 390s resumes plus node, limit and taint checks. Restore-only also prepares kubeconfig and the limit map.
+CLEANUP_TIMEOUT = 18 * 60
+RESTORE_TIMEOUT = 20 * 60
 # Total budget for confirming held jobs are queued and the cluster is drained.
 OBSERVE_TIMEOUT = 120
 # Listener metrics scrape uses a bounded wait even when no controller deadline

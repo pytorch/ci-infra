@@ -2846,8 +2846,8 @@ def test_positive_and_cli_defaults(monkeypatch):
     assert args.start_timeout == args.finish_timeout == 1800
     assert args.drain_timeout == 300
     assert args.run_timeout == 4500
-    assert args.cleanup_timeout == 600
-    assert args.restore_timeout == 600
+    assert args.cleanup_timeout == 1080
+    assert args.restore_timeout == 1200
     assert module.OBSERVE_TIMEOUT == 120
     assert not args.defer_recovery
     assert args.root_dir == module.UPSTREAM
@@ -3408,7 +3408,7 @@ def test_cleanup_and_atexit_share_deadline(controller, monkeypatch, clock, caplo
 
 
 def test_restore_only_three_slow_attempts_share_total_budget(controller, monkeypatch, clock, controller_runtime):
-    controller.args.restore_timeout = 900  # Explicit larger budget to exercise all three slow attempts.
+    controller.args.restore_timeout = 900  # Exercise the attempt cap before this shorter deadline.
     timeouts = []
     proc = Mock(returncode=0)
 
@@ -3794,7 +3794,16 @@ def test_ci_timeouts_bound_controller_and_recovery(monkeypatch):
     assert ci.run_timeout > ci.start_timeout + ci.finish_timeout
     assert ci.drain_timeout < module.DRAIN_PHASE_TIMEOUT < ci.run_timeout
     assert test["timeout-minutes"] * 60 >= ci.run_timeout + ci.cleanup_timeout + 300
-    assert job["timeout-minutes"] > test["timeout-minutes"] + restore["timeout-minutes"]
+    # Two node snapshots, a timed-out resume, a full retry, limit and taint verification.
+    recovery = 2 * (30 + 390) + 30 + 120
+    assert ci.cleanup_timeout > recovery
+    assert defaults.restore_timeout > 2 * 90 + recovery  # kubeconfig and runner map
+    assert f"--restore-timeout {defaults.restore_timeout}" in restore["run"]
+    assert restore["timeout-minutes"] * 60 >= defaults.restore_timeout + 60
+    steps = test["timeout-minutes"] + restore["timeout-minutes"]
+    assert job["timeout-minutes"] >= steps + 15
+    aws = next(step for step in job["steps"] if step.get("id") == "aws")
+    assert aws["with"]["role-duration-seconds"] > steps * 60
 
 
 def test_workflow_cancellation_stops_test_and_attempts_recovery_under_lock():
@@ -3813,8 +3822,6 @@ def test_workflow_cancellation_stops_test_and_attempts_recovery_under_lock():
     restore = next(step for step in steps if step.get("id") == "restore")
     assert "always()" in restore["if"]
     assert "cancelled()" not in restore["if"]
-    assert restore["timeout-minutes"] == 11
-    assert "--restore-timeout 600" in restore["run"]
     assert '[[ -f "$RECOVERY_FILE" ]]' in restore["run"]
     test = next(step for step in steps if step.get("id") == "drain")
     assert "--defer-recovery" in test["run"]

@@ -149,7 +149,8 @@ jobs:
     if: ${{ inputs.cluster == 'meta-staging-aws-ue1' && !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
-    timeout-minutes: 120
+    # Allow 16 min for setup outside the 98 + 21 min steps covered by the 2h AWS session.
+    timeout-minutes: 135
     defaults:
       run:
         working-directory: osdc
@@ -173,11 +174,11 @@ jobs:
       - name: Run drain/undrain test
         id: drain
         if: ${{ success() && !cancelled() }}
-        # Controller: 75 min main flow + 10 min cleanup + 5 min margin.
-        timeout-minutes: 90
+        # Controller: 75 min main flow + 18 min cleanup + 5 min margin.
+        timeout-minutes: 98
         run: >-
           just drain-test "$CLUSTER"
-          --defer-recovery --run-timeout 4500 --cleanup-timeout 600
+          --defer-recovery --run-timeout 4500 --cleanup-timeout 1080
           --start-timeout 1800 --finish-timeout 1800 --drain-timeout 300
           --recovery-file "$RECOVERY_FILE"
         env:
@@ -189,11 +190,11 @@ jobs:
       - name: Resume and verify cluster runners
         id: restore
         if: ${{ always() && steps.aws.outcome == 'success' }}
-        # Ten-minute controller budget plus startup margin; cancellation can cut this short.
-        timeout-minutes: 11
+        # 20 min for preparation, resume, retry and verification plus 1 min for startup.
+        timeout-minutes: 21
         run: |
           if [[ -f "$RECOVERY_FILE" ]]; then
-            just drain-test "$CLUSTER" --restore-only --restore-timeout 600 \
+            just drain-test "$CLUSTER" --restore-only --restore-timeout 1200 \
               --recovery-file "$RECOVERY_FILE"
           fi
         env:
