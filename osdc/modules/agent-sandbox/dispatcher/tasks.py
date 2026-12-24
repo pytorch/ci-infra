@@ -223,7 +223,7 @@ def _drain_state() -> tuple[str, str]:
     try:
         with open(path, encoding="utf-8") as f:
             mode, _, generation = f.read().partition(":")
-        if mode in ("paused", "normal") and generation.isalnum():
+        if mode in ("paused", "resuming", "normal") and generation.isalnum():
             return mode, generation
     except (OSError, UnicodeError):
         pass
@@ -245,7 +245,7 @@ def health() -> dict:
         mode, generation = _drain_state()
         return {
             "status": "error" if mode == "invalid" else "ok",
-            "capacity": MAX_CONCURRENT_TASKS if mode == "normal" else 0,
+            "capacity": MAX_CONCURRENT_TASKS if mode in ("normal", "resuming") else 0,
             "in_flight": _running_locked(),
             "draining": mode == "paused",
             "generation": generation,
@@ -283,7 +283,7 @@ def start_task(owner: str) -> str | None:
     now = time.monotonic()
     with _TASKS_LOCK:
         _prune_locked(now)
-        if _drain_state()[0] != "normal" or _running_locked() >= MAX_CONCURRENT_TASKS:
+        if _drain_state()[0] not in ("normal", "resuming") or _running_locked() >= MAX_CONCURRENT_TASKS:
             return None
         # Retried rather than assumed unique. 12 hex characters is 48 bits, which makes a
         # collision vanishingly unlikely — but now that entries carry an owner, a reused

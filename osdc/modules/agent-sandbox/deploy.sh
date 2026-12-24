@@ -349,6 +349,9 @@ echo "[agent-sandbox] Applying the agent-sandbox controller..."
 kubectl_apply_if_changed -f "$MODULE_DIR/kubernetes/base/namespace.yaml"
 drain=$(kubectl -n "$NAMESPACE" get configmap sandbox-drain --ignore-not-found -o name)
 if [[ -z "$drain" ]]; then
+  # shellcheck source=../../scripts/sandbox-bootstrap.sh
+  source "$UPSTREAM_ROOT/scripts/sandbox-bootstrap.sh"
+  require_sandbox_bootstrap
   kubectl -n "$NAMESPACE" create configmap sandbox-drain --from-literal=state=normal:initial
 fi
 

@@ -764,10 +764,11 @@ class TestHTTPSurface:
             assert tasks.start_task("owner") is None
         state.unlink()
         assert tasks.start_task("owner") is None
-        state.write_text("normal:resumed")
-        assert _get(f"{server}/healthz")["capacity"] == tasks.MAX_CONCURRENT_TASKS
-        assert tasks.start_task("owner")
-        tasks._TASKS.clear()
+        for mode in ("resuming", "normal"):
+            state.write_text(f"{mode}:resumed")
+            assert _get(f"{server}/healthz")["capacity"] == tasks.MAX_CONCURRENT_TASKS
+            assert tasks.start_task("owner")
+            tasks._TASKS.clear()
 
     def test_check_drain_mount(self, monkeypatch, tmp_path):
         state = tmp_path / "state"
