@@ -23,17 +23,33 @@ def kubectl(*args):
     return json.loads(subprocess.check_output(["kubectl", "-n", "ai-sandbox", *args, *output], timeout=15))
 
 
-def set_mode(mode: str) -> str:
-    cm = kubectl("get", "configmap", "sandbox-drain")
-    current = cm["data"]["state"]
-    previous, _, generation = current.partition(":")
-    if previous == mode and generation.isalnum():
-        return current
-    state = f"{mode}:{uuid.uuid4().hex}"
+def patch_state(cm: dict, state: str) -> None:
     # Reject a concurrent operator's update instead of silently undoing it.
     patch = {"metadata": {"resourceVersion": cm["metadata"]["resourceVersion"]}, "data": {"state": state}}
     kubectl("patch", "configmap", "sandbox-drain", "--type=merge", "-p", json.dumps(patch))
+
+
+def set_mode(mode: str) -> str:
+    cm = kubectl("get", "configmap", "sandbox-drain")
+    current = (cm.get("data") or {}).get("state", "")
+    previous, _, generation = current.partition(":")
+    # Don't cycle healthy staging deployments through a new generation on every deploy.
+    if generation.isalnum() and (previous == mode or (mode == "resuming" and previous == "normal")):
+        return current
+    state = f"{mode}:{uuid.uuid4().hex}"
+    patch_state(cm, state)
     return state
+
+
+def resume(timeout: int) -> None:
+    state = set_mode("resuming")
+    wait(state, timeout)
+    if state.startswith("resuming:"):
+        # Only release the Helm override for the exact generation we verified.
+        cm = kubectl("get", "configmap", "sandbox-drain")
+        if (cm.get("data") or {}).get("state") != state:
+            raise RuntimeError("sandbox drain state changed before restoring ARC")
+        patch_state(cm, state.replace("resuming:", "normal:", 1))
 
 
 def replicas() -> tuple[dict[str, str], list[str]]:
@@ -83,7 +99,7 @@ def pending(state: str) -> list[str]:
                 "Succeeded",
             ):
                 blockers.append(pod["metadata"]["name"])
-    if kubectl("get", "configmap", "sandbox-drain")["data"]["state"] != state:
+    if (kubectl("get", "configmap", "sandbox-drain").get("data") or {}).get("state") != state:
         raise RuntimeError("sandbox drain state changed during verification")
     if not blockers and replicas() != (pods, waiting):
         blockers.append("dispatcher replicas changed")
@@ -116,7 +132,7 @@ def main(argv=None) -> None:
     if args.action == "pause":
         print(set_mode("paused"))  # recipe passes this generation back after the ARC wait
     elif args.action == "resume":
-        wait(set_mode("normal"), args.timeout)
+        resume(args.timeout)
     elif args.state and args.state.startswith("paused:"):
         wait(args.state, args.timeout)
     else:

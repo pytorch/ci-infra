@@ -80,6 +80,42 @@ def test_never_reports_idle_with_blocker(cluster, blocker):
     assert drain.pending(drain.set_mode("paused"))
 
 
+def test_failed_resume_preserves_helm_guard_until_retry(cluster):
+    cluster["state"] = "paused:before"
+    with pytest.raises(SystemExit, match="Timed out"):
+        drain.resume(0)
+    state = cluster["state"]
+    assert state.startswith("resuming:")
+    assert cluster["writes"] == 1
+    drain.resume(30)
+    assert cluster["state"] == state.replace("resuming:", "normal:")
+    drain.resume(30)
+    assert cluster["writes"] == 2
+
+
+def test_new_pause_during_resume_is_not_overwritten(cluster, monkeypatch):
+    cluster["state"] = "paused:before"
+    monkeypatch.setattr(drain, "wait", lambda *_: cluster.update(state="paused:other"))
+    with pytest.raises(RuntimeError, match="changed"):
+        drain.resume(30)
+    assert cluster["state"] == "paused:other"
+
+
+@pytest.mark.parametrize("data", [{}, {"data": {"other": "value"}}])
+@pytest.mark.parametrize("mode", ["paused", "resuming"])
+def test_repair_missing_state(data, mode, monkeypatch):
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return {**data, "metadata": {"resourceVersion": "17"}}
+
+    monkeypatch.setattr(drain, "kubectl", fake)
+    state = drain.set_mode(mode)
+    assert state.startswith(f"{mode}:")
+    assert json.loads(calls[-1][-1]) == {"metadata": {"resourceVersion": "17"}, "data": {"state": state}}
+
+
 def test_cli(cluster, capsys, monkeypatch):
     drain.main(["pause"])
     state = capsys.readouterr().out.strip()

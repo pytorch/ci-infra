@@ -13,8 +13,11 @@ ROOT = Path(__file__).resolve().parents[2]
 def recipe(name, modules="agent-sandbox", failure=""):
     text = (ROOT / "justfile").read_text().split(f"\n{name} cluster:\n", 1)[1].split("\n#", 1)[0]
     text = text.replace("{{UPSTREAM}}", str(ROOT)).replace("{{CFG}}", "config").replace("{{cluster}}", "test")
+    if failure == "slowpatch":
+        text = text.replace("DRAINED=$((DRAINED + 1))", "SECONDS=120; DRAINED=$((DRAINED + 1))")
     stubs = r"""
     [[ $FAILURE != deadline ]] || export OSDC_DRAIN_TIMEOUT_SECS=0
+    [[ $FAILURE != slowpatch ]] || export OSDC_DRAIN_TIMEOUT_SECS=60
     just() { echo "$*" >&2; }
     uv() {
         echo "$*" >&2
@@ -68,6 +71,12 @@ def test_failed_verification_stops_before_taint(failure, message):
     assert result.returncode
     assert message in result.stderr
     assert "taint-nodes" not in result.stderr
+
+
+def test_wait_budget_starts_after_patching_arc():
+    result = recipe("drain-runners", failure="slowpatch")
+    assert result.returncode == 0, result.stderr
+    assert "sandbox_drain.py wait" in result.stderr
 
 
 def test_workflow_uses_default_success_gate_before_taint():

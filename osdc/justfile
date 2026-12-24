@@ -1003,7 +1003,6 @@ drain-runners cluster:
     MODULES=$(uv run {{CFG}} "$CLUSTER" enabled-modules)
     SANDBOX_STATE=""
     DRAIN_TIMEOUT="${OSDC_DRAIN_TIMEOUT_SECS:-3600}"
-    SECONDS=0
     if [[ " $MODULES " == *" agent-sandbox "* ]]; then
         echo "Closing sandbox admission before waiting for runners..."
         SANDBOX_STATE=$(uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" pause)
@@ -1042,6 +1041,8 @@ drain-runners cluster:
     fi
     DRAIN_INTERVAL=30
     echo "Waiting for in-flight runner pods to drain (timeout: ${DRAIN_TIMEOUT}s)..."
+    # Share the wait budget between ARC and sandbox, excluding sequential fleet patches.
+    SECONDS=0
     DRAIN_DEADLINE=$DRAIN_TIMEOUT
     REMAINING=$(kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
     while [ "$REMAINING" -gt 0 ] && [ "$SECONDS" -lt "$DRAIN_DEADLINE" ]; do
