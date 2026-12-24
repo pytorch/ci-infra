@@ -497,6 +497,8 @@ locals {
         # until there is a second instance to partition.
         { key = "cr3", id = "cr-0ff6b4e00366a231d", instance_count = 1 }, # B200 reservation us-east-2b (full 8-GPU node)
         { key = "cr4", id = "cr-0ff6b4e00366a231d", instance_count = 0, mig_profile = "b200-6full-2mig-balanced" }, # B200 reservation us-east-2b (MIG node, auto-labeled)
+        # Takes over from cr3 when cr-0ff6b4e00366a231d ends; the ASG retries until the block goes active.
+        { key = "cr5", id = "cr-070951eb61b1897c5", instance_count = 1 }, # B200 capacity block us-east-2c (2026-12-24 -> 2027-01-14, 1 instance)
       ]
       # T4 and L4 don't have capacity reservations - managed via supported_gpu_types fallback
     }
@@ -574,7 +576,8 @@ locals {
       "cr-0122dff5e01d566dc" = "secondary" # us-east-2b
       "cr-08e7fee0b8dc3de5e" = "secondary" # us-east-2b
       "cr-0f5f6bb30a8fe3c68" = "secondary" # us-east-2b (expired 2026-09-01 - kept to prevent ASG destroy)
-      "cr-0ff6b4e00366a231d" = "secondary" # us-east-2b (capacity block 2026-09-10 -> 2026-11-05, 1 instance)
+      "cr-0ff6b4e00366a231d" = "secondary" # us-east-2b (capacity block 2026-09-10 -> 2026-12-24, 1 instance)
+      "cr-070951eb61b1897c5" = "tertiary"  # us-east-2c (capacity block 2026-12-24 -> 2027-01-14, 1 instance)
       # H200 capacity reservations
       "cr-0f6d0766f5d3339e6" = "tertiary" # us-east-2c (may be expired - kept to prevent ASG destroy)
       "cr-06c9c978dea756a26" = "tertiary"  # us-east-2c
