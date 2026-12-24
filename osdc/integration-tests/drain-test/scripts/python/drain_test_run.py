@@ -363,6 +363,7 @@ class DrainTest:
         self.last_unassigned_held_jobs: tuple[list[int], float] | None = None
         self.drain: subprocess.Popen | None = None
         self.desired: dict[str, int] = {}
+        self.sandbox_enabled = False
         self.probe_ids: dict[str, set[int]] = {}
         self.cleanup_deadline: float | None = None
         self.deadline: float | None = None
@@ -539,6 +540,7 @@ class DrainTest:
         cfg = load_cluster_config(self.args.root_dir / "clusters.yaml", self.cluster)
         self.group = configured_runner_group(cfg)
         self.probe_label = configured_probe_label(cfg, self.cluster)
+        self.sandbox_enabled = "agent-sandbox" in (cfg["cluster"].get("modules") or [])
         self.wait_for("kubeconfig available", lambda: self.recipe("kubeconfig", timeout=90) or True, 90, poll=5)
         script = self.args.upstream_dir / "modules/arc-runners/scripts/python/runner_max_map.py"
         parsed = safe_json_loads(
@@ -1018,6 +1020,18 @@ class DrainTest:
 
         self._reclaim(canary_runs, pulls)
 
+    def startup_needs_resume(self, actual: dict[str, int]) -> bool:
+        if actual != self.desired:
+            log.warning("Restoring initial runner limits: actual=%s, expected=%s", actual, self.desired)
+            return True
+        # Drain pauses sandbox admission before patching the first ARC limit.
+        if self.sandbox_enabled:
+            state = self.kube("get", "configmap", "sandbox-drain", "-n", "ai-sandbox", "-o", "jsonpath={.data.state}")
+            if not re.fullmatch(r"normal:[A-Za-z0-9]+", state):
+                log.warning("Restoring initial sandbox admission: sandbox-drain state=%r", state)
+                return True
+        return False
+
     def run(self) -> None:
         self.prepare()
         self.cleanup_stale_canary()
@@ -1029,10 +1043,8 @@ class DrainTest:
             return True
 
         self.wait_for("initial runner scale sets available", read_initial_scale_sets, self.args.drain_timeout)
-        actual = runner_limits(items)
         drain_owner = None
-        if actual != self.desired:
-            log.warning("Restoring initial runner limits: actual=%s, expected=%s", actual, self.desired)
+        if self.startup_needs_resume(runner_limits(items)):
             # Persist intent before repair so failed/cancelled CI startup can hand off recovery too.
             drain_owner = self.record_recovery()
             self.draining = True

@@ -2028,6 +2028,66 @@ def test_cleanup_can_finish_taint_query_after_timeout_without_resuming(controlle
     recipe.assert_called_once_with("resume-runners", timeout=390)
 
 
+@pytest.mark.parametrize(
+    ("modules", "state", "repair"),
+    [
+        (["nodepools-agent-sandbox"], None, False),
+        (["agent-sandbox"], "normal:initial", False),
+        (["agent-sandbox"], "normal:Ab12", False),
+        (["agent-sandbox"], "paused:abc", True),
+        (["agent-sandbox"], "resuming:abc", True),
+        (["agent-sandbox"], "", True),
+        (["agent-sandbox"], "normal:", True),
+        (["agent-sandbox"], "normal:bad-id", True),
+        (["agent-sandbox"], "normal:abc:extra", True),
+        (["agent-sandbox"], "normal:abc\n", True),
+    ],
+)
+def test_startup_checks_sandbox_with_matching_limits(controller, monkeypatch, modules, state, repair):
+    path = controller.args.root_dir / "clusters.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["clusters"][CLUSTER]["modules"] = ["arc-runners", *modules]
+    path.write_text(yaml.safe_dump(config))
+    monkeypatch.setattr(module, "command", Mock(return_value=Mock(stdout='{"cpu":8}')))
+    monkeypatch.setattr(controller, "scale_sets", lambda: ars())
+    monkeypatch.setattr(controller, "check_probe", Mock(return_value="cpu"))
+    monkeypatch.setattr(controller, "capacities", lambda: {"cpu": 8})
+    monkeypatch.setattr(controller, "runner_nodes", list)
+    kube = Mock(return_value=state)
+    monkeypatch.setattr(controller, "kube", kube)
+    events = Mock()
+    monkeypatch.setattr(controller, "record_recovery", events.record)
+    monkeypatch.setattr(controller, "recipe", events.recipe)
+    monkeypatch.setattr(controller, "create_pr", events.create)
+    events.create.side_effect = RuntimeError("stop at canary")
+
+    with pytest.raises(RuntimeError, match="stop at canary"):
+        controller.run()
+    if state is None:
+        kube.assert_not_called()
+    else:
+        kube.assert_called_once_with(
+            "get", "configmap", "sandbox-drain", "-n", "ai-sandbox", "-o", "jsonpath={.data.state}"
+        )
+    expected = [call.recipe("kubeconfig", timeout=90)]
+    if repair:
+        expected.extend([call.record(), call.recipe("resume-runners", timeout=390)])
+    assert events.mock_calls == [*expected, call.create()]
+
+
+def test_startup_sandbox_read_failure_stops_before_repair_or_canary(controller, monkeypatch):
+    controller.sandbox_enabled = True
+    monkeypatch.setattr(controller, "prepare", Mock())
+    monkeypatch.setattr(controller, "scale_sets", lambda: ars())
+    monkeypatch.setattr(controller, "kube", Mock(side_effect=subprocess.CalledProcessError(1, "kubectl")))
+    monkeypatch.setattr(controller, "record_recovery", Mock())
+    monkeypatch.setattr(controller, "create_pr", Mock())
+    with pytest.raises(subprocess.CalledProcessError):
+        controller.run()
+    controller.record_recovery.assert_not_called()
+    controller.create_pr.assert_not_called()
+
+
 def test_startup_repairs_mixed_limits_before_creating_canary(controller, monkeypatch):
     controller.desired = {"cpu": 8, "gpu": 4, "excluded": 0}
     items = [
@@ -2064,7 +2124,7 @@ def test_startup_repairs_mixed_limits_before_creating_canary(controller, monkeyp
     assert events == ["restore", "canary"]
 
 
-@pytest.mark.parametrize("failure", ["command", "unchanged", "missing", "unexpected"])
+@pytest.mark.parametrize("failure", ["command", "sandbox", "unchanged", "missing", "unexpected"])
 @pytest.mark.parametrize("defer", [False, True])
 def test_startup_repair_failure_recovers_without_creating_canary(
     controller, monkeypatch, tmp_path, controller_runtime, failure, defer
@@ -2077,7 +2137,11 @@ def test_startup_repair_failure_recovers_without_creating_canary(
     controller.defer_recovery = defer
     monkeypatch.setattr(controller, "prepare", Mock())
     items = ars(0)
-    if failure == "missing":
+    if failure == "sandbox":
+        items = ars(8)
+        controller.sandbox_enabled = True
+        monkeypatch.setattr(controller, "kube", Mock(return_value="paused:abc"))
+    elif failure == "missing":
         controller.desired["missing"] = 4
     elif failure == "unexpected":
         items.append({"metadata": {"name": "unexpected"}, "spec": {"maxRunners": 0}})
@@ -2091,13 +2155,13 @@ def test_startup_repair_failure_recovers_without_creating_canary(
         assert name == "resume-runners"
         assert controller.recovery_file.exists()
         calls.append(name)
-        if len(calls) == 1 and failure == "command":
+        if len(calls) == 1 and failure in {"command", "sandbox"}:
             raise subprocess.SubprocessError("repair failed")
         if len(calls) > 1 or failure != "unchanged":
             items[0]["spec"]["maxRunners"] = 8
 
     monkeypatch.setattr(controller, "recipe", recipe)
-    error = subprocess.SubprocessError if failure == "command" else ValueError
+    error = subprocess.SubprocessError if failure in {"command", "sandbox"} else ValueError
     with pytest.raises(error):
         module.run_controller(controller)
     create.assert_not_called()
