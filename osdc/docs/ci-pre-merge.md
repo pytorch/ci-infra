@@ -13,6 +13,8 @@ The workflow is defined in `.github/workflows/osdc-pre-merge.yml` and triggers o
 3. `slow-tests` — calls reusable `_osdc-slow-tests.yml` (load-test → compactor + janitor → drain-test). Runs after `deploy-fast` succeeds. Informational only. Drain/undrain waits for both compactor and janitor, because it changes runner limits cluster-wide.
 4. `pre-merge-ok` — marker job that always runs and reports SUCCESS when the gate is satisfied.
 
+The live integration test in `deploy-fast` requires at least one canary workflow run and at least one job per run. Every run and job must complete successfully. If polling times out, partial results with unfinished runs or jobs fail the check. `--dry-run` exits before polling and reporting.
+
 Dependency chain:
 
 ```

@@ -360,17 +360,26 @@ def print_report(
     if workflow_results:
         print("  PR Workflow Jobs:")
         for run in workflow_results:
-            for job in run.get("jobs", []):
+            run_id = run.get("run_id", "unknown")
+            status = run.get("status", "unknown")
+            conclusion = run.get("conclusion") or "in_progress"
+            if status != "completed" or conclusion != "success":
+                print(f"    \u2717 Run {run_id}: {status} ({conclusion})")
+                overall_pass = False
+            jobs = run.get("jobs") or []
+            if not jobs:
+                print(f"    \u2717 Run {run_id}: no jobs reported")
+                overall_pass = False
+            for job in jobs:
                 name = job.get("name", "unknown")
+                status = job.get("status", "unknown")
                 conclusion = job.get("conclusion") or "in_progress"
-                if conclusion == "success":
+                if status == "completed" and conclusion == "success":
                     icon = "\u2713"
-                elif conclusion == "in_progress":
-                    icon = "\u2026"
                 else:
                     icon = "\u2717"
                     overall_pass = False
-                print(f"    {icon} {name:30s} {conclusion}")
+                print(f"    {icon} {name:30s} {status} ({conclusion})")
             if run.get("failure_log"):
                 print(f"    --- Failure log (run {run['run_id']}) ---")
                 for line in run["failure_log"].split("\n")[:20]:
@@ -378,7 +387,8 @@ def print_report(
                 print("    ---")
         print()
     else:
-        print("  PR Workflow Jobs: N/A (dry run or no runs)")
+        print("  PR Workflow Jobs: \u2717 No workflow runs found")
+        overall_pass = False
         print()
 
     # Validation results (with output on failure)

@@ -45,17 +45,18 @@ class TestPrintReport:
         from phases_validation import print_report
 
         self.print_report = print_report
+        self.successful_run = {
+            "run_id": 1,
+            "status": "completed",
+            "conclusion": "success",
+            "jobs": [
+                {"name": "test-cpu", "status": "completed", "conclusion": "success"},
+                {"name": "test-gpu", "status": "completed", "conclusion": "success"},
+            ],
+        }
 
     def test_all_pass(self, capsys):
-        workflow_results = [
-            {
-                "run_id": 1,
-                "jobs": [
-                    {"name": "test-cpu", "conclusion": "success"},
-                    {"name": "test-gpu", "conclusion": "success"},
-                ],
-            },
-        ]
+        workflow_results = [self.successful_run]
         validation = {
             "smoke": {"status": "passed"},
             "compactor": {"status": "passed"},
@@ -68,27 +69,30 @@ class TestPrintReport:
         assert "PASSED" in out
         assert "FAILED" not in out
 
-    def test_workflow_failure_sets_overall_fail(self, capsys):
-        workflow_results = [
-            {
-                "run_id": 1,
-                "jobs": [
-                    {"name": "test-cpu", "conclusion": "success"},
-                    {"name": "test-gpu", "conclusion": "failure"},
-                ],
-            },
-        ]
-        validation = {
-            "smoke": {"status": "passed"},
-            "compactor": {"status": "passed"},
-        }
+    def test_no_workflow_runs_fails(self, capsys):
+        validation = {"smoke": {"status": "skipped"}, "compactor": {"status": "skipped"}}
+        assert self.print_report("x", "x", [], validation) is False
+        assert "No workflow runs found" in capsys.readouterr().out
 
-        result = self.print_report("meta-staging-aws-ue1", "meta-staging-aws-ue1", workflow_results, validation)
+    @pytest.mark.parametrize("details", [{}, {"jobs": []}, {"jobs": None}])
+    def test_run_without_jobs_fails(self, details, capsys):
+        validation = {"smoke": {"status": "passed"}, "compactor": {"status": "passed"}}
+        empty_run = {"run_id": 2, "status": "completed", "conclusion": "success", **details}
+        assert self.print_report("x", "x", [self.successful_run, empty_run], validation) is False
+        assert "Run 2: no jobs reported" in capsys.readouterr().out
 
-        assert result is False
+    @pytest.mark.parametrize(
+        ("status", "conclusion"),
+        [("in_progress", None), ("queued", "success"), ("completed", "cancelled"), ("completed", None)],
+    )
+    def test_unsuccessful_run_fails_even_with_passing_jobs(self, status, conclusion, capsys):
+        validation = {"smoke": {"status": "passed"}, "compactor": {"status": "passed"}}
+        run = {**self.successful_run, "status": status, "conclusion": conclusion}
+        assert self.print_report("x", "x", [run], validation) is False
+        assert "Overall: FAILED" in capsys.readouterr().out
 
     def test_validation_failure_sets_overall_fail(self, capsys):
-        workflow_results = []
+        workflow_results = [self.successful_run]
         validation = {
             "smoke": {"status": "failed"},
             "compactor": {"status": "skipped"},
@@ -99,7 +103,7 @@ class TestPrintReport:
         assert result is False
 
     def test_skipped_validation_does_not_fail(self, capsys):
-        workflow_results = []
+        workflow_results = [self.successful_run]
         validation = {
             "smoke": {"status": "skipped"},
             "compactor": {"status": "skipped"},
@@ -126,7 +130,7 @@ class TestPrintReport:
         assert "run 42" in out
 
     def test_validation_failure_shows_output(self, capsys):
-        workflow_results = []
+        workflow_results = [self.successful_run]
         validation = {
             "smoke": {"status": "failed", "output": "FAILED test_something\nAssertionError: pods not ready\n"},
             "compactor": {"status": "passed"},
@@ -140,7 +144,7 @@ class TestPrintReport:
         assert "AssertionError: pods not ready" in out
 
     def test_validation_failure_no_output_no_crash(self, capsys):
-        workflow_results = []
+        workflow_results = [self.successful_run]
         validation = {
             "smoke": {"status": "failed"},
             "compactor": {"status": "failed", "output": ""},
@@ -169,7 +173,7 @@ class TestPrintReport:
         result = self.print_report(
             "meta-staging-aws-ue1",
             "meta-staging-aws-ue1",
-            [],
+            [self.successful_run],
             validation,
             interrupted=True,
         )
@@ -177,50 +181,23 @@ class TestPrintReport:
         out = capsys.readouterr().out
         assert "INTERRUPTED" in out
 
-    def test_in_progress_workflow_does_not_fail(self, capsys):
-        workflow_results = [
-            {
-                "run_id": 1,
-                "jobs": [
-                    {"name": "test-cpu", "conclusion": "success"},
-                    {"name": "test-gpu", "conclusion": "in_progress"},
-                ],
-            },
-        ]
+    @pytest.mark.parametrize(
+        ("status", "conclusion"),
+        [
+            ("queued", None),
+            ("in_progress", "in_progress"),
+            ("in_progress", "success"),
+            ("completed", None),
+            ("completed", "failure"),
+        ],
+    )
+    def test_unsuccessful_job_fails(self, status, conclusion, capsys):
+        self.successful_run["jobs"][1].update(status=status, conclusion=conclusion)
         validation = {"smoke": {"status": "passed"}, "compactor": {"status": "passed"}}
-        result = self.print_report(
-            "meta-staging-aws-ue1",
-            "meta-staging-aws-ue1",
-            workflow_results,
-            validation,
-            interrupted=True,
-        )
-        assert result is True
+        assert self.print_report("x", "x", [self.successful_run], validation) is False
         out = capsys.readouterr().out
-        assert "in_progress" in out
-
-    def test_null_job_conclusion_treated_as_in_progress(self, capsys):
-        """GitHub API returns None for in-progress job conclusions."""
-        workflow_results = [
-            {
-                "run_id": 1,
-                "jobs": [
-                    {"name": "test-cpu", "conclusion": "success"},
-                    {"name": "test-gpu", "conclusion": None},
-                ],
-            },
-        ]
-        validation = {"smoke": {"status": "passed"}, "compactor": {"status": "passed"}}
-        result = self.print_report(
-            "meta-staging-aws-ue1",
-            "meta-staging-aws-ue1",
-            workflow_results,
-            validation,
-            interrupted=True,
-        )
-        assert result is True
-        out = capsys.readouterr().out
-        assert "in_progress" in out
+        assert "test-gpu" in out
+        assert "Overall: FAILED" in out
 
     def test_duration_displayed_when_present(self, capsys):
         """Validation results with duration_s show formatted elapsed time."""
@@ -228,7 +205,7 @@ class TestPrintReport:
             "smoke": {"status": "passed", "duration_s": 125.3},
             "compactor": {"status": "passed", "duration_s": 7.0},
         }
-        result = self.print_report("meta-staging-aws-ue1", "meta-staging-aws-ue1", [], validation)
+        result = self.print_report("meta-staging-aws-ue1", "meta-staging-aws-ue1", [self.successful_run], validation)
         assert result is True
         out = capsys.readouterr().out
         assert "2m05s" in out  # 125s -> 2m05s
@@ -240,7 +217,7 @@ class TestPrintReport:
             "smoke": {"status": "passed"},
             "compactor": {"status": "skipped"},
         }
-        result = self.print_report("meta-staging-aws-ue1", "meta-staging-aws-ue1", [], validation)
+        result = self.print_report("meta-staging-aws-ue1", "meta-staging-aws-ue1", [self.successful_run], validation)
         assert result is True
         out = capsys.readouterr().out
         # No duration suffix expected
@@ -273,7 +250,7 @@ class TestPrintReport:
 
     def test_actions_cache_row_absent_when_not_run(self, capsys):
         validation = {"smoke": {"status": "passed"}, "compactor": {"status": "passed"}}
-        assert self.print_report("x", "x", [], validation) is True
+        assert self.print_report("x", "x", [self.successful_run], validation) is True
         assert "Actions cache" not in capsys.readouterr().out
 
     def test_actions_cache_pass_row(self, capsys):
@@ -282,7 +259,7 @@ class TestPrintReport:
             "compactor": {"status": "skipped"},
             "actions_cache": {"status": "passed", "reason": "served from the cache", "duration_s": 95.0},
         }
-        assert self.print_report("x", "x", [], validation) is True
+        assert self.print_report("x", "x", [self.successful_run], validation) is True
         out = capsys.readouterr().out
         assert "Actions cache" in out
         assert "PASSED (1m35s)" in out
@@ -294,12 +271,11 @@ class TestPrintReport:
             "compactor": {"status": "skipped"},
             "actions_cache": {"status": "failed", "reason": "no cache hit for pytorch_pytorch"},
         }
-        assert self.print_report("x", "x", [], validation) is False
+        assert self.print_report("x", "x", [self.successful_run], validation) is False
         out = capsys.readouterr().out
         assert "Actions cache    \u2717 FAILED" in out
         assert "no cache hit for pytorch_pytorch" in out
         assert "Overall: FAILED" in out
-
 
     def test_every_actions_cache_result_gets_a_row(self, capsys):
         validation = {
@@ -308,7 +284,7 @@ class TestPrintReport:
             "actions_cache": {"status": "passed"},
             "actions_cache_cold": {"status": "failed", "reason": "2 syncs downloaded it"},
         }
-        assert self.print_report("x", "x", [], validation) is False
+        assert self.print_report("x", "x", [self.successful_run], validation) is False
         assert "Actions cache cold \u2717 FAILED\n    2 syncs downloaded it" in capsys.readouterr().out
 
 
@@ -946,7 +922,7 @@ class TestWaitForWorkflowsPolling:
     @patch("phases_validation.run_cmd")
     def test_timeout_collects_partial(self, mock_run, mock_sleep, mock_time, mock_collect, mock_fetch):
         """When timeout is reached, fetch latest runs and return partial results."""
-        from phases_validation import wait_for_workflows
+        from phases_validation import print_report, wait_for_workflows
 
         # Immediately past deadline: first call sets deadline, all others exceed it
         mock_time.side_effect = _make_time_sequence(0, 999999)
@@ -959,7 +935,14 @@ class TestWaitForWorkflowsPolling:
             "createdAt": "2026-03-20T13:00:00Z",
         }
         mock_fetch.return_value = [partial_run]
-        mock_collect.return_value = [{"run_id": 1, "conclusion": "in_progress"}]
+        mock_collect.return_value = [
+            {
+                "run_id": 1,
+                "status": "in_progress",
+                "conclusion": "in_progress",
+                "jobs": [{"name": "test", "status": "queued", "conclusion": None}],
+            }
+        ]
 
         results = wait_for_workflows(
             "test-branch",
@@ -969,6 +952,8 @@ class TestWaitForWorkflowsPolling:
         assert len(results) == 1
         mock_fetch.assert_called_once()
         mock_collect.assert_called_once()
+        validation = {"smoke": {"status": "passed"}, "compactor": {"status": "passed"}}
+        assert print_report("x", "x", results, validation) is False
 
 
 # ── _fetch_latest_runs ────────────────────────────────────────────────
