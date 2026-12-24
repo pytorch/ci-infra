@@ -93,9 +93,10 @@ Slow-test failures DO NOT block merges (by design). They surface as a red check 
 - If load-test fails: check that the canary GitHub token still works and that the runner controller is healthy in `meta-staging-aws-ue1`.
 - If compactor fails: investigate node-compactor pod logs in `meta-staging-aws-ue1`.
 - If janitor fails: investigate image-cache-janitor in `meta-staging-aws-ue1`.
-- If drain/undrain fails: check the controller's canary PR/run URL, live `maxRunners`, listener `gha_capacity_advertised_max_runners`, and the recovery step. Missing listener metrics are failures, not evidence of zero capacity. If recovery failed, run `just resume-runners meta-staging-aws-ue1` from `osdc/` with staging AWS access and explicit `OSDC_UNTAINT_NODES=no`. This restores configured limits while preserving refresh taints. The recipe still defaults to `OSDC_UNTAINT_NODES=yes`; omit the override only when you explicitly intend to allow old nodes to accept new pods. Verify live runner limits and refresh taints afterward.
+- If drain/undrain fails, check the canary PR/run, live `maxRunners`, listener `gha_capacity_advertised_max_runners` and the recovery step. Missing metrics don't prove zero capacity. On sandbox clusters, check the `sandbox-drain` generation, dispatcher health and remaining task claims too.
+- If recovery failed, run `OSDC_UNTAINT_NODES=no just resume-runners meta-staging-aws-ue1` from `osdc/` with staging AWS access. This preserves refresh taints and verifies sandbox admission before restoring runner limits. Verify both workloads and the taints afterward. See [Graceful runner refresh](operations.md#graceful-runner-refresh).
 
-The drain-test job holds `osdc-tofu-<cluster>` through its recovery step (up to the 120-minute job timeout). Manual `osdc-drain.yml` and `osdc-undrain.yml` jobs share this lock and will queue behind it. For urgent manual intervention, cancel the active drain-test job first, wait for its recovery step and drain writers to stop, and inspect live limits and taints before starting the manual operation.
+The drain-test job holds `osdc-tofu-<cluster>` through its recovery step (up to the 135-minute job timeout). Manual `osdc-drain.yml` and `osdc-undrain.yml` jobs share this lock and will queue behind it. For urgent manual intervention, cancel the active drain-test job first, wait for its recovery step and drain writers to stop, and inspect live limits and taints before starting the manual operation.
 
 No notification automation today — see follow-up section.
 
@@ -119,7 +120,7 @@ To force a re-run of the full battery without a PR: dispatch `osdc-pre-merge.yml
 
 The CI drain/undrain test runs only on `meta-staging-aws-ue1`, after load-test, compactor, and janitor complete. It verifies that runner limits can be drained to zero and then restored, using a temporary canary PR in `pytorch/pytorch-canary`. Local real execution is rejected; the controller requires `OSDC_DRAIN_TEST_LIVE=true`, which `_osdc-slow-tests.yml` sets only in the CI drain-test step. To run the real test manually, dispatch `osdc-pre-merge.yml` from the desired branch.
 
-For implementation details, offline checks, and live acceptance steps, see [`osdc/integration-tests/drain-test/README.md`](../integration-tests/drain-test/README.md).
+The shared recipes also pause and resume Agent Sandbox where enabled. The canary checks ARC scheduling, not sandbox submissions. For implementation details, offline checks and live acceptance steps, see [`osdc/integration-tests/drain-test/README.md`](../integration-tests/drain-test/README.md).
 
 ## Known trade-offs (already accepted)
 

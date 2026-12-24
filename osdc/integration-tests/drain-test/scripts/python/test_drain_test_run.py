@@ -407,7 +407,7 @@ def test_cleanup_and_recovery_preserve_all_taints_without_waiting_for_probes(
     assert not test.draining
     assert json.dumps(nodes) == before
     assert set(test.refresh_nodes) == {"stale", "test-added"}
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
     probes.assert_not_called()
 
 
@@ -1774,7 +1774,7 @@ def test_resume_verifies_limits_and_taints(controller, monkeypatch):
     kube = Mock(return_value='{"items":[]}')
     monkeypatch.setattr(module, "kubectl", kube)
     controller.resume()
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
     assert not controller.draining
     controller.draining = True
     controller.resume_limits_restored = False
@@ -1948,7 +1948,7 @@ def test_resume_retries_only_taint_query(controller, monkeypatch, clock, state):
     assert controller.draining == (state == "missing")
     assert kube.call_count == 2
     assert clock[0] == 5
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
 
 
 @pytest.mark.parametrize("phase", ["cleanup", "run", "restore"])
@@ -1986,7 +1986,7 @@ def test_missing_taint_stops_resume_retries_but_cleans_resources(
         call(f"git/refs/heads/{controller.branch}", method="DELETE"),
     ]
     assert not controller.cleanup()  # atexit must retain the failure without resuming again.
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
     kube.assert_called_once()
 
 
@@ -2007,7 +2007,7 @@ def test_taint_query_timeout_does_not_repeat_resume_or_report_limits_recovery(co
     assert clock[0] == controller.cleanup_deadline == 220
     assert "Runner limits restored; refresh-taint verification incomplete" in caplog.text
     assert "RECOVERY REQUIRED" not in caplog.text
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
 
 
 def test_cleanup_can_finish_taint_query_after_timeout_without_resuming(controller, monkeypatch, clock):
@@ -2025,7 +2025,67 @@ def test_cleanup_can_finish_taint_query_after_timeout_without_resuming(controlle
     kube.return_value = json.dumps({"items": [node]})
     assert controller.cleanup()
     assert not controller.draining
-    recipe.assert_called_once_with("resume-runners", timeout=210)
+    recipe.assert_called_once_with("resume-runners", timeout=390)
+
+
+@pytest.mark.parametrize(
+    ("modules", "state", "repair"),
+    [
+        (["nodepools-agent-sandbox"], None, False),
+        (["agent-sandbox"], "normal:initial", False),
+        (["agent-sandbox"], "normal:Ab12", False),
+        (["agent-sandbox"], "paused:abc", True),
+        (["agent-sandbox"], "resuming:abc", True),
+        (["agent-sandbox"], "", True),
+        (["agent-sandbox"], "normal:", True),
+        (["agent-sandbox"], "normal:bad-id", True),
+        (["agent-sandbox"], "normal:abc:extra", True),
+        (["agent-sandbox"], "normal:abc\n", True),
+    ],
+)
+def test_startup_checks_sandbox_with_matching_limits(controller, monkeypatch, modules, state, repair):
+    path = controller.args.root_dir / "clusters.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["clusters"][CLUSTER]["modules"] = ["arc-runners", *modules]
+    path.write_text(yaml.safe_dump(config))
+    monkeypatch.setattr(module, "command", Mock(return_value=Mock(stdout='{"cpu":8}')))
+    monkeypatch.setattr(controller, "scale_sets", lambda: ars())
+    monkeypatch.setattr(controller, "check_probe", Mock(return_value="cpu"))
+    monkeypatch.setattr(controller, "capacities", lambda: {"cpu": 8})
+    monkeypatch.setattr(controller, "runner_nodes", list)
+    kube = Mock(return_value=state)
+    monkeypatch.setattr(controller, "kube", kube)
+    events = Mock()
+    monkeypatch.setattr(controller, "record_recovery", events.record)
+    monkeypatch.setattr(controller, "recipe", events.recipe)
+    monkeypatch.setattr(controller, "create_pr", events.create)
+    events.create.side_effect = RuntimeError("stop at canary")
+
+    with pytest.raises(RuntimeError, match="stop at canary"):
+        controller.run()
+    if state is None:
+        kube.assert_not_called()
+    else:
+        kube.assert_called_once_with(
+            "get", "configmap", "sandbox-drain", "-n", "ai-sandbox", "-o", "jsonpath={.data.state}"
+        )
+    expected = [call.recipe("kubeconfig", timeout=90)]
+    if repair:
+        expected.extend([call.record(), call.recipe("resume-runners", timeout=390)])
+    assert events.mock_calls == [*expected, call.create()]
+
+
+def test_startup_sandbox_read_failure_stops_before_repair_or_canary(controller, monkeypatch):
+    controller.sandbox_enabled = True
+    monkeypatch.setattr(controller, "prepare", Mock())
+    monkeypatch.setattr(controller, "scale_sets", lambda: ars())
+    monkeypatch.setattr(controller, "kube", Mock(side_effect=subprocess.CalledProcessError(1, "kubectl")))
+    monkeypatch.setattr(controller, "record_recovery", Mock())
+    monkeypatch.setattr(controller, "create_pr", Mock())
+    with pytest.raises(subprocess.CalledProcessError):
+        controller.run()
+    controller.record_recovery.assert_not_called()
+    controller.create_pr.assert_not_called()
 
 
 def test_startup_repairs_mixed_limits_before_creating_canary(controller, monkeypatch):
@@ -2064,7 +2124,7 @@ def test_startup_repairs_mixed_limits_before_creating_canary(controller, monkeyp
     assert events == ["restore", "canary"]
 
 
-@pytest.mark.parametrize("failure", ["command", "unchanged", "missing", "unexpected"])
+@pytest.mark.parametrize("failure", ["command", "sandbox", "unchanged", "missing", "unexpected"])
 @pytest.mark.parametrize("defer", [False, True])
 def test_startup_repair_failure_recovers_without_creating_canary(
     controller, monkeypatch, tmp_path, controller_runtime, failure, defer
@@ -2077,7 +2137,11 @@ def test_startup_repair_failure_recovers_without_creating_canary(
     controller.defer_recovery = defer
     monkeypatch.setattr(controller, "prepare", Mock())
     items = ars(0)
-    if failure == "missing":
+    if failure == "sandbox":
+        items = ars(8)
+        controller.sandbox_enabled = True
+        monkeypatch.setattr(controller, "kube", Mock(return_value="paused:abc"))
+    elif failure == "missing":
         controller.desired["missing"] = 4
     elif failure == "unexpected":
         items.append({"metadata": {"name": "unexpected"}, "spec": {"maxRunners": 0}})
@@ -2091,13 +2155,13 @@ def test_startup_repair_failure_recovers_without_creating_canary(
         assert name == "resume-runners"
         assert controller.recovery_file.exists()
         calls.append(name)
-        if len(calls) == 1 and failure == "command":
+        if len(calls) == 1 and failure in {"command", "sandbox"}:
             raise subprocess.SubprocessError("repair failed")
         if len(calls) > 1 or failure != "unchanged":
             items[0]["spec"]["maxRunners"] = 8
 
     monkeypatch.setattr(controller, "recipe", recipe)
-    error = subprocess.SubprocessError if failure == "command" else ValueError
+    error = subprocess.SubprocessError if failure in {"command", "sandbox"} else ValueError
     with pytest.raises(error):
         module.run_controller(controller)
     create.assert_not_called()
@@ -2782,8 +2846,8 @@ def test_positive_and_cli_defaults(monkeypatch):
     assert args.start_timeout == args.finish_timeout == 1800
     assert args.drain_timeout == 300
     assert args.run_timeout == 4500
-    assert args.cleanup_timeout == 600
-    assert args.restore_timeout == 600
+    assert args.cleanup_timeout == 1080
+    assert args.restore_timeout == 1200
     assert module.OBSERVE_TIMEOUT == 120
     assert not args.defer_recovery
     assert args.root_dir == module.UPSTREAM
@@ -3344,7 +3408,7 @@ def test_cleanup_and_atexit_share_deadline(controller, monkeypatch, clock, caplo
 
 
 def test_restore_only_three_slow_attempts_share_total_budget(controller, monkeypatch, clock, controller_runtime):
-    controller.args.restore_timeout = 900  # Explicit larger budget to exercise all three slow attempts.
+    controller.args.restore_timeout = 900  # Exercise the attempt cap before this shorter deadline.
     timeouts = []
     proc = Mock(returncode=0)
 
@@ -3730,7 +3794,16 @@ def test_ci_timeouts_bound_controller_and_recovery(monkeypatch):
     assert ci.run_timeout > ci.start_timeout + ci.finish_timeout
     assert ci.drain_timeout < module.DRAIN_PHASE_TIMEOUT < ci.run_timeout
     assert test["timeout-minutes"] * 60 >= ci.run_timeout + ci.cleanup_timeout + 300
-    assert job["timeout-minutes"] > test["timeout-minutes"] + restore["timeout-minutes"]
+    # Two node snapshots, a timed-out resume, a full retry, limit and taint verification.
+    recovery = 2 * (30 + 390) + 30 + 120
+    assert ci.cleanup_timeout > recovery
+    assert defaults.restore_timeout > 2 * 90 + recovery  # kubeconfig and runner map
+    assert f"--restore-timeout {defaults.restore_timeout}" in restore["run"]
+    assert restore["timeout-minutes"] * 60 >= defaults.restore_timeout + 60
+    steps = test["timeout-minutes"] + restore["timeout-minutes"]
+    assert job["timeout-minutes"] >= steps + 15
+    aws = next(step for step in job["steps"] if step.get("id") == "aws")
+    assert aws["with"]["role-duration-seconds"] > steps * 60
 
 
 def test_workflow_cancellation_stops_test_and_attempts_recovery_under_lock():
@@ -3749,8 +3822,6 @@ def test_workflow_cancellation_stops_test_and_attempts_recovery_under_lock():
     restore = next(step for step in steps if step.get("id") == "restore")
     assert "always()" in restore["if"]
     assert "cancelled()" not in restore["if"]
-    assert restore["timeout-minutes"] == 11
-    assert "--restore-timeout 600" in restore["run"]
     assert '[[ -f "$RECOVERY_FILE" ]]' in restore["run"]
     test = next(step for step in steps if step.get("id") == "drain")
     assert "--defer-recovery" in test["run"]

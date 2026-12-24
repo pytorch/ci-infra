@@ -276,6 +276,29 @@ def test_selector_matches_staging_clusters_and_skips_the_rest():
     assert not any(selected(c) for c in skipped)
 
 
+@pytest.mark.parametrize(("limits", "allowed"), [([0, 0], False), ([], False), ([0, 2], True), ([None], True)])
+def test_production_canaries_require_live_capacity(limits, allowed):
+    steps = workflow(DEPLOY)["jobs"]["integration"]["steps"]
+    guard, dispatch = steps[-2:]
+    assert guard["if"] == "${{ contains(inputs.cluster, '-prod-') }}"
+    assert "continue-on-error" not in guard
+    assert "if" not in dispatch
+    assert dispatch["run"].startswith("just integration-test ")
+    result = subprocess.run(
+        ["bash", "-euc", 'just() { :; }; kubectl() { echo "$SETS"; }\n' + guard["run"]],
+        env={
+            "CLUSTER": "test-prod-cluster",
+            "SETS": json.dumps(ars_list(limits={str(i): n for i, n in enumerate(limits)})),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is allowed, result.stderr
+    if not allowed:
+        assert "re-run failed jobs" in result.stdout
+
+
 def test_step_runs_inside_the_cluster_lock_before_dependent_tests():
     jobs = workflow(DEPLOY)["jobs"]
     assert jobs["deploy"]["concurrency"] == {"group": "osdc-tofu-${{ inputs.cluster }}", "cancel-in-progress": False}

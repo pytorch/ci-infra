@@ -84,6 +84,23 @@ validating staging. Freeze other deployments and local maintenance for that clus
    `normal:initial` in `ai-sandbox/sandbox-drain`, then run `just resume-runners <cluster>`
    with the updated recipes. Verify restored limits and run the cluster integration tests.
 
+## Maintenance
+
+`just drain-runners <cluster>` requests a sandbox pause, sets ARC `maxRunners=0` and
+waits for runner pods to finish. Each dispatcher stops accepting tasks when it sees
+`paused:<generation>` in `/etc/agent-sandbox/drain/state`. A runner that submits a
+new task after that may exhaust its retries. Tasks already admitted can finish.
+
+After the runner pods exit, the recipe uses `kubectl exec` to check `/healthz` on
+every dispatcher. It waits for the requested generation, zero capacity, zero active
+slots, no task claims and no active or terminating task pods, then rechecks ARC.
+**Wait for the recipe to succeed**, not just for the runner count to reach zero.
+
+Deploy the updated module before the first drain. A timeout leaves the pause in
+place. Retry or run `just resume-runners <cluster>` to verify sandbox capacity before
+restoring ARC. Staging deploys explicitly resume runners. Production redeploys preserve
+the pause. See [Graceful runner refresh](../../docs/operations.md#graceful-runner-refresh).
+
 ## Endpoints
 
 - `GET /healthz` → `{"status":"ok","in_flight":int,"capacity":int,"draining":bool,"generation":str}`.

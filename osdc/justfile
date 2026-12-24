@@ -879,111 +879,57 @@ recycle-nodes cluster:
     echo "  NodeClaims deleted. Karpenter will reprovision when pods need scheduling."
 
 # Taint ARC runner nodes with NoSchedule (graceful refresh — new jobs go to fresh nodes)
-taint-nodes cluster:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    source "{{UPSTREAM}}/scripts/mise-activate.sh"
-    export OSDC_ROOT="{{ROOT}}"
-    export OSDC_UPSTREAM="{{UPSTREAM}}"
-    export CLUSTERS_YAML="{{CLUSTERS_YAML}}"
-    CLUSTER="{{cluster}}"
-    CNAME=$(uv run {{CFG}} "$CLUSTER" cluster_name)
-
-    # Ensure kubectl is configured for the target cluster
-    just kubeconfig "$CLUSTER"
-
-    TAINT_KEY="deploy.osdc.io/refresh-pending"
-    TAINT_VALUE="true"
-    TAINT_EFFECT="NoSchedule"
-
-    echo "Tainting ARC runner nodes for $CLUSTER ($CNAME)..."
-    echo "  Taint: ${TAINT_KEY}=${TAINT_VALUE}:${TAINT_EFFECT}"
-    echo ""
-
-    NODES=$(kubectl get nodes -l workload-type=github-runner --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null || true)
-    if [ -z "$NODES" ]; then
-        echo "  No ARC runner nodes found (workload-type=github-runner) — nothing to taint."
-        exit 0
-    fi
-
-    TAINTED=0
-    SKIPPED=0
-    FAILED=0
-    for node in $NODES; do
-        # Check if taint already exists
-        if kubectl get node "$node" -o jsonpath='{.spec.taints[*].key}' 2>/dev/null | tr ' ' '\n' | grep -qx "$TAINT_KEY"; then
-            echo "  $node — already tainted, skipping"
-            SKIPPED=$((SKIPPED + 1))
-        elif kubectl taint nodes "$node" "${TAINT_KEY}=${TAINT_VALUE}:${TAINT_EFFECT}" 2>/dev/null; then
-            echo "  $node — tainted"
-            TAINTED=$((TAINTED + 1))
-        else
-            echo "  $node — FAILED (node may have been removed)"
-            FAILED=$((FAILED + 1))
-        fi
-    done
-
-    echo ""
-    TOTAL=$((TAINTED + SKIPPED + FAILED))
-    echo "Summary: $TAINTED tainted, $SKIPPED already tainted, $FAILED failed, $TOTAL total runner nodes."
-    if [ "$FAILED" -gt 0 ]; then
-        echo "Warning: $FAILED node(s) failed to taint. Re-run to retry."
-    fi
+taint-nodes cluster: (_refresh-taint cluster "taint")
 
 # Remove refresh taint from ARC runner nodes (reversal of taint-nodes)
-untaint-nodes cluster:
+untaint-nodes cluster: (_refresh-taint cluster "untaint")
+
+_refresh-taint cluster action:
     #!/usr/bin/env bash
     set -euo pipefail
     source "{{UPSTREAM}}/scripts/mise-activate.sh"
     export OSDC_ROOT="{{ROOT}}"
     export OSDC_UPSTREAM="{{UPSTREAM}}"
     export CLUSTERS_YAML="{{CLUSTERS_YAML}}"
-    CLUSTER="{{cluster}}"
-    CNAME=$(uv run {{CFG}} "$CLUSTER" cluster_name)
+    just kubeconfig "{{cluster}}"
 
-    # Ensure kubectl is configured for the target cluster
-    just kubeconfig "$CLUSTER"
+    KEY="deploy.osdc.io/refresh-pending"
+    ACTION="{{action}}"
+    if [[ "$ACTION" == taint ]]; then
+        args=("$KEY=true:NoSchedule" --overwrite)
+    else
+        args=("$KEY:NoSchedule-")
+    fi
 
-    TAINT_KEY="deploy.osdc.io/refresh-pending"
-    TAINT_EFFECT="NoSchedule"
+    # List failures must not look like an empty fleet. Removal matches any value.
+    node_states() {
+        kubectl get nodes -l workload-type=github-runner -o json | jq -r --arg key "$KEY" --arg action "$ACTION" '
+            .items[] | [.metadata.name, (
+                [.spec.taints[]? | select(.key == $key and .effect == "NoSchedule")]
+                | if $action == "taint" then any(.value == "true") else length == 0 end
+            )] | @tsv'
+    }
 
-    echo "Removing refresh taint from ARC runner nodes for $CLUSTER ($CNAME)..."
-    echo "  Taint: ${TAINT_KEY}:${TAINT_EFFECT}"
-    echo ""
-
-    NODES=$(kubectl get nodes -l workload-type=github-runner --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null || true)
-    if [ -z "$NODES" ]; then
-        echo "  No ARC runner nodes found (workload-type=github-runner) — nothing to untaint."
+    before=$(node_states)
+    if [[ -z "$before" ]]; then
+        echo "No ARC runner nodes to $ACTION."
         exit 0
     fi
+    while read -r node ready; do
+        [[ "$ready" == true ]] && continue
+        # A node may disappear during the write. The final read decides success.
+        kubectl taint nodes "$node" "${args[@]}" || echo "Failed to $ACTION $node; checking final state." >&2
+    done <<< "$before"
 
-    REMOVED=0
-    SKIPPED=0
-    FAILED=0
-    for node in $NODES; do
-        # Check if taint exists
-        if kubectl get node "$node" -o jsonpath='{.spec.taints[*].key}' 2>/dev/null | tr ' ' '\n' | grep -qx "$TAINT_KEY"; then
-            if kubectl taint nodes "$node" "${TAINT_KEY}:${TAINT_EFFECT}-" 2>/dev/null; then
-                echo "  $node — taint removed"
-                REMOVED=$((REMOVED + 1))
-            else
-                echo "  $node — FAILED (node may have been removed)"
-                FAILED=$((FAILED + 1))
-            fi
-        else
-            echo "  $node — not tainted, skipping"
-            SKIPPED=$((SKIPPED + 1))
-        fi
-    done
+    # Only verify the original fleet: fresh nodes should accept new jobs.
+    after=$(node_states)
+    awk -v action="$ACTION" '
+        NR == FNR { original[$1] = 1; next }
+        $1 in original && $2 != "true" { print "Failed to " action " " $1; failed = 1 }
+        END { exit failed }
+    ' <(echo "$before") - <<< "$after" >&2
 
-    echo ""
-    TOTAL=$((REMOVED + SKIPPED + FAILED))
-    echo "Summary: $REMOVED untainted, $SKIPPED not tainted, $FAILED failed, $TOTAL total runner nodes."
-    if [ "$FAILED" -gt 0 ]; then
-        echo "Warning: $FAILED node(s) failed to untaint. Re-run to retry."
-    fi
-
-# Drain ARC runner scale sets cluster-wide and wait for in-flight runner pods to finish
+# Pause ARC and Agent Sandbox where enabled, wait for both, then optionally taint nodes
 drain-runners cluster:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1000,7 +946,15 @@ drain-runners cluster:
     echo "Draining ARC runner scale sets for $CLUSTER ($CNAME)..."
     echo ""
 
-    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null || true)
+    MODULES=$(uv run {{CFG}} "$CLUSTER" enabled-modules)
+    SANDBOX_STATE=""
+    DRAIN_TIMEOUT="${OSDC_DRAIN_TIMEOUT_SECS:-3600}"
+    if [[ " $MODULES " == *" agent-sandbox "* ]]; then
+        echo "Closing sandbox admission before waiting for runners..."
+        SANDBOX_STATE=$(uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" pause)
+    fi
+
+    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners --no-headers -o custom-columns=NAME:.metadata.name)
     if [ -z "$ARS_NAMES" ]; then
         echo "  No AutoscalingRunnerSets found in arc-runners — nothing to drain."
         DRAINED=0
@@ -1027,28 +981,19 @@ drain-runners cluster:
         done
     fi
 
-    echo ""
-    if [ "${OSDC_TAINT_NODES:-yes}" = "yes" ]; then
-        echo "Applying refresh taint to runner nodes..."
-        just taint-nodes "$CLUSTER"
-        TAINTED_NODES=$(kubectl get nodes -l workload-type=github-runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
-        TAINTED_NODES_MSG="${TAINTED_NODES} nodes tainted"
-    else
-        echo "Skipping refresh taint step (OSDC_TAINT_NODES=${OSDC_TAINT_NODES})."
-        TAINTED_NODES_MSG="taint skipped"
+    if (( ARS_FAILED > 0 )); then
+        echo "Failed to pause ${ARS_FAILED} runner scale sets; retry the drain before maintenance." >&2
+        exit 1
     fi
-
-    echo ""
-    # Default 1h covers typical PyTorch suite duration; override via OSDC_DRAIN_TIMEOUT_SECS for longer/shorter windows.
-    DRAIN_TIMEOUT="${OSDC_DRAIN_TIMEOUT_SECS:-3600}"
     DRAIN_INTERVAL=30
     echo "Waiting for in-flight runner pods to drain (timeout: ${DRAIN_TIMEOUT}s)..."
+    # Share the wait budget between ARC and sandbox, excluding sequential fleet patches.
     SECONDS=0
-    DRAIN_DEADLINE=$((SECONDS + DRAIN_TIMEOUT))
+    DRAIN_DEADLINE=$DRAIN_TIMEOUT
     REMAINING=$(kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
     while [ "$REMAINING" -gt 0 ] && [ "$SECONDS" -lt "$DRAIN_DEADLINE" ]; do
         echo "  ${REMAINING} runner pod(s) still running (elapsed: ${SECONDS}s)..."
-        sleep "$DRAIN_INTERVAL"
+        sleep "$(( DRAIN_DEADLINE - SECONDS < DRAIN_INTERVAL ? DRAIN_DEADLINE - SECONDS : DRAIN_INTERVAL ))"
         REMAINING=$(kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --no-headers 2>/dev/null | wc -l | tr -d ' ')
     done
 
@@ -1078,16 +1023,37 @@ drain-runners cluster:
     fi
 
     echo ""
-    echo "Summary: ${DRAINED} AutoscalingRunnerSets drained, ${TAINTED_NODES_MSG}, ${STRAGGLERS_MSG}."
-    if [ "$ARS_FAILED" -gt 0 ]; then
-        echo "Warning: ${ARS_FAILED} AutoscalingRunnerSet(s) failed to patch."
+    TAINTED_NODES_MSG="taint skipped"
+    if [[ "$EXIT_CODE" == 0 ]]; then
+        if [[ -n "$SANDBOX_STATE" ]]; then
+            BUDGET=$((DRAIN_DEADLINE - SECONDS))
+            if (( BUDGET <= 0 )); then
+                echo "Drain timeout exhausted before sandbox verification; retry with a longer timeout." >&2
+                exit 1
+            fi
+            uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" wait --state "$SANDBOX_STATE" --timeout "$BUDGET"
+            # ARC could have changed while waiting for asynchronous sandbox tasks.
+            if ! kubectl get autoscalingrunnersets -n arc-runners --request-timeout=15s -o json | jq -e '(.items | length > 0) and all(.items[]; .spec.maxRunners == 0)' >/dev/null; then
+                echo "Cannot confirm ARC is paused: check for missing scale sets, nonzero limits or API errors. Retry the drain." >&2
+                exit 1
+            fi
+            if ! kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --request-timeout=15s -o json | jq -e '.items == []' >/dev/null; then
+                echo "Cannot confirm runner pods are gone: check for new pods or API errors. Retry the drain." >&2
+                exit 1
+            fi
+        fi
+        if [[ "${OSDC_TAINT_NODES:-yes}" == yes ]]; then
+            just taint-nodes "$CLUSTER"
+            TAINTED_NODES_MSG="refresh taint requested"
+        fi
     fi
+    echo "Summary: ${DRAINED} AutoscalingRunnerSets drained, ${TAINTED_NODES_MSG}, ${STRAGGLERS_MSG}."
     if [ "$ALREADY" -gt 0 ]; then
         echo "Note: ${ALREADY} AutoscalingRunnerSet(s) were already at maxRunners=0."
     fi
     exit "$EXIT_CODE"
 
-# Restore maxRunners on every live AutoscalingRunnerSet from def files (out-of-band recovery; cutover uses just deploy)
+# Optionally untaint nodes, verify Agent Sandbox is accepting tasks where enabled, then restore ARC limits
 resume-runners cluster:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1107,8 +1073,16 @@ resume-runners cluster:
     # Build desired-state map { ars-name: maxRunners } from def files
     MAP=$(uv run "{{UPSTREAM}}/modules/arc-runners/scripts/python/runner_max_map.py" "$CLUSTER")
 
+    MODULES=$(uv run {{CFG}} "$CLUSTER" enabled-modules)
+    if [[ "${OSDC_UNTAINT_NODES:-yes}" == yes ]]; then
+        just untaint-nodes "$CLUSTER"
+    fi
+    if [[ " $MODULES " == *" agent-sandbox "* ]]; then
+        uv run "{{UPSTREAM}}/scripts/python/sandbox_drain.py" resume
+    fi
+
     EXIT_CODE=0
-    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+    ARS_NAMES=$(kubectl get autoscalingrunnersets -n arc-runners -o jsonpath='{.items[*].metadata.name}')
     if [ -z "$ARS_NAMES" ]; then
         echo "  No AutoscalingRunnerSets found in arc-runners — nothing to resume."
         RESTORED=0
@@ -1143,14 +1117,6 @@ resume-runners cluster:
                 EXIT_CODE=1
             fi
         done
-    fi
-
-    echo ""
-    if [ "${OSDC_UNTAINT_NODES:-yes}" = "yes" ]; then
-        echo "Removing refresh taint from runner nodes..."
-        just untaint-nodes "$CLUSTER"
-    else
-        echo "Skipping untaint step (OSDC_UNTAINT_NODES=${OSDC_UNTAINT_NODES})."
     fi
 
     echo ""
