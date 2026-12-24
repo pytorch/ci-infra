@@ -65,6 +65,25 @@ action retries.
 - **Invocation:** `sandbox-agent` Service (`:8080`), reachable from `arc-runners`
   via `sandbox-agent-ingress` NetworkPolicy — BuildKit parity.
 
+## First production upgrade from a dispatcher without drain support
+
+A dispatcher restart interrupts its active tasks. Upgrade one cluster at a time after
+validating staging. Freeze other deployments and local maintenance for that cluster.
+
+1. From a **pre-upgrade checkout** in `osdc`, use `OSDC_TAINT_NODES=no just drain-runners <cluster>`.
+   The legacy recipe needs no drain ConfigMap. Verify every ARC scale set has `spec.maxRunners: 0`
+   and no runner pods remain. Don't rely solely on the old recipe's exit code.
+2. Confirm the target kube context. In `ai-sandbox`, list every `app=sandbox-dispatcher`
+   pod. Require all expected replicas Ready and check `/healthz` on each one, not the Service:
+   `kubectl -n ai-sandbox exec <pod> -c dispatcher -- python3 -c 'import http.client as h; c=h.HTTPConnection("::1",8080,timeout=5); c.request("GET","/healthz"); print(c.getresponse().read())'`.
+   Wait for `status: ok`, `in_flight: 0` on all replicas, no `sandboxclaims.extensions.agents.x-k8s.io`
+   and no active or terminating `app=sandbox-task` pods. Recheck ARC and the replica list.
+   Stop if any check fails or new work appears.
+3. From the **updated checkout**, run `just deploy-module <cluster> agent-sandbox` only.
+   Don't run a full deploy while legacy ARC limits are held at zero. Verify rollout and
+   `normal:initial` in `ai-sandbox/sandbox-drain`, then run `just resume-runners <cluster>`
+   with the updated recipes. Verify restored limits and run the cluster integration tests.
+
 ## Endpoints
 
 - `GET /healthz` → `{"status":"ok","in_flight":int,"capacity":int,"draining":bool,"generation":str}`.
