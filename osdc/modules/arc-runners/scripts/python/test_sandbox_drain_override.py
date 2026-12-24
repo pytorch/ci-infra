@@ -1,5 +1,6 @@
 """Run the deploy-time capacity decision with no live cluster or Helm access."""
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -65,3 +66,30 @@ def test_maintenance_override(modules, state, expected):
     else:
         assert result.returncode == 0, result.stderr
         assert result.stdout == expected
+
+
+@pytest.mark.parametrize(
+    ("limits", "success"),
+    [([0, 0], True), ([0, 3], False), ([None], False), ([], False), (None, False)],
+)
+def test_paused_deploy_checks_live_limits(limits, success):
+    script = DEPLOY.read_text()
+    guard = script[script.index("# Helm compares stored manifests") : script.index('echo "ARC runners deployed."')]
+    payload = {"items": [{"spec": {"maxRunners": value}} for value in limits or []]}
+    result = subprocess.run(
+        [
+            "bash",
+            "-euc",
+            """
+            set -o pipefail
+            drain_args=(--set maxRunners=0)
+            kubectl() { [[ -n $1 && -n $LIVE ]] || return 1; echo "$LIVE"; }
+            """
+            + guard,
+        ],
+        env={"LIVE": json.dumps(payload) if limits is not None else ""},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is success, result.stderr
