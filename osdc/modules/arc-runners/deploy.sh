@@ -181,9 +181,9 @@ if ((${#FAILED[@]} > 0)); then
 fi
 
 # Helm compares stored manifests, not the live limits patched by resume-runners.
-if (( ${#drain_args[@]} > 0 )); then
-  if ! kubectl get autoscalingrunnersets -n arc-runners --request-timeout=15s -o json |
-    jq -e '(.items | length > 0) and all(.items[]; .spec.maxRunners == 0)' >/dev/null; then
+if ((${#drain_args[@]} > 0)); then
+  if ! kubectl get autoscalingrunnersets -n arc-runners --request-timeout=15s -o json \
+    | jq -e '(.items | length > 0) and all(.items[]; .spec.maxRunners == 0)' >/dev/null; then
     echo 'Cannot confirm zero live ARC capacity during maintenance. Check scale sets and rerun drain-runners.' >&2
     exit 1
   fi
