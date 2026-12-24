@@ -82,7 +82,10 @@ def pending(state: str) -> list[str]:
     for name in pods:
         health = kubectl("exec", name, "-c", "dispatcher", "--", "python3", "-c", PROBE)
         if (
-            health.get("status") != "ok"
+            not isinstance(health, dict)
+            or health.get("status") != "ok"
+            or type(health.get("capacity")) is not int
+            or type(health.get("in_flight")) is not int
             or health.get("generation") != generation
             or health.get("draining") is not paused
             or (health["capacity"] != 0 if paused else health["capacity"] <= 0)
@@ -111,7 +114,7 @@ def wait(state: str, timeout: int) -> None:
     while time.monotonic() < deadline:
         try:
             blockers = pending(state)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
             blockers = [f"could not verify sandbox: {exc}"]
         if not blockers:
             if time.monotonic() > deadline:

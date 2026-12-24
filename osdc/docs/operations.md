@@ -148,6 +148,8 @@ just drain-runners meta-staging-aws-ue1      # pause admission, wait for work to
 just resume-runners meta-staging-aws-ue1     # untaint nodes, resume the sandbox, then restore ARC limits
 ```
 
+**First production upgrade:** Follow the [one-time legacy migration](../modules/agent-sandbox/README.md#first-production-upgrade-from-a-dispatcher-without-drain-support) before replacing a dispatcher that lacks drain support.
+
 **Before the first drain:** On clusters with `agent-sandbox`, deploy the updated module first. The recipes need the `sandbox-drain` ConfigMap in `ai-sandbox`, dispatchers that report their generation, and permission to patch the ConfigMap and run `pods/exec` on the dispatchers. Clusters without the module skip the sandbox steps.
 
 1. **Drain.** The recipe requests a sandbox pause, sets ARC `maxRunners=0` and waits for runner pods to finish. Each dispatcher rejects new tasks with HTTP 429 once it sees the pause. Already admitted tasks continue. A running job that submits a new task may exhaust its retries.
@@ -157,6 +159,12 @@ just resume-runners meta-staging-aws-ue1     # untaint nodes, resume the sandbox
 If `sandbox-drain` is missing on a dispatcher that mounts it, deployment stops. Verify the cluster context and recreate it paused with `kubectl -n ai-sandbox create configmap sandbox-drain --from-literal=state=paused:$(uuidgen | tr -d '-')`. Re-run drain and verify before proceeding. For an existing ConfigMap missing the state key, re-running drain repairs it with a fresh paused generation.
 
 `OSDC_DRAIN_TIMEOUT_SECS` is the shared wait budget after ARC patches complete (default `3600`). The drain workflow sets it from `drain_timeout_minutes` (default 60, max 100). A timeout doesn't cancel tasks or undo the pause. Inspect the reported blockers and retry, or undrain to cancel maintenance. The workflow handles node taints separately: with both controls selected it waits 180 seconds after a successful drain before tainting. A failed drain skips both steps. A taint-only or untaint-only run never changes admission.
+
+**Production rollout during maintenance:** The integration job checks live ARC limits before creating canaries. With no active scale sets it fails immediately to hold the rollout. After undrain, use **Re-run failed jobs** on the same deployment. Require the integration job to pass before continuing to the next cluster. Don't redeploy just to retry validation.
+
+**Stuck drain:** If a dispatcher keeps reporting an in-flight slot but no claim or task pod remains, check its logs for a crashed task and confirm there is no active caller, pending task or result transfer. A leaked slot survives retries. Only after confirming no work remains, replace just the affected dispatcher pod, wait for its replacement to become Ready, and rerun drain. If uncertain, keep maintenance on hold.
+
+When both undrain steps are selected, a failed untaint stops resume. Check the remaining node taints and retry before restoring admission. Resume-only runs leave taints untouched.
 
 Ignore retained Failed or Succeeded dispatcher pods when checking readiness. Pending or terminating replicas still block maintenance. Don't overlap local drain, resume or deploy commands with each other or with workflows. The Actions concurrency group doesn't cover local commands.
 

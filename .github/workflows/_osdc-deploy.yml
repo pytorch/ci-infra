@@ -184,6 +184,21 @@ jobs:
           aws-region: us-west-1
           role-duration-seconds: 7200
 
+      # Check live capacity here, not a deploy output: rerunning this failed job
+      # after undrain must re-evaluate the cluster without another deployment.
+      - name: Require production runner capacity before dispatching canaries
+        if: ${{ contains(inputs.cluster, '-prod-') }}
+        shell: bash
+        env:
+          CLUSTER: ${{ inputs.cluster }}
+        run: |
+          just kubeconfig "$CLUSTER"
+          sets=$(kubectl get autoscalingrunnersets -n arc-runners --request-timeout=15s -o json)
+          if ! jq -se 'length == 1 and any(.[0].items[]; .spec.maxRunners != 0)' <<< "$sets" >/dev/null; then
+            echo '::error::No active ARC scale sets. Integration validation is deferred, not passed. Verify the cluster, undrain if appropriate, then re-run failed jobs.'
+            exit 1
+          fi
+
       - name: Run integration tests
         run: just integration-test "${{ inputs.cluster }}" --skip-drain --skip-smoke --skip-compactor
         env:

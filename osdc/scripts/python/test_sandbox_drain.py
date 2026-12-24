@@ -133,6 +133,25 @@ def test_cli(cluster, capsys, monkeypatch):
         drain.main(["wait"])
 
 
+@pytest.mark.parametrize("bad", ["{", "null", '{"status":"ok","generation":"initial","draining":false}'])
+def test_retry_unreadable_probe(cluster, monkeypatch, bad):
+    original = drain.kubectl
+    attempts = []
+
+    def flaky(*args):
+        if args[0] == "exec" and not attempts:
+            attempts.append(args[1])
+            return json.loads(bad)
+        return original(*args)
+
+    sleeps = []
+    monkeypatch.setattr(drain, "kubectl", flaky)
+    monkeypatch.setattr(drain.time, "sleep", sleeps.append)
+    drain.resume(30)
+    assert sleeps == [5]
+    assert cluster["writes"] == 0
+
+
 def test_kubectl_output(monkeypatch):
     commands = []
 

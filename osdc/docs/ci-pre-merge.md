@@ -96,7 +96,7 @@ Slow-test failures DO NOT block merges (by design). They surface as a red check 
 - If drain/undrain fails, check the canary PR/run, live `maxRunners`, listener `gha_capacity_advertised_max_runners` and the recovery step. Missing metrics don't prove zero capacity. On sandbox clusters, check the `sandbox-drain` generation, dispatcher health and remaining task claims too.
 - If recovery failed, run `OSDC_UNTAINT_NODES=no just resume-runners meta-staging-aws-ue1` from `osdc/` with staging AWS access. This preserves refresh taints and verifies sandbox admission before restoring runner limits. Verify both workloads and the taints afterward. See [Graceful runner refresh](operations.md#graceful-runner-refresh).
 
-The drain-test job holds `osdc-tofu-<cluster>` through its recovery step (up to the 120-minute job timeout). Manual `osdc-drain.yml` and `osdc-undrain.yml` jobs share this lock and will queue behind it. For urgent manual intervention, cancel the active drain-test job first, wait for its recovery step and drain writers to stop, and inspect live limits and taints before starting the manual operation.
+The drain-test job holds `osdc-tofu-<cluster>` through its recovery step (up to the 135-minute job timeout). Manual `osdc-drain.yml` and `osdc-undrain.yml` jobs share this lock and will queue behind it. For urgent manual intervention, cancel the active drain-test job first, wait for its recovery step and drain writers to stop, and inspect live limits and taints before starting the manual operation.
 
 No notification automation today — see follow-up section.
 
