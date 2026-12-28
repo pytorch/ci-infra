@@ -95,6 +95,20 @@ The full per-cluster module list lives in `clusters.yaml` under `clusters.<id>.m
 
 For the module contract (directory layout, deploy phases, adding a new module) see [`modules.md`](modules.md).
 
+### Refresh a stale EKS provider lock
+
+The EKS base requires AWS provider 6.74 or newer within 6.x to read
+`network_firewall_connectivity_type` in shared subnet state. If OpenTofu rejects
+an older local provider lock, refresh the base providers from `osdc/` and review
+the plan before deploying:
+
+```bash
+mise exec -- tofu -chdir=modules/eks/terraform init -backend=false -upgrade
+just plan meta-staging-aws-ue2  # substitute your target cluster
+```
+
+This refreshes the base module's local lock file, not the remote state.
+
 ### Deploy a specific module
 
 ```bash
