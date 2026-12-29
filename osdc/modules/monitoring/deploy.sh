@@ -27,12 +27,53 @@ source "$UPSTREAM_ROOT/scripts/helm-upgrade.sh"
 source "$UPSTREAM_ROOT/scripts/kubectl-apply.sh"
 CFG="$UPSTREAM_ROOT/scripts/cluster-config.py"
 
+# Short digest of the Grafana Cloud credentials, for the Alloy pod template.
+# Alloy reads them through secretKeyRef env vars, which Kubernetes never
+# refreshes in running pods; a digest annotation makes a rotation change the
+# rendered chart, so helm_upgrade_if_changed rolls Alloy only when needed.
+# The values never leave this shell: printf is a builtin, so they are not
+# visible in any process's arguments.
+# One read both gates Alloy and feeds the digest: returns 2, printing nothing,
+# only when the API confirms the secret is missing; any other read error is
+# printed and returned as 1, so an unreadable secret never skips Alloy.
+alloy_credentials_digest() {
+  local namespace="$1" data err errfile rc=0
+  errfile=$(mktemp) || return 1
+  data=$(kubectl get secret grafana-cloud-credentials -n "$namespace" \
+    -o jsonpath='{.data.username}{"\n"}{.data.password}' 2>"$errfile") || rc=$?
+  err=$(<"$errfile")
+  rm -f "$errfile"
+  if [[ $rc -ne 0 ]]; then
+    if [[ "$err" == *NotFound* ]]; then
+      return 2
+    fi
+    echo "ERROR: failed to read secret grafana-cloud-credentials in '${namespace}' (exit ${rc}):" >&2
+    printf '%s\n' "$err" >&2
+    return 1
+  fi
+  [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+  local username="${data%%$'\n'*}" password=""
+  [[ "$data" == *$'\n'* ]] && password="${data#*$'\n'}"
+  if [[ -z "$username" || -z "$password" ]]; then
+    echo "ERROR: secret grafana-cloud-credentials in '${namespace}' lacks a non-empty 'username' or 'password' key." >&2
+    return 1
+  fi
+  local digest
+  digest=$(printf 'username=%s\npassword=%s\n' "$username" "$password" | sha256sum) || return 1
+  digest="${digest:0:12}"
+  if [[ ! "$digest" =~ ^[0-9a-f]{12}$ ]]; then
+    echo "ERROR: could not compute the grafana-cloud-credentials digest." >&2
+    return 1
+  fi
+  echo "$digest"
+}
+
 # --- Read per-installation monitoring config ---
 NAMESPACE=$(uv run "$CFG" "$CLUSTER" monitoring.namespace monitoring)
 
 # --- Create namespace ---
 echo "Ensuring namespace '${NAMESPACE}' exists..."
-kubectl create namespace "$NAMESPACE" 2>/dev/null || true
+kubectl_ensure_namespace "$NAMESPACE"
 
 # --- Install kube-prometheus-stack (CRDs + exporters only) ---
 # Prometheus, Grafana, and AlertManager are disabled in values.yaml.
@@ -85,7 +126,12 @@ kubectl_apply_if_changed -k "$MODULE_DIR/kubernetes/monitors/"
 # Gate: only install when the grafana-cloud-credentials secret exists.
 # Alloy independently discovers ServiceMonitor/PodMonitor CRDs, scrapes targets,
 # and pushes metrics to Grafana Cloud — fully decoupled from Prometheus.
-if kubectl get secret grafana-cloud-credentials -n "$NAMESPACE" &>/dev/null; then
+ALLOY_DIGEST_RC=0
+ALLOY_CREDENTIALS_SHA=$(alloy_credentials_digest "$NAMESPACE") || ALLOY_DIGEST_RC=$?
+if [[ $ALLOY_DIGEST_RC -ne 0 && $ALLOY_DIGEST_RC -ne 2 ]]; then
+  exit "$ALLOY_DIGEST_RC"
+fi
+if [[ $ALLOY_DIGEST_RC -eq 0 ]]; then
   GRAFANA_CLOUD_URL=$(uv run "$CFG" "$CLUSTER" monitoring.grafana_cloud_url "")
   echo "Installing Alloy (pushing to ${GRAFANA_CLOUD_URL})..."
   helm repo add grafana https://grafana.github.io/helm-charts 2>/dev/null || true
@@ -101,6 +147,9 @@ if kubectl get secret grafana-cloud-credentials -n "$NAMESPACE" &>/dev/null; the
   # Build a temporary override with per-cluster env vars
   ALLOY_OVERRIDE=$(mktemp)
   cat >"$ALLOY_OVERRIDE" <<EOF
+controller:
+  podAnnotations:
+    osdc.io/credentials-sha256: "${ALLOY_CREDENTIALS_SHA}"
 alloy:
   extraEnv:
     - name: GCLOUD_RW_API_USER
@@ -135,7 +184,7 @@ EOF
     grafana/alloy
 
   rm -f "$ALLOY_OVERRIDE"
-  kubectl rollout restart deployment/alloy -n "$NAMESPACE"
+  # Also verifies convergence when an earlier deploy left a rollout unfinished.
   kubectl rollout status deployment/alloy -n "$NAMESPACE" --timeout=3m
   echo "Alloy installed — pushing metrics to Grafana Cloud."
 else
