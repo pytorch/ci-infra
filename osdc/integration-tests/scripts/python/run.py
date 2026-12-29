@@ -36,7 +36,6 @@ PR_TITLE_PREFIX = "[NO REVIEW][NO MERGE] ARC smoke tests"
 WORKFLOW_TIMEOUT_MINUTES = 60
 POLL_INTERVAL_SECONDS = 30
 
-
 ECR_REGION = "us-east-1"
 ECR_ACCOUNT = "308535385114"
 ECR_REPOSITORY = "pytorch/trusted/ci-image"
@@ -307,7 +306,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main():
-    from actions_cache_checks import ActionsCacheChecks
+    from actions_cache_checks import ActionsCacheChecks, canary_release_branch
     from phases import (
         cleanup_stale_prs,
         clear_staging_pools,
@@ -366,13 +365,12 @@ def main():
         # Resolve ECR tag FIRST — failing fast avoids leaving the cluster drained.
         # Skip without arc-runners: test-ecr-pull is gated on ARC_RUNNERS and stripped, so the tag is unused.
         if has_module(cfg, "arc-runners"):
-            ecr_image_name = args.ecr_pull_image_name
             try:
                 ecr_pull_sha = resolve_ci_docker_hash()
             except RuntimeError as exc:
                 log.error("Failed to resolve pytorch CI image tag: %s", exc)
                 sys.exit(1)
-            ecr_pull_resolved_tag = f"{ecr_image_name}-{ecr_pull_sha}"
+            ecr_pull_resolved_tag = f"{args.ecr_pull_image_name}-{ecr_pull_sha}"
             ecr_pull_image_url = (
                 f"{ECR_ACCOUNT}.dkr.ecr.{ECR_REGION}.amazonaws.com/{ECR_REPOSITORY}:{ecr_pull_resolved_tag}"
             )
@@ -381,8 +379,8 @@ def main():
             verify_ecr_image_exists(ecr_pull_resolved_tag)
         else:
             log.info("ECR pull test — skipped (cluster has no arc-runners module)")
-            ecr_pull_sha = ""
-            ecr_pull_resolved_tag = ""
+            ecr_pull_sha = ecr_pull_resolved_tag = ""
+        release_branch = canary_release_branch(cfg, args.dry_run)
 
         # Phase 0: Cleanup
         cleanup_stale_prs(branch, canary_repo=canary_repo)
@@ -411,6 +409,7 @@ def main():
             ecr_pull_sha=ecr_pull_sha,
             region=region,
             network_policy=resolve(cfg, "vpc_cni.enable_network_policy", False) is True,
+            actions_cache_release_branch=release_branch,
         )
         pr_created_at = datetime.now(tz=UTC)
         pr_number = prepare_pr(
@@ -421,7 +420,7 @@ def main():
             log.info("DRY RUN complete. No PR created.")
             sys.exit(0)
 
-        cache_checks.start(cfg, args.cluster_id, args.upstream_dir, branch, pr_created_at, canary_repo)
+        cache_checks.start(cfg, args.cluster_id, args.upstream_dir, branch, pr_created_at, canary_repo, release_branch)
 
         # Phase 3: Parallel validation
         validation_results = run_parallel_validation(

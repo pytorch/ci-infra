@@ -649,7 +649,7 @@ class TestGenerateWorkflow:
     )
     def test_real_template_actions_cache_gating(self, modules, kept):
         """test-actions-cache needs both a runner and the cache; the rendered workflow stays valid YAML."""
-        from actions_cache_check import JOB_REPO_KEYS
+        from actions_cache_check import canary_items
 
         result = generate_workflow(
             Path(__file__).resolve().parents[3],
@@ -659,6 +659,7 @@ class TestGenerateWorkflow:
             cluster_modules=modules,
             ecr_pull_resolved_tag="testtag",
             ecr_pull_sha="testsha",
+            actions_cache_release_branch="release/2.16",
         )
         jobs = yaml.safe_load(result)["jobs"]
         assert ("test-actions-cache" in jobs) is kept
@@ -666,10 +667,15 @@ class TestGenerateWorkflow:
         if kept:
             steps = jobs["test-actions-cache"]["steps"]
             uses = [s["uses"] for s in steps if "uses" in s]
-            assert tuple("_".join(u.split("/")[:2]) for u in uses) == JOB_REPO_KEYS
-            assert all(u.endswith("@main") for u in uses)
+            paths, refs = zip(*(u.split("@") for u in uses), strict=True)
+            repos = ["/".join(path.split("/")[:2]) for path in paths]
+            assert tuple(zip(repos, refs, strict=True)) == canary_items("release/2.16")
             assert all(s["if"] is False for s in steps if "uses" in s)
             assert steps[-1]["name"] == "Verify actions-cache job running"
+
+    def test_real_template_actions_cache_needs_a_release_branch(self):
+        with pytest.raises(ValueError, match="actions_cache_release_branch"):
+            self._real_template(["arc-runners", "actions-cache"])
 
     @pytest.mark.parametrize(
         ("modules", "kept"),
@@ -692,6 +698,7 @@ class TestGenerateWorkflow:
             cluster_modules=modules,
             ecr_pull_resolved_tag="testtag",
             ecr_pull_sha="testsha",
+            actions_cache_release_branch="release/2.16",
         )
         jobs = yaml.safe_load(result)["jobs"]
         live = {"test-actions-cache-down", "test-actions-cache-cold"}
@@ -2240,26 +2247,57 @@ class TestMain:
         with (
             patch("phases.cleanup_stale_prs"),
             patch("phases.ensure_canary_repo", return_value=tmp_path),
-            patch("phases.generate_workflow", return_value="wf"),
+            patch("phases.generate_workflow", return_value="wf") as mock_gen,
             patch("run.verify_ecr_image_exists"),
             patch("run.resolve_ci_docker_hash", return_value="abc"),
             patch("phases.prepare_pr", return_value=99),
             patch("phases_validation.run_parallel_validation", return_value={"smoke": {"status": "skipped"}}),
             patch("phases_validation.wait_for_workflows", return_value=[]),
             patch("actions_cache_checks.ActionsCacheChecks", return_value=checks),
+            patch("actions_cache_checks.resolve_release_branch", return_value="release/2.16") as mock_resolve,
             patch("phases_validation.print_report", return_value=False) as mock_report,
             pytest.raises(SystemExit) as exc_info,
         ):
             main()
 
         assert exc_info.value.code == 1
-        cfg, cluster_id, upstream_dir, branch, _, repo = checks.start.call_args.args
+        mock_resolve.assert_called_once_with("pytorch/pytorch:main", False)
+        assert mock_gen.call_args.kwargs["actions_cache_release_branch"] == "release/2.16"
+        cfg, cluster_id, upstream_dir, branch, _, repo, release_branch = checks.start.call_args.args
+        assert release_branch == "release/2.16"
         assert cfg["defaults"]["actions_cache"]["repos"] == "pytorch/pytorch:main"
         assert (cluster_id, upstream_dir) == ("meta-staging-aws-ue1", tmp_path)
         assert branch == "osdc-integration-test-meta-staging-aws-ue1"
         assert repo == CANARY_REPO
         assert mock_report.call_args.args[3] == {"smoke": {"status": "skipped"}, **checks.results.return_value}
         checks.stop.assert_called_once_with()
+
+    @patch("run.parse_args")
+    def test_main_unresolved_release_branch_stops_before_any_change(self, mock_parse_args, tmp_path):
+        """Without a release branch for the canary the run fails while the cluster and the canary repo are untouched."""
+        from run import main
+
+        clusters_yaml = tmp_path / "clusters.yaml"
+        cluster = {"cluster_name": "c", "modules": ["actions-cache", "arc-runners"]}
+        clusters_yaml.write_text(yaml.dump({"clusters": {"meta-staging-aws-ue1": cluster}}))
+        args = self._wired_args(clusters_yaml, tmp_path)
+        args.skip_drain = False
+        mock_parse_args.return_value = args
+
+        with (
+            patch("run.verify_ecr_image_exists"),
+            patch("run.resolve_ci_docker_hash", return_value="abc"),
+            patch("actions_cache_checks.resolve_release_branch", side_effect=RuntimeError("no release branch")),
+            patch("phases.cleanup_stale_prs") as mock_cleanup,
+            patch("phases.clear_staging_pools") as mock_clear,
+            patch("phases.ensure_canary_repo") as mock_ensure,
+            pytest.raises(RuntimeError, match="no release branch"),
+        ):
+            main()
+
+        mock_cleanup.assert_not_called()
+        mock_clear.assert_not_called()
+        mock_ensure.assert_not_called()
 
     @patch("run.parse_args")
     def test_main_without_actions_cache_reports_no_row(self, mock_parse_args, clusters_yaml, tmp_path):

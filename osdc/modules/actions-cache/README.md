@@ -1,14 +1,18 @@
 # actions-cache
 
 A per-cluster cache of the GitHub Actions archives that runner pods download for local
-actions of busy repositories. `repos.yaml` lists the commits it holds.
+actions of busy repositories. `repos.yaml` lists the commits it holds: `main` and the newest
+release branch of `pytorch/pytorch` and `pytorch/test-infra`, and the third-party action
+versions that OSDC jobs use most.
 
 ## What it solves
 
 Workflows that reference actions in `pytorch/pytorch@main` or `pytorch/test-infra@main`
 make every runner download that repo's tarball from `codeload.github.com` in "Set up job".
 Right after a merge to main, hundreds of runner pods ask codeload for the same new tarball
-at once, and codeload answers HTTP 429: the job fails before its first step.
+at once, and codeload answers HTTP 429: the job fails before its first step. Release branches
+reference their own actions the same way, and every job also downloads its third-party actions
+from codeload.
 
 The actions/runner (since v2.310.0) can take archives from a local directory instead:
 with `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=<dir>` set, it looks for
@@ -66,6 +70,39 @@ entries between polls. The fetcher's readiness, and so `deploy-module`, waits fo
 plain branch entries; `just smoke` and the live tests check every entry.
 
 An archive stays in the bucket and on the nodes for as long as an entry names its commit.
+
+### Keeping the pins current
+
+A workflow that moves to a version not listed here only loses the cache: it downloads that action
+from codeload. To refresh the list:
+
+1. Find the jobs that run most on OSDC, in the PyTorch HUD ClickHouse database:
+
+   ```sql
+   SELECT
+       repository_full_name AS repo,
+       workflow_name,
+       replaceRegexpOne(name, '[(,].*', '') AS job,
+       count() AS jobs,
+       any(id) AS example_job_id
+   FROM default.workflow_job
+   WHERE
+       created_at >= now() - INTERVAL 7 DAY
+       AND (runner_group_name LIKE 'meta-prod-aws-%' OR runner_group_name LIKE 'lf-prod-aws-%')
+   GROUP BY repo, workflow_name, job
+   ORDER BY jobs DESC
+   LIMIT 50
+   ```
+
+2. Read which archives each one downloads, with the commit every reference resolved to:
+
+   ```bash
+   gh api --allow-escape-sequences repos/<repo>/actions/jobs/<example_job_id>/logs \
+     | grep -a 'Download action repository'
+   ```
+
+3. Add up the jobs per commit, and edit `repos.yaml`. Redeploy `actions-cache`, then every
+   `arc-runners*` module: a runner pod asks only for the entries it was rendered with.
 
 ## Deploy
 
@@ -126,7 +163,7 @@ shows what it linked, and the error behind anything it skipped.
 
 | Report row | What must hold |
 |------------|----------------|
-| `Actions cache` | In a real job, the runner takes each repo in `actions_cache.repos` from the cache and downloads the others from codeload |
+| `Actions cache` | In a real job, the runner takes each action whose commit an entry of `actions_cache.repos` holds from the cache, and downloads the others from codeload |
 | `Actions cache unreachable` | In a pod on the runner fleet, `sync.py` pointed at a port where nothing listens gives up within 20 s, exits 0 and links nothing |
 | `Actions cache cold` | In such a pod, 4 copies of `sync.py` started together on an empty cache download each archive once, and all of them link it |
 
@@ -141,9 +178,10 @@ test-only runner types:
 The cold test needs a fresh node. A repeat while the node is still up fails with "the cache was not
 cold": wait until Karpenter has removed the idle node.
 
-The canary job references `pytorch/pytorch`, `pytorch/test-infra` and `pytorch/ci-infra`. It proves
-the codeload fallback only while one of them is not cached, so keep `pytorch/ci-infra` out of
-`actions_cache.repos`.
+The canary job references `main` of `pytorch/pytorch`, `pytorch/test-infra` and `pytorch/ci-infra`,
+the newest release branch of `pytorch/pytorch` that the fetcher serves, and one pinned
+`actions/checkout`. It proves the codeload fallback only while one of them is not cached, so keep
+`pytorch/ci-infra` out of `actions_cache.repos`.
 
 The pod checks use emptyDirs, never the node's cache. Their pods carry the label
 `osdc.io/integration-test=actions-cache`.

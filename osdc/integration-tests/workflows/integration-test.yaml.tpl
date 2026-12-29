@@ -830,22 +830,18 @@ jobs:
   # BEGIN_ACTIONS_CACHE
   # ── Actions Archive Cache ──────────────────────────────────────────────
   # The skipped actions are still downloaded in "Set up job": actions_cache_check.py reads the runner's _diag
-  # trace while the last step keeps the pod alive. pytorch/ci-infra stays uncached to prove the codeload fallback.
+  # trace while the last step keeps the pod alive. The trace names no ref, so the check goes by the order of these
+  # steps: CANARY_ACTIONS there lists them. pytorch/ci-infra stays uncached to prove the codeload fallback.
   test-actions-cache:
     runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
     container:
       image: python:3.12-slim
     steps:
-      - name: Fetch a pytorch/pytorch action (never runs)
-        if: false
-        uses: pytorch/pytorch/.github/actions/chown-workspace@main
-      - name: Fetch a pytorch/test-infra action (never runs)
-        if: false
-        uses: pytorch/test-infra/.github/actions/check-disk-space@main
-      - name: Fetch a pytorch/ci-infra action (never runs)
-        if: false
-        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
-        with: { manifest: unused }
+      - { if: false, uses: pytorch/pytorch/.github/actions/chown-workspace@main }
+      - { if: false, uses: "pytorch/pytorch/.github/actions/chown-workspace@{{ACTIONS_CACHE_RELEASE_BRANCH}}" }
+      - { if: false, uses: pytorch/test-infra/.github/actions/check-disk-space@main }
+      - { if: false, uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main, with: { manifest: unused } }
+      - { if: false, uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 }
       - name: Verify actions-cache job running
         run: |
           echo "RUNNER_NAME=$RUNNER_NAME"
