@@ -254,6 +254,8 @@ class Delegation:
     runner_environments: frozenset[str]
     # A directory of the client repository (delegate.path).
     path: str
+    # The MCP services a pinned file may grant (delegate.mcp_services); none by default.
+    mcp_services: frozenset[str] = frozenset()
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -485,7 +487,10 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             raise ManifestError(
                 f"{name}.clients.triggers: a delegating manifest admits only {sorted(DELEGATION_TRIGGERS)}"
             )
-        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path"}, {"path"})
+        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path", "mcp_services"}, {"path"})
+        mcp_services = _string_list(delegate.get("mcp_services", []), f"{name}.delegate.mcp_services", allow_empty=True)
+        if unknown := sorted(set(mcp_services) - MCP_SERVICES.keys()):
+            raise ManifestError(f"{name}.delegate.mcp_services: unknown services {unknown}")
         return Delegation(
             name=name,
             owner=_string(top["owner"], f"{name}.owner"),
@@ -494,6 +499,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             workflows=workflows,
             runner_environments=runners,
             path=_string(delegate["path"], f"{name}.delegate.path", TRUSTED_PATH_RE),
+            mcp_services=frozenset(mcp_services),
         )
 
     model = ""
