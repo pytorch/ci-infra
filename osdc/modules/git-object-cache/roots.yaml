@@ -1,0 +1,17 @@
+# Default public roots of the Git object cache. A cluster's git_object_cache.roots in
+# clusters.yaml replaces the whole list. Dependencies are never listed here: they come from
+# the verified default branch of each root.
+#
+# repo_id is the opaque id in the service's URLs. Data is kept per repository name, so giving
+# an existing repo_id to another repository drops that id's cached data and warms it again.
+# aliases are other owner/repo names whose clients mean the same repository.
+# complete_tags keeps every upstream tag warm instead of the release tags alone.
+roots:
+  - repo_id: pt
+    name: pytorch/pytorch
+    aliases: []
+    complete_tags: false
+  - repo_id: et
+    name: pytorch/executorch
+    aliases: []
+    complete_tags: false

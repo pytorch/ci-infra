@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OSDC Git object cache, version 1",
+  "description": "The two JSON documents of the service: `config`, mounted at /etc/osdc-git-cache/v1/config.json, and `lookup`, the HTTP 200 body of GET /v1/lookup/<repoId>/<oid>?profile=<profile>. A client treats a document that does not validate, or whose repoId, oid or profile is not the one it asked for, as no cache.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/config"
+    },
+    {
+      "$ref": "#/$defs/lookup"
+    }
+  ],
+  "$defs": {
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "replicas",
+        "roots",
+        "maxStaleMainSeconds"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "replicas": {
+          "description": "Service origins, in order.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/httpsOrigin"
+          }
+        },
+        "roots": {
+          "description": "No name or alias occurs twice after case folding and dropping an optional final .git.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root"
+          }
+        },
+        "maxStaleMainSeconds": {
+          "description": "Oldest auxiliary main a client may use when its refresh is not fresh. 0 forbids a stale one.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 43200
+        }
+      }
+    },
+    "lookup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "repoId",
+        "oid",
+        "profile",
+        "status",
+        "generation",
+        "main",
+        "tagsComplete",
+        "dependencies",
+        "retryAfterMs"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "repoId": {
+          "$ref": "#/$defs/handle"
+        },
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "profile": {
+          "enum": [
+            "pin",
+            "pin-main",
+            "pin-main-tags"
+          ]
+        },
+        "status": {
+          "description": "hit: served now. pending: a fill was started or joined. busy: overloaded, no fill was joined. miss: unavailable, unsupported or failed.",
+          "enum": [
+            "hit",
+            "pending",
+            "busy",
+            "miss"
+          ]
+        },
+        "generation": {
+          "description": "The value of the X-OSDC-Git-Generation header of every Git request that uses this hit, at the replica that answered.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/handle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "main": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/main"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tagsComplete": {
+          "description": "The generation holds every tag upstream has now.",
+          "type": "boolean"
+        },
+        "dependencies": {
+          "description": "Repositories the root's verified default branch refers to, directly or not. Hints: look up each actual gitlink. Empty when none applies.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/dependency"
+          }
+        },
+        "retryAfterMs": {
+          "description": "Advised wait before the next poll.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "hit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "generation": {
+                "$ref": "#/$defs/handle"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "generation": {
+                "type": "null"
+              },
+              "main": {
+                "type": "null"
+              },
+              "tagsComplete": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "pending"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "retryAfterMs": {
+                "type": "integer"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "retryAfterMs": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "hit"
+              },
+              "profile": {
+                "const": "pin"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "main": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "hit"
+              },
+              "profile": {
+                "const": "pin-main"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "main": {
+                "$ref": "#/$defs/main"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "hit"
+              },
+              "profile": {
+                "const": "pin-main-tags"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "main": {
+                "type": "object",
+                "properties": {
+                  "refresh": {
+                    "const": "fresh"
+                  }
+                }
+              },
+              "tagsComplete": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "handle": {
+      "description": "A repo id or generation handle: opaque.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "oid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "repoName": {
+      "description": "owner/repo, not a URL. Compare after case folding and dropping an optional final .git.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{0,2}(?:\\.[gG][iI][tT])?$)[A-Za-z0-9._-]{1,100}(?:\\.[gG][iI][tT])?$"
+    },
+    "httpsOrigin": {
+      "description": "No path, query, fragment or credentials.",
+      "type": "string",
+      "pattern": "^https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$"
+    },
+    "root": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repoId",
+        "name",
+        "aliases"
+      ],
+      "properties": {
+        "repoId": {
+          "$ref": "#/$defs/handle"
+        },
+        "name": {
+          "$ref": "#/$defs/repoName"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/repoName"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repoId",
+        "name",
+        "aliases",
+        "pins"
+      ],
+      "properties": {
+        "repoId": {
+          "$ref": "#/$defs/handle"
+        },
+        "name": {
+          "$ref": "#/$defs/repoName"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/repoName"
+          },
+          "uniqueItems": true
+        },
+        "pins": {
+          "description": "Commits of it the replica holds.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/oid"
+          }
+        }
+      }
+    },
+    "main": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "oid",
+        "observedAt",
+        "refresh"
+      ],
+      "properties": {
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "observedAt": {
+          "description": "Unix seconds when upstream last confirmed oid. A client refuses one more than 30 seconds in its future.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "refresh": {
+          "description": "fresh: confirmed by the latest refresh. transient: that refresh failed. backoff: upstream asked to wait, or repeated failures delay the next one.",
+          "enum": [
+            "fresh",
+            "transient",
+            "backoff"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+# The cluster-wide record of which repositories are public, their revocation epochs and the
+# newest main each replica saw. The servers write its content.
+#
+# It must never get a `data` key here: every deploy re-applies this file, and a three-way
+# apply leaves live data alone only while the manifest never named any. A reset record makes
+# every replica discard the repositories it holds.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: git-object-cache-visibility
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache

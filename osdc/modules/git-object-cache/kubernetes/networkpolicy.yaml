@@ -1,0 +1,129 @@
+# Network isolation of the git-object-cache namespace. Release jobs must never read from this
+# cache, and these policies are what keeps them out, so deploy.sh refuses to run the cache
+# where the VPC CNI does not enforce them.
+#
+# networkpolicy-egress.yaml.tpl adds the one rule that needs a per-cluster address.
+#
+# Ports are container ports: the node agent matches ingress after the Service DNAT. On egress it
+# sees the ClusterIP, which the policy controller adds only for Services whose selector carries
+# every label of the rule's podSelector (see replica-service.yaml.tpl).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: git-object-cache-ingress
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: git-object-cache
+  policyTypes:
+    - Ingress
+  ingress:
+    # Job pods that positively say they are standard ones. A release job's runner class is only
+    # a node affinity, not a pod label, so the client label alone would admit a release pod that
+    # got it by mistake.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: arc-runners
+          podSelector:
+            matchLabels:
+              osdc.io/git-object-cache: client
+              osdc.io/workflow-class: standard
+            matchExpressions:
+              - key: osdc.io/runner-class
+                operator: NotIn
+                values: [release]
+      ports:
+        - protocol: TCP
+          port: 8443
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: git-object-cache
+      ports:
+        - protocol: TCP
+          port: 8444
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+      ports:
+        - protocol: TCP
+          port: 9090
+
+---
+# DNS through the kube-dns ClusterIP, which NodeLocal DNSCache intercepts on the node.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dns-egress
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+---
+# GitHub's address ranges move and a NetworkPolicy cannot name a host, so 443 is open to any
+# address.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: git-object-cache-egress
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: git-object-cache
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: "::/0"
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: git-object-cache
+      ports:
+        - protocol: TCP
+          port: 8444

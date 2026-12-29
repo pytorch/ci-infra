@@ -1,0 +1,62 @@
+# Each account reaches named objects only. RBAC cannot limit `create` to a name, so nothing here
+# may create: deploy.sh creates the objects the rotator fills.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: git-object-cache
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["git-object-cache-visibility"]
+    verbs: ["get", "update"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: git-object-cache
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: git-object-cache
+subjects:
+  - kind: ServiceAccount
+    name: git-object-cache
+    namespace: git-object-cache
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: git-object-cache-cert-rotator
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["git-object-cache-ca", "git-object-cache-tls"]
+    verbs: ["get", "update"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: git-object-cache-cert-rotator
+  namespace: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: git-object-cache-cert-rotator
+subjects:
+  - kind: ServiceAccount
+    name: git-object-cache-cert-rotator
+    namespace: git-object-cache

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: git-object-cache
+  labels:
+    osdc.io/module: git-object-cache
+    app.kubernetes.io/name: git-object-cache
