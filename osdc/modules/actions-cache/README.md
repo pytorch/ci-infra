@@ -137,8 +137,8 @@ The pod checks use emptyDirs, never the node's cache. Their pods carry the label
 ## Measuring
 
 Codeload failures in "Set up job" per 30 minutes per runner group, from the PyTorch HUD
-ClickHouse database (`default.workflow_job`). Compare the weeks before and after a
-cluster gets the module.
+ClickHouse database (`default.workflow_job`). Compare equal windows before and after a
+cluster gets the module, or a change to its `repos`.
 
 ```sql
 SELECT
@@ -158,6 +158,12 @@ WHERE
 GROUP BY bucket, runner_group_name
 ORDER BY bucket, runner_group_name
 ```
+
+The wait the cache adds to a runner pod's start is the duration of its `actions-cache-sync` init
+container: `finishedAt` minus `startedAt` in the pod's `status.initContainerStatuses`, readable
+only while the ephemeral pod exists. The `seconds=` in that container's log is the time from its
+start to each repo's outcome, so the values overlap: the largest shows which repo held the pod
+up, and their sum means nothing.
 
 ## Removal
 
