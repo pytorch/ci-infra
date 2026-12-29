@@ -649,9 +649,10 @@ class TestGenerateWorkflow:
     )
     def test_real_template_actions_cache_gating(self, modules, kept):
         """test-actions-cache needs both a runner and the cache; the rendered workflow stays valid YAML."""
-        upstream = Path(__file__).resolve().parents[3]
+        from actions_cache_check import JOB_REPO_KEYS
+
         result = generate_workflow(
-            upstream,
+            Path(__file__).resolve().parents[3],
             prefix="mt-",
             cluster_id="x",
             cluster_name="x",
@@ -665,7 +666,7 @@ class TestGenerateWorkflow:
         if kept:
             steps = jobs["test-actions-cache"]["steps"]
             uses = [s["uses"] for s in steps if "uses" in s]
-            assert [u.split("/.github/")[0] for u in uses] == ["pytorch/pytorch", "pytorch/test-infra"]
+            assert tuple("_".join(u.split("/")[:2]) for u in uses) == JOB_REPO_KEYS
             assert all(u.endswith("@main") for u in uses)
             assert all(s["if"] is False for s in steps if "uses" in s)
             assert steps[-1]["name"] == "Verify actions-cache job running"

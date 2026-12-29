@@ -829,13 +829,8 @@ jobs:
 
   # BEGIN_ACTIONS_CACHE
   # ── Actions Archive Cache ──────────────────────────────────────────────
-  # The two `uses:` steps never run, but the runner downloads the actions of every
-  # step in "Set up job", before any `if:` is evaluated, so each repo the cluster's
-  # actions_cache.repos lists must come from the node's actions-cache and the others from
-  # codeload. The runner logs both only in its _diag trace, which is deleted
-  # with the ephemeral runner pod: the orchestrator (actions_cache_check.py) reads it
-  # with kubectl exec while the last step keeps the pod alive, and fails the run unless
-  # every cached repo was a hit and every other one a codeload download.
+  # The skipped actions are still downloaded in "Set up job": actions_cache_check.py reads the runner's _diag
+  # trace while the last step keeps the pod alive. pytorch/ci-infra stays uncached to prove the codeload fallback.
   test-actions-cache:
     runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
     container:
@@ -847,6 +842,10 @@ jobs:
       - name: Fetch a pytorch/test-infra action (never runs)
         if: false
         uses: pytorch/test-infra/.github/actions/check-disk-space@main
+      - name: Fetch a pytorch/ci-infra action (never runs)
+        if: false
+        uses: pytorch/ci-infra/osdc/modules/agent-sandbox/action@main
+        with: { manifest: unused }
       - name: Verify actions-cache job running
         run: |
           echo "RUNNER_NAME=$RUNNER_NAME"

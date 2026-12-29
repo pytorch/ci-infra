@@ -27,7 +27,7 @@ RUNNER_NAMESPACE = "arc-runners"
 RUNNER_CONTAINER = "runner"
 VIEW_DIR = "/opt/actions-cache-view"
 # The repos whose @main actions the canary job references: those in actions_cache.repos must hit, the others use codeload.
-JOB_REPO_KEYS = ("pytorch_pytorch", "pytorch_test-infra")
+JOB_REPO_KEYS = ("pytorch_pytorch", "pytorch_test-infra", "pytorch_ci-infra")
 COPY_FAILURE = "Failed to copy action archive"
 DIAG_LOG_COMMAND = "cat /home/runner/_diag/Worker_*.log"
 
@@ -51,9 +51,12 @@ def hit_marker(repo_key: str) -> str:
 
 
 def expected_repo_keys(repos: str | None) -> tuple[str, ...]:
-    """JOB_REPO_KEYS the cluster caches, from actions_cache.repos (owner/repo[:branch],...); all when unset."""
+    """JOB_REPO_KEYS the cluster caches, from actions_cache.repos (owner/repo[:branch],...)."""
     if not repos:
-        return JOB_REPO_KEYS
+        # Importing run puts generate_runners' directory on sys.path.
+        from generate_runners import DEFAULT_ACTIONS_CACHE_REPOS
+
+        repos = DEFAULT_ACTIONS_CACHE_REPOS
     entries = [item.strip().partition(":") for item in repos.split(",")]
     configured = {repo.replace("/", "_") for repo, sep, branch in entries if not sep or branch == "main"}
     return tuple(key for key in JOB_REPO_KEYS if key in configured)
@@ -65,9 +68,7 @@ def downloaded_from_codeload(text: str, repo_key: str) -> bool:
     return re.search(rf"Save archive '[^']*/{repo}/", text, re.IGNORECASE) is not None
 
 
-def evaluate_diag_log(
-    text: str, repo_keys: Iterable[str] = JOB_REPO_KEYS, codeload_keys: Iterable[str] = ()
-) -> tuple[bool, str]:
+def evaluate_diag_log(text: str, repo_keys: Iterable[str], codeload_keys: Iterable[str] = ()) -> tuple[bool, str]:
     """Pass only when *repo_keys* were cache hits, *codeload_keys* codeload downloads, and no copy failed."""
     repo_keys = tuple(repo_keys)
     codeload_keys = tuple(codeload_keys)
@@ -279,7 +280,7 @@ class ActionsCacheObserver(JobPodsObserver):
         pr_created_at: datetime,
         canary_repo: str,
         *,
-        repo_keys: Iterable[str] = JOB_REPO_KEYS,
+        repo_keys: Iterable[str],
         codeload_keys: Iterable[str] = (),
         **kwargs,
     ):

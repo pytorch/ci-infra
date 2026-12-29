@@ -1,15 +1,15 @@
 # actions-cache
 
 A per-cluster cache of the GitHub Actions archives that runner pods download for local
-actions of busy repositories (as configured, `pytorch/pytorch@main`; the code also supports
-`pytorch/test-infra@main` and other repos through `actions_cache.repos`).
+actions of busy repositories (`pytorch/pytorch@main` and `pytorch/test-infra@main`, set in
+`actions_cache.repos`).
 
 ## What it solves
 
-Workflows that reference actions in `pytorch/pytorch@main` make every runner download
-that repo's tarball from `codeload.github.com` in "Set up job". Right after a merge to main,
-hundreds of runner pods ask codeload for the same new tarball at once, and codeload
-answers HTTP 429: the job fails before its first step.
+Workflows that reference actions in `pytorch/pytorch@main` or `pytorch/test-infra@main`
+make every runner download that repo's tarball from `codeload.github.com` in "Set up job".
+Right after a merge to main, hundreds of runner pods ask codeload for the same new tarball
+at once, and codeload answers HTTP 429: the job fails before its first step.
 
 The actions/runner (since v2.310.0) can take archives from a local directory instead:
 with `ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=<dir>` set, it looks for
@@ -48,7 +48,7 @@ enabled per cluster by listing `actions-cache` in its `modules:` right after `ar
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `repos` | `pytorch/pytorch:main` | Comma-separated `owner/repo:branch` the fetcher follows (one branch per repo); with the key unset, the scripts fall back to `pytorch/pytorch:main,pytorch/test-infra:main` |
+| `repos` | `pytorch/pytorch:main,pytorch/test-infra:main` | Comma-separated `owner/repo:branch` the fetcher follows (one branch per repo). A starting runner pod waits for the current archive of every one |
 | `poll_interval_seconds` | `30` | How often the fetcher checks each branch. It never asks GitHub more than once every 30 s per repo (`REFRESH_MIN_INTERVAL_S`), because GitHub also rate-limits git requests |
 | `retention_hours` | `24` | Age after which the fetcher deletes an archive from the bucket |
 | `wait_timeout_seconds` | `110` | How long the init container may wait for the current archives before the pod starts without them |
@@ -127,9 +127,9 @@ test-only runner types:
 The cold test needs a fresh node. A repeat while the node is still up fails with "the cache was not
 cold": wait until Karpenter has removed the idle node.
 
-The canary job references `pytorch/pytorch` and `pytorch/test-infra`. It proves the codeload
-fallback only while one of them is not cached: a cluster that caches both needs an uncached
-action added to the job to keep that proof.
+The canary job references `pytorch/pytorch`, `pytorch/test-infra` and `pytorch/ci-infra`. It proves
+the codeload fallback only while one of them is not cached, so keep `pytorch/ci-infra` out of
+`actions_cache.repos`.
 
 The pod checks use emptyDirs, never the node's cache. Their pods carry the label
 `osdc.io/integration-test=actions-cache`.
@@ -137,8 +137,8 @@ The pod checks use emptyDirs, never the node's cache. Their pods carry the label
 ## Measuring
 
 Codeload failures in "Set up job" per 30 minutes per runner group, from the PyTorch HUD
-ClickHouse database (`default.workflow_job`). Compare the weeks before and after a
-cluster gets the module.
+ClickHouse database (`default.workflow_job`). Compare equal windows before and after a
+cluster gets the module, or a change to its `repos`.
 
 ```sql
 SELECT
@@ -158,6 +158,12 @@ WHERE
 GROUP BY bucket, runner_group_name
 ORDER BY bucket, runner_group_name
 ```
+
+The wait the cache adds to a runner pod's start is the duration of its `actions-cache-sync` init
+container: `finishedAt` minus `startedAt` in the pod's `status.initContainerStatuses`, readable
+only while the ephemeral pod exists. The `seconds=` in that container's log is the time from its
+start to each repo's outcome, so the values overlap: the largest shows which repo held the pod
+up, and their sum means nothing.
 
 ## Removal
 
