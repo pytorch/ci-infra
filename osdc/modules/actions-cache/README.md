@@ -1,8 +1,7 @@
 # actions-cache
 
 A per-cluster cache of the GitHub Actions archives that runner pods download for local
-actions of busy repositories (`pytorch/pytorch@main` and `pytorch/test-infra@main`, set in
-`actions_cache.repos`).
+actions of busy repositories. `repos.yaml` lists the commits it holds.
 
 ## What it solves
 
@@ -21,21 +20,21 @@ checked.
 ## How it works
 
 1. **Fetcher** (Deployment `actions-cache-fetcher` in namespace `actions-cache`, one
-   replica on the base nodes): keeps a shallow bare mirror of each configured repo,
-   polls its branch every `poll_interval_seconds` with `git ls-remote`, and on a new
-   SHA builds a deterministic archive (`git archive` + `pigz`, one top-level directory
+   replica on the base nodes): keeps one shallow bare mirror per configured repo,
+   polls its branches every `poll_interval_seconds` with a single `git ls-remote`, and
+   for each SHA it does not have yet builds a deterministic archive (`git archive` + `pigz`, one top-level directory
    `<owner>-<repo>-<sha>/` as codeload has), validates it and uploads it to the bucket
    with its SHA-256 as object metadata. It serves the current state at
    `http://actions-cache-fetcher.actions-cache.svc.cluster.local:8080/v1/state`, with a
    presigned GET URL for each archive (signed for 600 s, reused for at most 60 s), and
-   prunes archives older than
-   `retention_hours`.
+   prunes archives older than `retention_hours` that no entry needs.
 2. **S3**: one private bucket per cluster, `pytorch-actions-cache-<cluster_id>`, in the
-   cluster's region (`terraform/`). Objects expire after 30 days as a backstop.
+   cluster's region (`terraform/`). Objects expire after 30 days as a backstop; the
+   fetcher renews the ones still in use after 14, so a pin or a quiet branch never expires.
 3. **Init container** `actions-cache-sync` in every ARC runner pod (the
    `BEGIN_ACTIONS_CACHE` block of `modules/arc-runners/templates/runner.yaml.tpl`) runs
    `sync.py` from the ConfigMap `arc-runners/actions-cache-sync-script`. It asks the
-   fetcher for the state, makes sure each current archive is on the node under
+   fetcher for the state, makes sure each configured archive is on the node under
    `/mnt/actions-cache` (one download per node, under a lock), verifies its full SHA-256
    and only then links it into the pod's own view directory `/opt/actions-cache-view`.
 4. **Runner**: mounts both directories read-only and runs with
@@ -48,10 +47,25 @@ enabled per cluster by listing `actions-cache` in its `modules:` right after `ar
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `repos` | `pytorch/pytorch:main,pytorch/test-infra:main` | Comma-separated `owner/repo:branch` the fetcher follows (one branch per repo). A starting runner pod waits for the current archive of every one |
+| `repos` | the list in `repos.yaml` | The commits to hold: a YAML list, or one comma-separated string, of the entries below. A cluster's own value replaces the whole default list |
 | `poll_interval_seconds` | `30` | How often the fetcher checks each branch. It never asks GitHub more than once every 30 s per repo (`REFRESH_MIN_INTERVAL_S`), because GitHub also rate-limits git requests |
 | `retention_hours` | `24` | Age after which the fetcher deletes an archive from the bucket |
-| `wait_timeout_seconds` | `110` | How long the init container may wait for the current archives before the pod starts without them |
+| `wait_timeout_seconds` | `110` | How long the init container may take, waiting included, before the pod starts with what it has |
+
+A repo can have any number of entries:
+
+| Entry | Holds | A starting pod |
+|-------|-------|----------------|
+| `owner/repo:branch` | The branch's current commit | waits for it |
+| `owner/repo:release/*` or `owner/repo:release/*:N` | The current commits of the newest `N` (default 1) branches named `release/X.Y` or `release/X.Y.Z` | takes it if it is ready |
+| `owner/repo@<40-character SHA>` | That commit; GitHub is asked for it once, never polled | takes it if it is ready |
+
+Only plain branch entries hold a pod up, because their commit changes with every merge and jobs
+ask for the new one at once. While one of them is not ready, the pod links the other
+entries between polls. The fetcher's readiness, and so `deploy-module`, waits for the same
+plain branch entries; `just smoke` and the live tests check every entry.
+
+An archive stays in the bucket and on the nodes for as long as an entry names its commit.
 
 ## Deploy
 
@@ -63,7 +77,7 @@ just deploy-module <cluster> arc-runners    # and every other arc-runners* modul
 
 `deploy.sh` builds the fetcher image into Harbor (`harbor:30002/osdc/actions-cache-fetcher`)
 only when its content tag (`scripts/python/image_tag.py`) is new, pins it by digest, and
-waits up to 15 minutes for the fetcher to publish every repo's first archive.
+waits up to 15 minutes for the fetcher to publish every plain branch entry's first archive.
 `just smoke <cluster>` checks the deployed state end to end.
 
 ## Security model
@@ -91,7 +105,7 @@ Every failure falls back to codeload, as without the cache:
 - A merge the fetcher has not seen yet (up to 30 s): the init container links the previous
   commit's archive, and a job that resolves `@main` to the new one downloads it from codeload.
 - Archive missing, not yet published for a brand-new SHA, or failing verification:
-  that repo is left out of the view.
+  that commit is left out of the view.
 - Init container error of any kind: it logs the error and exits 0; the pod starts.
 - ConfigMap missing: the init container's command skips the script.
 
@@ -162,7 +176,7 @@ ORDER BY bucket, runner_group_name
 The wait the cache adds to a runner pod's start is the duration of its `actions-cache-sync` init
 container: `finishedAt` minus `startedAt` in the pod's `status.initContainerStatuses`, readable
 only while the ephemeral pod exists. The `seconds=` in that container's log is the time from its
-start to each repo's outcome, so the values overlap: the largest shows which repo held the pod
+start to each entry's outcome, so the values overlap: the largest shows which entry held the pod
 up, and their sum means nothing.
 
 ## Removal

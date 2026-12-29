@@ -6,7 +6,7 @@ from datetime import datetime
 
 from actions_cache_check import JobPodsObserver, downloaded_from_codeload, read_diag_log, run_kubectl
 from actions_cache_pod_checks import MAX_UNREACHABLE_SECONDS, container_seconds
-from actions_cache_sync_log import configured_repos, evaluate_single_download, evaluate_unreachable
+from actions_cache_sync_log import EntrySpec, configured_entries, evaluate_single_download, evaluate_unreachable
 
 MODULE = "arc-runners-cache-test"
 STEP_NAME = "Keep the runner pod alive"
@@ -31,9 +31,9 @@ def most_at_once(runs: list[SyncRun]) -> int:
     return max(sum(start <= at <= end for start, end in spans) for at, _ in spans)
 
 
-def evaluate_down(sync: SyncRun, diag_log: str, repos: tuple[str, ...]) -> tuple[bool, str]:
+def evaluate_down(sync: SyncRun, diag_log: str, entries: tuple[EntrySpec, ...]) -> tuple[bool, str]:
     problems = []
-    passed, reason = evaluate_unreachable(sync.log, repos)
+    passed, reason = evaluate_unreachable(sync.log, entries)
     if not passed:
         problems.append(reason)
     seconds = container_seconds(sync.terminated)
@@ -48,18 +48,18 @@ def evaluate_down(sync: SyncRun, diag_log: str, repos: tuple[str, ...]) -> tuple
     return True, f"the init container gave up in {seconds:.0f}s and the runner downloaded from codeload"
 
 
-def evaluate_cold(syncs: dict[str, SyncRun], repos: tuple[str, ...]) -> tuple[bool, str]:
+def evaluate_cold(syncs: dict[str, SyncRun], entries: tuple[EntrySpec, ...]) -> tuple[bool, str]:
     nodes = sorted({sync.node for sync in syncs.values()})
     if len(nodes) != 1:
         return False, f"the runners were on {len(nodes)} nodes, expected 1: {', '.join(nodes)}"
-    passed, reason = evaluate_single_download({name: sync.log for name, sync in syncs.items()}, repos)
+    passed, reason = evaluate_single_download({name: sync.log for name, sync in syncs.items()}, entries)
     return passed, f"node {nodes[0]}: {reason}; at most {most_at_once(list(syncs.values()))} syncs ran at once"
 
 
 class _SyncObserver(JobPodsObserver):
     def __init__(self, *args, repos: str, **kwargs):
         super().__init__(*args, step_name=STEP_NAME, **kwargs)
-        self._repos = configured_repos(repos)
+        self._entries = configured_entries(repos)
 
     def _read_sync(self, runner_name: str) -> SyncRun:
         pod = json.loads(run_kubectl(["get", "pod", runner_name, "-o", "json"], self._run, self._sleep))
@@ -79,7 +79,7 @@ class CacheDownObserver(_SyncObserver):
 
     def judge(self, captured: dict[str, tuple[SyncRun, str]]) -> tuple[bool, str]:
         ((runner_name, (sync, diag_log)),) = captured.items()
-        passed, reason = evaluate_down(sync, diag_log, self._repos)
+        passed, reason = evaluate_down(sync, diag_log, self._entries)
         return passed, f"runner {runner_name}: {reason}"
 
 
@@ -93,7 +93,7 @@ class ColdNodeObserver(_SyncObserver):
         return self._read_sync(runner_name)
 
     def judge(self, captured: dict[str, SyncRun]) -> tuple[bool, str]:
-        return evaluate_cold(captured, self._repos)
+        return evaluate_cold(captured, self._entries)
 
 
 def start_live_checks(

@@ -1,20 +1,71 @@
-"""HTTP API of the actions-cache fetcher: /healthz, /readyz and /v1/state for the runner pods' sync."""
+"""The actions-cache fetcher's config from its environment, and its HTTP API.
+
+The API is /healthz, /readyz and /v1/state, which the runner pods' sync reads.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import socket
 import threading
 import time
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from fetcher_specs import EntrySpec, parse_entries
 
 log = logging.getLogger("fetcher")
 
+BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
 REFRESH_JOIN_S = 40
 # URLs are signed for 600 s, so a reused one always has at least 540 s left.
 PRESIGN_REUSE_S = 60
+
+
+@dataclass(frozen=True)
+class Config:
+    entries: tuple[EntrySpec, ...]
+    bucket: str
+    region: str
+    poll_interval: int
+    retention_hours: int
+    data_dir: Path
+    port: int
+
+
+def _int_env(env, name: str, default: int, low: int, high: int) -> int:
+    raw = env.get(name, "") or str(default)
+    if not raw.isdigit() or not low <= int(raw) <= high:
+        raise ValueError(f"{name}={raw!r}: want an integer from {low} to {high}")
+    return int(raw)
+
+
+def load_config(env=os.environ) -> Config:
+    """The fetcher's config from its environment. Raises ValueError on anything missing or malformed."""
+    bucket = env.get("ACTIONS_CACHE_BUCKET", "")
+    if not BUCKET_RE.fullmatch(bucket) or ".." in bucket:
+        raise ValueError(f"ACTIONS_CACHE_BUCKET={bucket!r} is not an S3 bucket name")
+    region = env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or ""
+    if not REGION_RE.fullmatch(region):
+        raise ValueError(f"AWS_REGION={region!r} is not an AWS region")
+    data_dir = env.get("DATA_DIR") or "/data"
+    if not data_dir.startswith("/"):
+        raise ValueError(f"DATA_DIR={data_dir!r} must be an absolute path")
+    return Config(
+        entries=parse_entries(env.get("ACTIONS_CACHE_REPOS", "")),
+        bucket=bucket,
+        region=region,
+        poll_interval=_int_env(env, "POLL_INTERVAL_SECONDS", 30, 1, 3600),
+        retention_hours=_int_env(env, "RETENTION_HOURS", 24, 1, 24 * 365),
+        data_dir=Path(data_dir),
+        port=_int_env(env, "PORT", 8080, 1, 65535),
+    )
 
 
 class StateServer(ThreadingHTTPServer):
@@ -68,18 +119,35 @@ def refresh_all(workers) -> None:
 
 
 def state_doc(server: StateServer, refresh: bool) -> dict:
+    """Every entry by id. `repos` holds one per repo, for clients that know a single branch of each."""
     if refresh:
         refresh_all(server.workers)
-    repos = {}
-    for worker in server.workers:
-        snap = worker.snapshot()
+    entries, repos = {}, {}
+    for snap in (snap for worker in server.workers for snap in worker.snapshots()):
         if snap["s3_key"]:
             try:
                 snap["url"] = server.presign(snap["s3_key"])
             except Exception:
-                log.exception("%s: presigning %s failed", worker.repo.full, snap["s3_key"])
-        repos[worker.repo.full] = snap
-    return {"bucket": server.bucket, "region": server.region, "repos": repos}
+                log.exception("%s: presigning %s failed", snap["id"], snap["s3_key"])
+        entries[snap["id"]] = snap
+        if snap["repo"] not in repos or snap["branch"] == "main":
+            repos[snap["repo"]] = snap
+    return {"bucket": server.bucket, "region": server.region, "entries": entries, "repos": repos}
+
+
+def unpublished(workers) -> list[str]:
+    """What readiness waits for: the explicit branches or, when the config has none, every commit."""
+    explicit = any(worker.repo.branches for worker in workers)
+    waiting = []
+    for worker in workers:
+        if not explicit and not worker.reconciled:
+            waiting.append(worker.repo.full)
+        waiting += [
+            snap["id"]
+            for snap in worker.snapshots()
+            if snap["published_sha"] is None and (not explicit or snap["branch"] in worker.repo.branches)
+        ]
+    return waiting
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -100,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
             sick = [w.repo.full for w in workers if not w.healthy()]
             self._answer(503 if sick else 200, {"ok": not sick, "unhealthy": sick})
         elif url.path == "/readyz":
-            waiting = [w.repo.full for w in workers if w.snapshot()["published_sha"] is None]
+            waiting = unpublished(workers)
             self._answer(503 if waiting else 200, {"ok": not waiting, "unpublished": waiting})
         elif url.path == "/v1/state":
             refresh = parse_qs(url.query).get("refresh") == ["1"]

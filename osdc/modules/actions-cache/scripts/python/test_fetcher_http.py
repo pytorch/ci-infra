@@ -12,7 +12,21 @@ import time
 import fetcher
 import fetcher_http
 import pytest
-from test_fetcher import ENV, REPO, SHA_A, SHA_B, Clock, FakeStore, make_config, make_worker
+from test_fetcher import (
+    ENV,
+    MAIN,
+    REPO,
+    SHA_A,
+    SHA_B,
+    SHA_C,
+    Clock,
+    FakeStore,
+    main_of,
+    make_config,
+    make_worker,
+    see,
+    tips_runner,
+)
 
 
 def get(port, path):
@@ -42,31 +56,108 @@ def test_state_before_anything_is_known(api):
     port, *_ = api
     status, ctype, doc = get(port, "/v1/state")
     assert (status, ctype) == (200, "application/json")
+    entry = {
+        "id": MAIN,
+        "kind": "branch",
+        "repo": "pytorch/pytorch",
+        "repo_key": "pytorch_pytorch",
+        "branch": "main",
+        "sha": None,
+        "published_sha": None,
+        "ready": False,
+        "sha256": None,
+        "size_bytes": None,
+        "s3_key": None,
+        "url": None,
+        "updated_at": None,
+    }
     assert doc == {
         "bucket": "bkt",
         "region": "us-east-1",
-        "repos": {
-            "pytorch/pytorch": {
-                "repo": "pytorch/pytorch",
-                "repo_key": "pytorch_pytorch",
-                "branch": "main",
-                "sha": None,
-                "published_sha": None,
-                "ready": False,
-                "sha256": None,
-                "size_bytes": None,
-                "s3_key": None,
-                "url": None,
-                "updated_at": None,
-            }
-        },
+        "entries": {MAIN: entry},
+        "repos": {"pytorch/pytorch": entry},
     }
+
+
+PIN = "e" * 40
+PIN_ID = f"pytorch/pytorch@{PIN}"
+
+
+@pytest.fixture
+def server():
+    server = fetcher_http.StateServer(("::1", 0), [], FakeStore(), "bkt", "us-east-1")
+    yield server
+    server.server_close()
+
+
+def test_state_has_every_entry_and_main_as_the_repo(tmp_path, server):
+    tips = {"main": SHA_A, "release/2.16": SHA_A, "viable": SHA_B}
+    entries = f"{PIN_ID},pytorch/pytorch:viable,pytorch/pytorch:release/*,{MAIN}"
+    worker = make_worker(tmp_path, runner=tips_runner(tips), entries=entries)
+    server.workers, signed = [worker], []
+    server.store.presign = lambda key: signed.append(key) or f"https://{key}"
+    worker.refresh()
+    for id_ in (MAIN, "pytorch/pytorch:release/2.16"):
+        worker.mark_published(worker.targets[id_], SHA_A, "d" * 64, 1)
+    doc = fetcher_http.state_doc(server, refresh=False)
+    assert {id_: (e["id"], e["kind"], e["branch"], e["sha"], e["ready"]) for id_, e in doc["entries"].items()} == {
+        "pytorch/pytorch:viable": ("pytorch/pytorch:viable", "branch", "viable", SHA_B, False),
+        MAIN: (MAIN, "branch", "main", SHA_A, True),
+        "pytorch/pytorch:release/2.16": ("pytorch/pytorch:release/2.16", "branch", "release/2.16", SHA_A, True),
+        PIN_ID: (PIN_ID, "pin", None, PIN, False),
+    }
+    assert doc["repos"] == {"pytorch/pytorch": doc["entries"][MAIN]}
+    assert signed == [f"pytorch_pytorch/{SHA_A}.tar.gz"]
+    assert doc["repos"]["pytorch/pytorch"]["url"] == f"https://pytorch_pytorch/{SHA_A}.tar.gz"
+
+
+@pytest.mark.parametrize(
+    ("entries", "primary"),
+    [
+        (f"{PIN_ID},pytorch/pytorch:viable,pytorch/pytorch:strict", "pytorch/pytorch:viable"),
+        (f"{PIN_ID},pytorch/pytorch@{SHA_B}", PIN_ID),
+    ],
+)
+def test_the_repo_without_main_is_its_first_branch_else_its_first_pin(tmp_path, server, entries, primary):
+    server.workers = [make_worker(tmp_path, entries=entries)]
+    assert fetcher_http.state_doc(server, refresh=False)["repos"]["pytorch/pytorch"]["id"] == primary
+
+
+def test_a_glob_without_a_known_release_has_no_entry_yet(tmp_path, server):
+    server.workers = [make_worker(tmp_path, entries="pytorch/pytorch:release/*")]
+    doc = fetcher_http.state_doc(server, refresh=False)
+    assert (doc["entries"], doc["repos"]) == ({}, {})
+
+
+def publish(worker, id_):
+    worker.mark_published(worker.targets[id_], SHA_A, "d" * 64, 1)
+
+
+def test_readiness_waits_for_the_explicit_branches_alone(tmp_path):
+    tips = {"main": SHA_A, "release/2.16": SHA_B}
+    mixed = make_worker(tmp_path, runner=tips_runner(tips), entries=f"{MAIN},pytorch/pytorch:release/*,{PIN_ID}")
+    workers = [mixed, make_worker(tmp_path, entries=f"actions/checkout@{PIN}")]
+    mixed.refresh()
+    assert fetcher_http.unpublished(workers) == [MAIN]
+    publish(mixed, MAIN)
+    assert fetcher_http.unpublished(workers) == []
+
+
+def test_readiness_without_an_explicit_branch_waits_for_everything(tmp_path):
+    glob = make_worker(tmp_path, runner=tips_runner({"release/2.16": SHA_C}), entries="pytorch/pytorch:release/*")
+    pin = make_worker(tmp_path, entries=f"actions/checkout@{PIN}")
+    assert fetcher_http.unpublished([glob, pin]) == ["pytorch/pytorch", f"actions/checkout@{PIN}"]
+    glob.refresh()
+    assert fetcher_http.unpublished([glob, pin]) == ["pytorch/pytorch:release/2.16", f"actions/checkout@{PIN}"]
+    publish(glob, "pytorch/pytorch:release/2.16")
+    publish(pin, f"actions/checkout@{PIN}")
+    assert fetcher_http.unpublished([glob, pin]) == []
 
 
 def test_state_of_a_published_archive_carries_a_presigned_url(api):
     port, worker, *_ = api
-    worker.observe(SHA_A, worker.next_seq())
-    worker.mark_published(SHA_A, "d" * 64, 123)
+    see(worker, SHA_A)
+    worker.mark_published(main_of(worker), SHA_A, "d" * 64, 123)
     repo = get(port, "/v1/state")[2]["repos"]["pytorch/pytorch"]
     key = f"pytorch_pytorch/{SHA_A}.tar.gz"
     assert repo["ready"] is True
@@ -78,8 +169,8 @@ def test_state_of_a_published_archive_carries_a_presigned_url(api):
 
 def test_a_presign_failure_is_logged_and_leaves_url_null(api, caplog):
     port, worker, store, _ = api
-    worker.observe(SHA_A, worker.next_seq())
-    worker.mark_published(SHA_A, "d" * 64, 1)
+    see(worker, SHA_A)
+    worker.mark_published(main_of(worker), SHA_A, "d" * 64, 1)
 
     def broken(key):
         raise RuntimeError("no credentials")
@@ -135,7 +226,7 @@ def test_refresh_asks_git_before_answering(api):
 def test_health_and_readiness(api):
     port, worker, _, clock = api
     assert get(port, "/healthz")[:1] == (503,)
-    assert get(port, "/readyz") == (503, "application/json", {"ok": False, "unpublished": ["pytorch/pytorch"]})
+    assert get(port, "/readyz") == (503, "application/json", {"ok": False, "unpublished": [MAIN]})
     alive = threading.Event()
     worker.threads = [threading.Thread(target=alive.wait, args=(5,))]
     worker.threads[0].start()
@@ -145,7 +236,7 @@ def test_health_and_readiness(api):
     finally:
         alive.set()
         worker.threads[0].join(5)
-    worker.mark_published(SHA_A, "d" * 64, 1)
+    worker.mark_published(main_of(worker), SHA_A, "d" * 64, 1)
     assert get(port, "/readyz")[0] == 200
 
 

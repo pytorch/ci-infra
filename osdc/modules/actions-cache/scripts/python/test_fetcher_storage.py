@@ -1,10 +1,11 @@
-"""fetcher_storage: repo config, git commands, the mirror, archive builds and validation, and the S3 store.
+"""fetcher_storage: git commands, the mirror, archive builds and validation, and the S3 store.
 
-git and pigz are fakes; archives are real small .tar.gz files. boto3 is a fake module, since
+git and pigz are fakes, but for the tests of real refs and garbage collection; archives are real small .tar.gz files. boto3 is a fake module, since
 the test env has none and the image gets it from apt.
 """
 
 import io
+import logging
 import subprocess
 import sys
 import tarfile
@@ -12,9 +13,10 @@ import types
 
 import fetcher_storage as fs
 import pytest
+from fetcher_specs import group_by_repo, parse_entries
 
 SHA = "a" * 40
-REPO = fs.Repo("pytorch", "pytorch", "main")
+REPO = group_by_repo(parse_entries("pytorch/pytorch:main"))[0]
 TOP = REPO.top_dir(SHA)
 
 
@@ -48,46 +50,6 @@ class FakeRun:
         return [cmd[3] if cmd[1] == "-C" else cmd[1] for cmd, _ in self.calls]
 
 
-def test_repo_names():
-    repo = fs.Repo("pytorch", "test-infra", "main")
-    assert (repo.full, repo.key, repo.ref) == ("pytorch/test-infra", "pytorch_test-infra", "refs/heads/main")
-    assert repo.url == "https://github.com/pytorch/test-infra.git"
-    assert repo.top_dir(SHA) == f"pytorch-test-infra-{SHA}"
-
-
-def test_parse_repos():
-    repos = fs.parse_repos("pytorch/pytorch:main, pytorch/test-infra:release/2.9")
-    assert repos == [fs.Repo("pytorch", "pytorch", "main"), fs.Repo("pytorch", "test-infra", "release/2.9")]
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "",
-        "pytorch/pytorch",
-        "pytorch:main",
-        "pytorch/pytorch:",
-        "py_torch/pytorch:main",
-        "-pytorch/pytorch:main",
-        "pytorch/..:main",
-        "pytorch/pytorch.git:main",
-        "pytorch/py torch:main",
-        "pytorch/pytorch:ma..in",
-        "pytorch/pytorch:main.lock",
-        "pytorch/pytorch:-main",
-        "pytorch/pytorch:/main",
-        "pytorch/pytorch:a//b",
-        "pytorch/pytorch:main;rm",
-        "pytorch/pytorch:" + "a" * 201,
-        "pytorch/pytorch:main,pytorch/PyTorch:main",
-        "pytorch/pytorch:main,",
-    ],
-)
-def test_parse_repos_refuses(value):
-    with pytest.raises(ValueError, match="repo"):
-        fs.parse_repos(value)
-
-
 def test_run_git_passes_env_and_timeout():
     run = FakeRun(lambda sub, cmd: (0, "out", ""))
     assert fs.run_git(["status"], 12, run) == "out"
@@ -108,17 +70,42 @@ def test_run_git_failure_and_timeout():
         fs.run_git(["fetch"], 1, FakeRun(hang))
 
 
+def repo_of(entries):
+    return group_by_repo(parse_entries(entries))[0]
+
+
 def test_ls_remote():
-    run = FakeRun(lambda sub, cmd: (0, f"{'b' * 40}\trefs/heads/main-x\n{SHA}\trefs/heads/main\n", ""))
-    assert fs.ls_remote(REPO, run) == SHA
+    out = f"{'b' * 40}\trefs/heads/main-x\n{'b' * 40}\trefs/x/refs/heads/main\n{SHA}\trefs/heads/main\n"
+    run = FakeRun(lambda sub, cmd: (0, out, ""))
+    assert fs.ls_remote(REPO, run) == {"main": SHA}
     assert run.calls[0][0] == ["git", "ls-remote", REPO.url, "refs/heads/main"]
     assert run.calls[0][1]["timeout"] == fs.LS_REMOTE_TIMEOUT_S
 
 
-@pytest.mark.parametrize(("out", "match"), [("", "not found"), ("zz\trefs/heads/main\n", "not a 40-hex")])
-def test_ls_remote_bad_answers(out, match):
+def test_ls_remote_asks_once_for_every_branch_and_the_releases():
+    repo = repo_of("pytorch/pytorch:main,pytorch/pytorch:release/*:2,pytorch/pytorch:viable/strict")
+    names = ["main", "viable/strict", "release/2.16", "release/2.16.1", "release/2.7-torchcodec", "release/x/2.1"]
+    out = "".join(f"{SHA}\trefs/heads/{name}\n" for name in names)
+    run = FakeRun(lambda sub, cmd: (0, out, ""))
+    assert set(fs.ls_remote(repo, run)) == {"main", "viable/strict", "release/2.16", "release/2.16.1"}
+    assert [cmd for cmd, _ in run.calls] == [
+        ["git", "ls-remote", repo.url, "refs/heads/main", "refs/heads/viable/strict", "refs/heads/release/*"]
+    ]
+
+
+def test_ls_remote_reports_a_missing_branch_and_keeps_the_others(caplog):
+    repo = repo_of("pytorch/pytorch:gone,pytorch/pytorch:main")
+    with caplog.at_level(logging.ERROR, logger="fetcher"):
+        assert fs.ls_remote(repo, FakeRun(lambda sub, cmd: (0, f"{SHA}\trefs/heads/main\n", ""))) == {"main": SHA}
+    assert "found no branch gone" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("result", "match"), [((0, "zz\trefs/heads/main\n", ""), "not a 40-hex"), ((128, "", "fatal: no"), "exited 128")]
+)
+def test_ls_remote_bad_answers(result, match):
     with pytest.raises(fs.GitError, match=match):
-        fs.ls_remote(REPO, FakeRun(lambda sub, cmd: (0, out, "")))
+        fs.ls_remote(REPO, FakeRun(lambda sub, cmd: result))
 
 
 def git_world(rev=SHA):
@@ -137,9 +124,9 @@ def git_world(rev=SHA):
 def test_mirror_fetch_creates_then_reuses(tmp_path):
     run = git_world()
     mirror = fs.Mirror(REPO, tmp_path, run)
-    assert mirror.fetch() == SHA
-    assert mirror.fetch() == SHA
-    assert run.subs() == ["init", "remote", "fetch", "rev-parse", "fetch", "rev-parse"]
+    assert mirror.fetch_branch("main") == SHA
+    assert mirror.fetch_branch("main") == SHA
+    assert run.subs() == ["init", "config", "fetch", "rev-parse", "fetch", "rev-parse"]
     fetch = run.calls[2][0]
     assert fetch[:3] == ["git", "-C", str(tmp_path / "mirrors" / "pytorch_pytorch.git")]
     assert fetch[3:] == [
@@ -149,11 +136,12 @@ def test_mirror_fetch_creates_then_reuses(tmp_path):
         "1",
         "--no-tags",
         "--force",
+        "--refmap=",
         "origin",
         "+refs/heads/main:refs/heads/main",
     ]
     assert run.calls[2][1]["timeout"] == fs.FETCH_TIMEOUT_S
-    assert run.calls[1][0][3:] == ["remote", "add", "origin", REPO.url]
+    assert run.calls[1][0][3:] == ["config", "remote.origin.url", REPO.url]
 
 
 def test_mirror_partial_dir_is_recreated_and_bad_rev_refused(tmp_path):
@@ -161,21 +149,143 @@ def test_mirror_partial_dir_is_recreated_and_bad_rev_refused(tmp_path):
     mirror.path.mkdir(parents=True)
     (mirror.path / "junk").write_text("x")
     with pytest.raises(fs.GitError, match="not a 40-hex"):
-        mirror.fetch()
+        mirror.fetch_branch("main")
     assert not (mirror.path / "junk").exists()
 
 
 def test_mirror_gc_and_remove(tmp_path):
     run = git_world()
     mirror = fs.Mirror(REPO, tmp_path, run)
-    mirror.gc()
+    mirror.gc({"refs/heads/main"})
     assert run.calls == []
     mirror.ensure()
-    mirror.gc()
+    mirror.gc({"refs/heads/main"})
     assert run.subs()[-1] == "gc"
+    assert run.calls[-1][1]["timeout"] == fs.GC_TIMEOUT_S
     mirror.remove()
     assert not mirror.path.exists()
     mirror.remove()
+
+
+def test_fetch_pin_command(tmp_path):
+    run = git_world()
+    run.handler = lambda sub, cmd, real=run.handler: (0, "", "") if sub == "rev-list" else real(sub, cmd)
+    assert fs.Mirror(REPO, tmp_path, run).fetch_pin(SHA) == SHA
+    assert run.subs() == ["init", "config", "rev-list", "fetch", "rev-parse"]
+    assert run.calls[3][0][-3:] == ["--refmap=", "origin", f"+{SHA}:refs/actions-cache/pins/{SHA}"]
+    assert run.calls[3][1]["timeout"] == fs.PIN_FETCH_TIMEOUT_S
+
+
+class Upstream:
+    """A real repo that `git` finds under REPO's GitHub URL."""
+
+    def __init__(self, base, monkeypatch):
+        self.path = base / "pytorch" / "pytorch.git"
+        self.git("init", "--quiet", "--initial-branch=main", str(self.path), at=base)
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{base}/.insteadOf")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/")
+
+    def git(self, *args, at=None):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        cmd = ["git", "-C", str(at or self.path), *identity, *args]
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, branch, text):
+        self.git("checkout", "--quiet", "-B", branch)
+        (self.path / "file").write_text(text)
+        self.git("add", "file")
+        self.git("commit", "--quiet", "-m", text)
+        return self.git("rev-parse", "HEAD")
+
+
+@pytest.fixture
+def upstream(tmp_path, monkeypatch):
+    base = tmp_path / "remote"
+    base.mkdir()
+    return Upstream(base, monkeypatch)
+
+
+def refs(mirror):
+    out = fs.run_git(["-C", str(mirror.path), "for-each-ref", "--format=%(refname) %(objectname)"], 30)
+    return dict(line.split() for line in out.splitlines())
+
+
+def has(mirror, sha):
+    cmd = ["git", "-C", str(mirror.path), "cat-file", "-e", sha]
+    return subprocess.run(cmd, check=False, capture_output=True).returncode == 0
+
+
+def test_real_ls_remote_lists_branches_and_releases(upstream):
+    want = {name: upstream.commit(name, name) for name in ("main", "release/2.16")}
+    upstream.commit("other", "other")
+    upstream.commit("release/2.7-x", "suffixed")
+    assert fs.ls_remote(repo_of("pytorch/pytorch:main,pytorch/pytorch:release/*")) == want
+
+
+def test_real_fetches_leave_only_the_refs_asked_for(upstream, tmp_path):
+    mirror = fs.Mirror(REPO, tmp_path)
+    first = upstream.commit("main", "one")
+    assert mirror.fetch_branch("main") == first
+    second = upstream.commit("main", "two")
+    assert mirror.fetch_branch("main") == second
+    pin = upstream.commit("other", "three")
+    upstream.commit("other", "four")
+    assert mirror.fetch_pin(pin) == pin
+    assert refs(mirror) == {"refs/heads/main": second, f"refs/actions-cache/pins/{pin}": pin}
+
+
+def test_real_gc_drops_a_release_that_is_no_longer_kept(upstream, tmp_path):
+    mirror = fs.Mirror(REPO, tmp_path)
+    main, old = upstream.commit("main", "one"), upstream.commit("release/2.15", "old")
+    mirror.fetch_branch("main")
+    mirror.fetch_branch("release/2.15")
+    mirror.gc({"refs/heads/main", "refs/heads/release/2.15"})
+    assert (has(mirror, main), has(mirror, old)) == (True, True)
+    mirror.gc({"refs/heads/main"})
+    assert (has(mirror, main), has(mirror, old)) == (True, False)
+    assert refs(mirror) == {"refs/heads/main": main}
+
+
+@pytest.mark.parametrize("asked_for", [True, False])
+def test_real_gc_keeps_a_pin_that_a_branch_brought(upstream, tmp_path, asked_for):
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd[3] if cmd[1] == "-C" else cmd[1])
+        return subprocess.run(cmd, **kw)
+
+    mirror = fs.Mirror(REPO, tmp_path, run)
+    pin = upstream.commit("main", "one")
+    mirror.fetch_branch("main")
+    if asked_for:
+        mirror.fetch_pin(pin)
+    assert calls.count("fetch") == 1
+    keep = {"refs/heads/main", f"refs/actions-cache/pins/{pin}"}
+    if not asked_for:
+        mirror.gc(keep)
+    moved = upstream.commit("main", "two")
+    mirror.fetch_branch("main")
+    mirror.gc(keep)
+    assert (has(mirror, pin), has(mirror, moved)) == (True, True)
+
+
+def test_real_gc_skips_a_pin_the_mirror_does_not_have(upstream, tmp_path):
+    mirror = fs.Mirror(REPO, tmp_path)
+    main = upstream.commit("main", "one")
+    mirror.fetch_branch("main")
+    mirror.gc({"refs/heads/main", f"refs/actions-cache/pins/{SHA}"})
+    assert refs(mirror) == {"refs/heads/main": main}
+
+
+def test_real_fetch_pin_refuses_what_is_not_there_or_not_a_commit(upstream, tmp_path):
+    mirror = fs.Mirror(REPO, tmp_path)
+    upstream.commit("main", "one")
+    upstream.git("tag", "-a", "v1", "-m", "v1")
+    with pytest.raises(fs.GitError, match="git -C exited 128"):
+        mirror.fetch_pin(SHA)
+    with pytest.raises(fs.GitError, match="is not a commit"):
+        mirror.fetch_pin(upstream.git("rev-parse", "v1"))
 
 
 class FakeProc:
@@ -341,6 +451,9 @@ class FakeClient:
         ]
         return types.SimpleNamespace(paginate=lambda **kw: self.calls.append(("list", kw)) or pages)
 
+    def copy_object(self, **kw):
+        self.calls.append(("copy", kw))
+
     def delete_object(self, **kw):
         self.calls.append(("delete", kw))
 
@@ -396,3 +509,33 @@ def test_store_upload_presign_list_delete(tmp_path):
         ("list", {"Bucket": "b", "Prefix": "pytorch_pytorch/"}),
         ("delete", {"Bucket": "b", "Key": "k/1"}),
     ]
+
+
+def test_store_renew_copies_the_object_onto_itself_unless_it_changed():
+    client = FakeClient()
+    metadata = {"archive-sha256": "f" * 64, "commit-sha": SHA}
+    client.head_result = {"ETag": '"etag-1"', "ContentType": "application/gzip", "Metadata": metadata}
+    fs.Store(client, "b").renew("k")
+    assert client.calls == [
+        ("head", {"Bucket": "b", "Key": "k"}),
+        (
+            "copy",
+            {
+                "Bucket": "b",
+                "Key": "k",
+                "CopySource": {"Bucket": "b", "Key": "k"},
+                "CopySourceIfMatch": '"etag-1"',
+                "MetadataDirective": "REPLACE",
+                "Metadata": metadata,
+                "ContentType": "application/gzip",
+            },
+        ),
+    ]
+
+
+def test_store_renew_of_a_missing_object_raises():
+    client = FakeClient()
+    client.head_result = ClientError("404")
+    with pytest.raises(ClientError):
+        fs.Store(client, "b").renew("k")
+    assert [c[0] for c in client.calls] == ["head"]

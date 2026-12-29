@@ -32,19 +32,20 @@ from actions_cache_pod_checks import (
     sweep_stale_pods,
     sync_image,
 )
+from actions_cache_sync_log import configured_entries
 
 UPSTREAM = Path(__file__).resolve().parents[3]
 TEMPLATE = UPSTREAM / "modules" / "arc-runners" / "templates" / "runner.yaml.tpl"
 SHA = "a" * 40
-REPO = "pytorch/pytorch"
-REPOS = (REPO,)
+ENTRY = "pytorch/pytorch:main"
+ENTRIES = configured_entries(ENTRY)
 LINK = f"pytorch_pytorch/{SHA}.tar.gz"
-SETTINGS = SyncSettings("img@sha256:1", "pytorch/pytorch:main", 110, "bucket", "us-east-1")
+SETTINGS = SyncSettings("img@sha256:1", ENTRY, 110, "bucket", "us-east-1")
 TERMINATED = {"exitCode": 0, "startedAt": "2026-12-23T10:00:00Z", "finishedAt": "2026-12-23T10:00:05Z"}
 
 
-def _log(outcome):
-    return f"actions-cache-sync: INFO repo={REPO} sha={SHA} outcome={outcome} seconds=1.0\n"
+def _log(outcome, entry=ENTRY, sha=SHA):
+    return f"actions-cache-sync: INFO repo={entry} sha={sha} outcome={outcome} seconds=1.0\n"
 
 
 def _sync(outcome="downloaded", links=None, code=0):
@@ -87,7 +88,7 @@ def _check(kubectl, evaluate=None, **kwargs):
         "run1",
         fetcher_url=DEFAULT_FETCHER_URL,
         syncs=1,
-        evaluate=evaluate or (lambda runs, repos, seconds: (True, f"{len(runs)} {repos} {seconds}")),
+        evaluate=evaluate or (lambda runs, entries, seconds: (True, f"{len(runs)} {entries} {seconds}")),
         run=kubectl,
         wait=kwargs.pop("wait", lambda _s: False),
         clock=clock,
@@ -185,14 +186,16 @@ sys.exit(int(view.name))
     assert {"out", "err"} == set(runs[0]["log"].split())
 
 
-def test_probe_runs_the_real_sync_against_an_unreachable_fetcher(tmp_path, monkeypatch):
+@pytest.mark.parametrize("repos", [ENTRY, f"{ENTRY},pytorch/pytorch:release/*:2,a/b@{SHA}"])
+def test_probe_runs_the_real_sync_against_an_unreachable_fetcher(tmp_path, monkeypatch, repos):
     monkeypatch.setenv("ACTIONS_CACHE_FETCHER_URL", "http://127.0.0.1:9/v1/state")
-    monkeypatch.setenv("ACTIONS_CACHE_REPOS", SETTINGS.repos)
     monkeypatch.setenv("ACTIONS_CACHE_BUCKET", "some-bucket")
     monkeypatch.setenv("ACTIONS_CACHE_REGION", "us-east-1")
-    source = (UPSTREAM / "modules" / "actions-cache" / "scripts" / "python" / "sync.py").read_text()
-    runs = _probe(tmp_path, source, 1)
-    passed, reason = evaluate_unreachable_probe(runs, REPOS, 5.0)
+    monkeypatch.setenv("ACTIONS_CACHE_REPOS", repos)
+    scripts = UPSTREAM / "modules" / "actions-cache" / "scripts" / "python"
+    (tmp_path / "fetcher_specs.py").write_text((scripts / "fetcher_specs.py").read_text())
+    runs = _probe(tmp_path, (scripts / "sync.py").read_text(), 1)
+    passed, reason = evaluate_unreachable_probe(runs, configured_entries(repos), 5.0)
     assert passed is True, reason
 
 
@@ -211,7 +214,7 @@ def test_container_seconds():
 
 class TestUnreachableProbe:
     def test_pass(self):
-        passed, reason = evaluate_unreachable_probe([_sync("error: fetcher unreachable", {})], REPOS, 5)
+        passed, reason = evaluate_unreachable_probe([_sync("error: fetcher unreachable", {})], ENTRIES, 5)
         assert (passed, reason) == (True, "sync.py gave up on an unreachable fetcher in 5s and linked nothing")
 
     @pytest.mark.parametrize(
@@ -219,33 +222,56 @@ class TestUnreachableProbe:
         [
             (_sync("error: fetcher unreachable", {}), 21, "took 21s, more than 20s"),
             (_sync("error: fetcher unreachable"), 5, f"linked {LINK}"),
-            (_sync("warm", {}), 5, "pytorch/pytorch: warm"),
+            (_sync("warm", {}), 5, f"{ENTRY}: warm"),
             (_sync("error: fetcher unreachable", {}, code=137), 5, "sync 0 exited 137"),
         ],
     )
     def test_failures(self, run, seconds, problem):
-        passed, reason = evaluate_unreachable_probe([run], REPOS, seconds)
+        passed, reason = evaluate_unreachable_probe([run], ENTRIES, seconds)
         assert passed is False
         assert problem in reason
 
 
 class TestColdProbe:
     def test_pass(self):
-        assert evaluate_cold_probe([_sync(), _sync("warm")], REPOS)[0] is True
+        assert evaluate_cold_probe([_sync(), _sync("warm")], ENTRIES)[0] is True
 
     @pytest.mark.parametrize(
         ("second", "problem"),
         [
             (_sync("downloaded"), "2 syncs downloaded"),
-            (_sync("warm", {}), "sync 1 has no readable archive linked for pytorch/pytorch"),
+            (_sync("warm", {}), f"sync 1 has no readable archive linked for {ENTRY}"),
             (_sync("warm", {LINK: -1}), "sync 1 has no readable archive"),
+            (_sync("warm", {f"pytorch_pytorch/{'b' * 40}.tar.gz": 10}), "sync 1 has no readable archive"),
             (_sync("warm", code=1), "sync 1 exited 1"),
         ],
     )
     def test_failures(self, second, problem):
-        passed, reason = evaluate_cold_probe([_sync(), second], REPOS)
+        passed, reason = evaluate_cold_probe([_sync(), second], ENTRIES)
         assert passed is False
         assert problem in reason
+
+    def test_every_logged_entry_needs_its_own_link(self):
+        release, pin = f"{'b' * 40}", f"{'c' * 40}"
+        entries = configured_entries(f"{ENTRY},pytorch/pytorch:release/*,a/b@{pin}")
+        links = {LINK: 10, f"pytorch_pytorch/{release}.tar.gz": 10, f"a_b/{pin}.tar.gz": 10}
+
+        def run(outcome, links):
+            log = _log(outcome) + _log(outcome, "pytorch/pytorch:release/2.16", release)
+            return {"exit": 0, "log": log + _log(outcome, f"a/b@{pin}", pin), "links": links}
+
+        assert evaluate_cold_probe([run("downloaded", links), run("warm", links)], entries)[0] is True
+        del (broken := dict(links))[f"pytorch_pytorch/{release}.tar.gz"]
+        passed, reason = evaluate_cold_probe([run("downloaded", links), run("warm", broken)], entries)
+        assert (passed, reason) == (
+            False,
+            "sync 1 has no readable archive linked for pytorch/pytorch:release/2.16",
+        )
+
+    def test_an_entry_without_a_commit_fails_once(self):
+        first = {**_sync(), "log": _log("not ready", sha="-")}
+        passed, reason = evaluate_cold_probe([first, _sync("warm")], ENTRIES)
+        assert (passed, reason) == (False, f"sync 0: {ENTRY} not ready")
 
 
 # ── Pod lifecycle ───────────────────────────────────────────────────────
@@ -262,7 +288,7 @@ class TestPodCheck:
         check = _check(kubectl)
         check.run()
         assert check.result["status"] == "passed"
-        assert check.result["reason"] == f"1 {REPOS} 5.0"
+        assert check.result["reason"] == f"1 {ENTRIES} 5.0"
         assert check.result["duration_s"] > 0
         assert kubectl.verbs() == ["apply", "get", "get", "get", "logs", "delete"]
         assert json.loads(kubectl.calls[0][1]["input"])["metadata"]["name"] == "check-run1"
@@ -379,7 +405,7 @@ def test_start_and_stop_pod_checks(monkeypatch):
     ]
     assert [e["ACTIONS_CACHE_FETCHER_URL"] for e in env] == [UNREACHABLE_FETCHER_URL, DEFAULT_FETCHER_URL]
     assert [e["PROBE_SYNCS"] for e in env] == ["1", "4"]
-    assert checks["actions_cache_cold"]._evaluate([_sync(), _sync("warm")], REPOS, 5)[0] is True
+    assert checks["actions_cache_cold"]._evaluate([_sync(), _sync("warm")], ENTRIES, 5)[0] is True
 
     stop_pod_checks(list(checks.values()), "run1", kubectl)
     assert kubectl.calls[-1][0][:4] == ["delete", "pod", "-l", "osdc.io/integration-test-run=run1"]

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 import yaml
+from fetcher_specs import default_repos
 from fleet_naming import derive_fleet_name
 from generate_runners import (
     _additional_org_errors,
@@ -3699,21 +3700,40 @@ def _by_name(items):
 
 class TestActionsCacheSettings:
     def test_code_defaults_when_unset(self):
-        assert actions_cache_settings({}, {}) == ("pytorch/pytorch:main,pytorch/test-infra:main", 110)
+        assert actions_cache_settings({}, {}) == (default_repos(), 110)
 
     def test_cluster_overrides_defaults(self):
         defaults = {"actions_cache": {"repos": "a/b:main", "wait_timeout_seconds": 30}}
         cluster = {"actions_cache": {"repos": "c/d,e/f:dev", "wait_timeout_seconds": 45}}
         assert actions_cache_settings(cluster, defaults) == ("c/d,e/f:dev", 45)
 
+    def test_repos_may_be_a_list_of_any_entry_form(self):
+        repos = ["a/b:main", "a/b:release/*:2", f"c/d@{'0' * 40}"]
+        cluster = {"actions_cache": {"repos": repos}}
+        assert actions_cache_settings(cluster, {})[0] == ",".join(repos)
+
     @pytest.mark.parametrize("wait", [0, -5, "110", True, 1.5])
     def test_invalid_wait_rejected(self, wait):
         with pytest.raises(ValueError, match="wait_timeout_seconds"):
             actions_cache_settings({"actions_cache": {"wait_timeout_seconds": wait}}, {})
 
-    @pytest.mark.parametrize("repos", ["pytorch", "a/b,", 'a/b"x', "a/b:main c/d", 7])
+    @pytest.mark.parametrize(
+        "repos",
+        [
+            "pytorch",
+            "a/b,",
+            'a/b"x',
+            "a/b:main c/d",
+            7,
+            ["a/b", 7],
+            {"a/b": "main"},
+            "a/b,a/b:main",
+            "a/b:release/*:0",
+            "a/b@main",
+        ],
+    )
     def test_invalid_repos_rejected(self, repos):
-        with pytest.raises(ValueError, match="repos"):
+        with pytest.raises(ValueError, match=r"^actions_cache\.repos: "):
             actions_cache_settings({"actions_cache": {"repos": repos}}, {})
 
 
@@ -3759,7 +3779,7 @@ class TestActionsCacheTemplate:
         return helm, configmap
 
     def test_enabled_renders_init_container_runner_env_and_volumes(self, tmp_path, monkeypatch, real_template):
-        defaults_block = {"repos": "pytorch/pytorch:main,pytorch/test-infra:main", "wait_timeout_seconds": 110}
+        defaults_block = {"wait_timeout_seconds": 110}
         rc, out = self._generate(tmp_path, monkeypatch, real_template, ["arc", "actions-cache"], None, defaults_block)
         assert rc == 0
         files = sorted(out.glob("*.yaml"))
@@ -3786,7 +3806,7 @@ class TestActionsCacheTemplate:
             env = {e["name"]: e["value"] for e in init["env"]}
             assert env == {
                 "ACTIONS_CACHE_FETCHER_URL": "http://actions-cache-fetcher.actions-cache.svc.cluster.local:8080/v1/state",
-                "ACTIONS_CACHE_REPOS": "pytorch/pytorch:main,pytorch/test-infra:main",
+                "ACTIONS_CACHE_REPOS": default_repos(),
                 "ACTIONS_CACHE_BUCKET": "pytorch-actions-cache-ac-test",
                 "ACTIONS_CACHE_REGION": "us-east-2",
                 "ACTIONS_CACHE_WAIT_TIMEOUT": "110",
@@ -3911,7 +3931,7 @@ class TestActionsCacheTemplate:
         env = {e["name"]: e["value"] for e in init["env"]}
         assert env["ACTIONS_CACHE_BUCKET"] == "pytorch-actions-cache-c1"
         assert env["ACTIONS_CACHE_REGION"] == "us-west-2"
-        assert env["ACTIONS_CACHE_REPOS"] == "pytorch/pytorch:main,pytorch/test-infra:main"
+        assert env["ACTIONS_CACHE_REPOS"] == default_repos()
         assert env["ACTIONS_CACHE_WAIT_TIMEOUT"] == "110"
         assert "timeout -s KILL 120 " in init["command"][2]
 
