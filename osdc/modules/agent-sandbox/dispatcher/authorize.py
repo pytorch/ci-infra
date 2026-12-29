@@ -10,7 +10,7 @@ client can be untrusted (framework RFC, "How a run works").
 The exception is opt-in per manifest: a DELEGATING manifest admits its clients as usual,
 then judges the request against a manifest pinned in the client's own repository at the
 calling workflow's commit (pinned.py). That trusts anyone with write access there, which
-is why a delegation admits only write-gated triggers.
+is why a delegation admits only triggers whose commit a writer chose.
 
 One decision is deliberately NOT here, and you have to read http_api.py for it: if
 `REQUIRE_AUTH` is set to false (a rollback; it ships true), a request carrying no
