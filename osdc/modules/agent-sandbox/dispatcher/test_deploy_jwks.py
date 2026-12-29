@@ -71,7 +71,10 @@ def _fakes(tmp_path) -> dict:
 
 
 def _prelude() -> str:
-    return f"set -euo pipefail\nNAMESPACE=ai-sandbox\nMODULE_DIR={DEPLOY_SH.parent}\nUPSTREAM_ROOT=/unused\n"
+    return (
+        f"set -euo pipefail\nNAMESPACE=ai-sandbox\nMODULE_DIR={DEPLOY_SH.parent}\nUPSTREAM_ROOT=/unused\n"
+        'DISPATCHER_IMAGE=dispatcher:new\nJWKS_IMAGE_BEFORE="${FAKE_IMAGE_BEFORE-dispatcher:new}"\n'
+    )
 
 
 def run_block(tmp_path, **fake) -> subprocess.CompletedProcess:
@@ -100,6 +103,36 @@ def test_fresh_valid_keys_skip_the_refresh_job(tmp_path):
     assert not job_created(tmp_path)
     assert "no refresh Job" in done.stdout
     assert "REACHED_END" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("fake", "why"),
+    [
+        ({"fake_image_before": "dispatcher:old"}, "image changed"),
+        ({"fake_image_before": ""}, "image changed"),
+        ({"jwks_force_refresh": "1"}, "JWKS_FORCE_REFRESH set"),
+    ],
+    ids=["new-image", "image-unknown", "forced"],
+)
+def test_fresh_keys_are_still_refreshed_when_the_refresher_must_be_exercised(tmp_path, fake, why):
+    done = run_block(tmp_path, fake_keys=keys(age_s=HOUR), **fake)
+    assert done.returncode == 0, done.stderr
+    assert job_created(tmp_path)
+    assert why in done.stdout
+
+
+def test_a_broken_new_refresher_is_reported_while_the_old_keys_still_serve(tmp_path):
+    done = run_block(tmp_path, fake_keys=keys(age_s=HOUR), fake_image_before="dispatcher:old", fake_wait="1")
+    assert done.returncode == 0, done.stderr
+    assert "did not complete" in done.stdout
+    assert "The previous signing keys stay in use" in done.stdout
+
+
+def test_the_refreshers_image_is_read_before_the_apply_replaces_it():
+    text = DEPLOY_SH.read_text()
+    assert text.index("JWKS_IMAGE_BEFORE=$(kubectl get cronjob jwks-refresher") < text.index(
+        "| kubectl_apply_if_changed -f -"
+    )
 
 
 @pytest.mark.parametrize(

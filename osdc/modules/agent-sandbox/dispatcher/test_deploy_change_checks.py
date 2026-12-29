@@ -32,6 +32,9 @@ def _function(name: str) -> str:
     return match.group(0)
 
 
+TAG_FUNCTIONS = _function("_image_files") + '_hash_dir() { _image_files "$1" | hash_files_content; }\n'
+
+
 def _bash(script: str, env: dict | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", "-c", script],
@@ -71,7 +74,7 @@ def _populate(root: Path) -> None:
 
 
 def hash_dir(directory: Path, locale: str = "C") -> str:
-    script = f'set -euo pipefail\nsource "{HARBOR_IMAGE_SH}"\n{_function("_hash_dir")}_hash_dir "$1"\n'
+    script = f'set -euo pipefail\nsource "{HARBOR_IMAGE_SH}"\n{TAG_FUNCTIONS}_hash_dir "$1"\n'
     done = subprocess.run(
         ["bash", "-c", script, "bash", str(directory)],
         env={**CLEAN_ENV, "LC_ALL": locale},
@@ -146,6 +149,19 @@ def test_a_tracked_edit_changes_the_tag(tmp_path):
     assert hash_dir(image) != before
 
 
+def test_a_directory_git_does_not_track_is_tagged_by_its_files_not_as_empty(tmp_path):
+    image = tmp_path / "repo" / "vendored" / "image"
+    _populate(image)
+    _git(tmp_path / "repo", "init", "-q")
+    assert hash_dir(image) == legacy_hash(image)
+
+
+def test_the_deploy_tags_with_the_file_list_it_builds_from():
+    text = DEPLOY_SH.read_text()
+    assert '\n_hash_dir() { _image_files "$1" | hash_files_content; }\n' in text
+    assert '_image_files "$dir" |' in _function("build_and_push")
+
+
 def _has_locale(name: str) -> bool:
     if shutil.which("locale") is None:
         return False
@@ -167,13 +183,15 @@ def test_the_tag_does_not_depend_on_the_locale(tmp_path, in_git):
 # --- build_and_push ---
 
 
-def run_build_and_push(lookup_rc: int) -> subprocess.CompletedProcess:
+def run_build_and_push(lookup_rc: int, directory: Path = Path("/ctx")) -> subprocess.CompletedProcess:
     script = (
-        "set -euo pipefail\nIMAGE_TAR=''\n"
+        "set -euo pipefail\nIMAGE_TAR=''\nBUILD_CONTEXT=''\n"
         f'harbor_image_exists() {{ echo "lookup $*"; return {lookup_rc}; }}\n'
-        'docker() { echo "docker $*"; }\ncrane() { echo "crane $*"; }\n'
+        'docker() { echo "docker $*"; [[ "$1" != build ]] || (cd "${!#}" && find . -type f | LC_ALL=C sort); }\n'
+        'crane() { echo "crane $*"; }\n'
+        + _function("_image_files")
         + _function("build_and_push")
-        + "build_and_push ci-agent-sandbox abc123 /ctx\necho REACHED_END\n"
+        + f'build_and_push ci-agent-sandbox abc123 "{directory}"\necho "REACHED_END context=[$BUILD_CONTEXT]"\n'
     )
     return _bash(script)
 
@@ -187,13 +205,31 @@ def test_an_image_already_in_harbor_is_not_rebuilt():
     assert "crane push" not in done.stdout
 
 
-def test_a_confirmed_missing_image_is_built_and_pushed():
-    done = run_build_and_push(1)
+def test_a_confirmed_missing_image_is_built_and_pushed(tmp_path):
+    done = run_build_and_push(1, _tracked_image(tmp_path))
     assert done.returncode == 0, done.stderr
-    assert "docker build --platform linux/amd64 -t ci-agent-sandbox:abc123 /ctx" in done.stdout
+    assert "docker build --platform linux/amd64 -t ci-agent-sandbox:abc123 " in done.stdout
     assert "crane push" in done.stdout
     assert "localhost:8081/osdc/ci-agent-sandbox:abc123 --insecure" in done.stdout
-    assert "REACHED_END" in done.stdout
+    assert "REACHED_END context=[]" in done.stdout
+
+
+def test_the_build_context_holds_only_the_files_the_tag_covers(tmp_path):
+    image = _tracked_image(tmp_path)
+    (image / "pi" / ".npmrc").write_text("local settings\n")
+    done = run_build_and_push(1, image)
+    assert done.returncode == 0, done.stderr
+    assert [line for line in done.stdout.splitlines() if line.startswith("./")] == [
+        "./B.py",
+        "./Dockerfile",
+        "./_c.py",
+        "./a-b.txt",
+        "./a.py",
+        "./a_b.txt",
+        "./pi/SOURCE.md",
+        "./pi/package-lock.json",
+        "./test_dir/kept.py",
+    ]
 
 
 @pytest.mark.parametrize("lookup_rc", [2, 3])

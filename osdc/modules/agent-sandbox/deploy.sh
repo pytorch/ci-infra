@@ -45,10 +45,12 @@ CFG="$UPSTREAM_ROOT/scripts/cluster-config.py"
 PF_PID=""
 NETRC_FILE=""
 IMAGE_TAR=""
+BUILD_CONTEXT=""
 cleanup() {
   [[ -n "$PF_PID" ]] && { kill "$PF_PID" && wait "$PF_PID"; } 2>/dev/null || true
   [[ -n "$NETRC_FILE" ]] && rm -f "$NETRC_FILE" 2>/dev/null || true
   [[ -n "$IMAGE_TAR" ]] && rm -f "$IMAGE_TAR" 2>/dev/null || true
+  [[ -n "$BUILD_CONTEXT" ]] && rm -rf "$BUILD_CONTEXT" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -69,16 +71,17 @@ fi
 # them would rebuild on test-only edits. Every other file counts, not only code: the task
 # image also copies pi's lockfile (agent/pi/). In a git checkout only tracked files
 # count, so untracked local files (caches, coverage data, node_modules/) cannot change a
-# tag; on a clean checkout the set is the one find lists.
+# tag; on a clean checkout the set is the one find lists. The build context holds these
+# files alone, so an image never contains one its tag does not cover.
 IMAGE="harbor:30002/osdc/ci-agent-sandbox"
 DISPATCHER_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-dispatcher"
 POSTRUN_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-postrun"
 MCP_GATEWAY_IMAGE_REPO="harbor:30002/osdc/ci-agent-sandbox-mcp-gateway"
-_hash_dir() {
+_image_files() {
   local dir="$1" rel
-  if ! git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    find "$dir" -type f ! -name 'test_*' ! -name 'conftest.py' ! -path '*/__pycache__/*' ! -path '*/testdata/*' \
-      -print0 | hash_files_content
+  # Fails outside git, and in a checkout that tracks nothing here (a vendored module).
+  if ! git -C "$dir" ls-files --error-unmatch . >/dev/null 2>&1; then
+    find "$dir" -type f ! -name 'test_*' ! -name 'conftest.py' ! -path '*/__pycache__/*' ! -path '*/testdata/*' -print0
     return
   fi
   git -C "$dir" ls-files -z | while IFS= read -r -d '' rel; do
@@ -87,8 +90,9 @@ _hash_dir() {
     if [[ -f "$dir/$rel" && ! -L "$dir/$rel" ]]; then
       printf '%s\0' "$dir/$rel"
     fi
-  done | hash_files_content
+  done
 }
+_hash_dir() { _image_files "$1" | hash_files_content; }
 TAG=$(_hash_dir "$MODULE_DIR/agent")
 DISPATCHER_TAG=$(_hash_dir "$MODULE_DIR/dispatcher")
 POSTRUN_TAG=$(_hash_dir "$MODULE_DIR/postrun")
@@ -131,7 +135,7 @@ esac
 
 crane auth login localhost:8081 -u admin -p "$HARBOR_ADMIN_PW" --insecure
 build_and_push() {
-  local name="$1" tag="$2" context="$3" rc=0
+  local name="$1" tag="$2" dir="$3" rc=0 file
   harbor_image_exists "localhost:8081/osdc/${name}:${tag}" || rc=$?
   if [[ $rc -eq 0 ]]; then
     echo "[agent-sandbox] Image osdc/${name}:${tag} already exists — skipping build."
@@ -143,7 +147,14 @@ build_and_push() {
   echo "[agent-sandbox] Building ${name} image (tag: ${tag})..."
   # amd64: the ai-sandbox fleet is a single x86 instance type (defs/ai-sandbox.yaml),
   # and the dispatcher runs on the x86 base nodes.
-  docker build --platform linux/amd64 -t "${name}:${tag}" "$context"
+  BUILD_CONTEXT=$(mktemp -d)
+  _image_files "$dir" | while IFS= read -r -d '' file; do
+    mkdir -p "$BUILD_CONTEXT/$(dirname "${file#"$dir"/}")"
+    cp -p "$file" "$BUILD_CONTEXT/${file#"$dir"/}"
+  done
+  docker build --platform linux/amd64 -t "${name}:${tag}" "$BUILD_CONTEXT"
+  rm -rf "$BUILD_CONTEXT"
+  BUILD_CONTEXT=""
   echo "[agent-sandbox] Pushing ${name} to Harbor..."
   IMAGE_TAR=$(mktemp)
   docker save "${name}:${tag}" -o "$IMAGE_TAR"
@@ -362,6 +373,11 @@ if ! GIT_PROXY_CONFIG_HASH_BEFORE=$(git_proxy_config_hash); then
   exit 1
 fi
 
+# The image the key refresher runs before the apply; empty when absent or unreadable, and
+# the signing keys are then refreshed below.
+JWKS_IMAGE_BEFORE=$(kubectl get cronjob jwks-refresher -n "$NAMESPACE" --ignore-not-found \
+  -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[0].image}') || JWKS_IMAGE_BEFORE=""
+
 # --- The agent-sandbox controller, before anything that uses its CRDs ---
 echo "[agent-sandbox] Applying the agent-sandbox controller..."
 kubectl_apply_if_changed -k "$MODULE_DIR/kubernetes/controller/"
@@ -437,7 +453,9 @@ fi
 # the wrong amount of time to wait after a first deploy. Named per run so repeated
 # deploys do not collide. Skipped when oidc-jwks already holds a set the dispatcher loads
 # with at least 12h left: the CronJob keeps a healthy set at 18-24h, so less means it
-# missed a tick and a refresh is due.
+# missed a tick and a refresh is due. Never skipped when this deploy changes the image the
+# refresher runs: a broken refresher would otherwise show only once the keys expire.
+# JWKS_FORCE_REFRESH=1 always refreshes.
 #
 # A failed fetch is fatal only when the ConfigMap holds no keys yet (a first deploy):
 # with REQUIRE_AUTH on, the dispatcher then answers 401 to every call until some later
@@ -465,7 +483,11 @@ JWKS_WAIT_S=330
 # steps below must still run. It is recorded here and fails the deploy at the end.
 JWKS_FATAL=""
 jwks_refresh="yes"
-if ! current_keys=$(kubectl get configmap oidc-jwks -n "$NAMESPACE" -o jsonpath='{.data.jwks\.json}'); then
+if [[ "${JWKS_FORCE_REFRESH:-}" == "1" ]]; then
+  echo "[agent-sandbox] JWKS_FORCE_REFRESH set; refreshing the signing keys."
+elif [[ "$JWKS_IMAGE_BEFORE" != "$DISPATCHER_IMAGE" ]]; then
+  echo "[agent-sandbox] The key refresher's image changed; refreshing the signing keys with the new one."
+elif ! current_keys=$(kubectl get configmap oidc-jwks -n "$NAMESPACE" -o jsonpath='{.data.jwks\.json}'); then
   echo "[agent-sandbox] oidc-jwks could not be read; refreshing the signing keys."
 elif keys_left=$(printf '%s' "$current_keys" | "${JWKS_CHECK[@]}" --min-left-seconds 43200 --require-pyjwt); then
   jwks_refresh=""
