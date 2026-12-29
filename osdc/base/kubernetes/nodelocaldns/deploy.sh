@@ -73,11 +73,16 @@ echo "→ NodeLocal DNSCache: checking kube-dns-upstream Service precondition...
 UPSTREAM_FIRST_DEPLOY=true
 UPSTREAM_SERVICE_FRESHLY_CREATED=true
 EXISTING_SELECTOR=""
-if kubectl get svc kube-dns-upstream -n kube-system &>/dev/null; then
+# An unreadable Service must not pass for an absent one: that would restart DNS on every node.
+if ! EXISTING_SERVICE=$(kubectl get svc kube-dns-upstream -n kube-system --ignore-not-found \
+  -o jsonpath='{.metadata.name}{"/"}{.spec.selector.k8s-app}'); then
+  echo "ERROR: could not read Service kube-system/kube-dns-upstream; not restarting node-local-dns." >&2
+  exit 1
+fi
+if [[ -n "$EXISTING_SERVICE" ]]; then
   UPSTREAM_FIRST_DEPLOY=false
   UPSTREAM_SERVICE_FRESHLY_CREATED=false
-  EXISTING_SELECTOR=$(kubectl get svc kube-dns-upstream -n kube-system \
-    -o jsonpath='{.spec.selector.k8s-app}' 2>/dev/null)
+  EXISTING_SELECTOR="${EXISTING_SERVICE#*/}"
   if [[ "$EXISTING_SELECTOR" != "kube-dns" ]]; then
     echo "ERROR: kube-dns-upstream Service exists with selector k8s-app=${EXISTING_SELECTOR:-<empty>}." >&2
     echo "       Expected selector k8s-app=kube-dns. Refusing to overwrite." >&2
