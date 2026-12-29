@@ -104,6 +104,8 @@ spec:
               value: /var/run/secrets/sandboxd/token
             # Also this replica's memory guard: it holds up to 40 MiB of a task's files
             # (manifest.py ceilings), and 20 x 40 MiB fits the 1Gi limit below.
+            - name: SANDBOX_DRAIN_FILE
+              value: /etc/agent-sandbox/drain/state
             - name: MAX_CONCURRENT_TASKS
               value: "20"
             # Whether a request with NO Authorization header is refused. A token that IS
@@ -115,6 +117,9 @@ spec:
             - name: OIDC_AUDIENCE
               value: "agent-service"
           volumeMounts:
+            - name: sandbox-drain
+              mountPath: /etc/agent-sandbox/drain
+              readOnly: true
             # A normal volume, NOT subPath: a subPath mount never receives ConfigMap
             # updates, so the keys would freeze at pod start and every token would be
             # refused at the first rotation.
@@ -166,6 +171,9 @@ spec:
               memory: "1Gi"
               ephemeral-storage: "1Gi"
       volumes:
+        - name: sandbox-drain
+          configMap:
+            name: sandbox-drain
         - name: oidc-jwks
           configMap:
             name: oidc-jwks

@@ -164,6 +164,8 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode()
         self.send_response(code)
+        if code == 429:
+            self.send_header("Retry-After", "10")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -173,10 +175,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             # in_flight/capacity are here because a 429 is otherwise indistinguishable
             # from a wedged dispatcher: this says which one it is without kubectl.
-            self._send(
-                200,
-                {"status": "ok", "in_flight": tasks.slots_in_use(), "capacity": tasks.MAX_CONCURRENT_TASKS},
-            )
+            health = tasks.health()
+            self._send(200 if health["status"] == "ok" else 503, health)
             return
         if self.path.startswith("/status/"):
             url = urllib.parse.urlsplit(self.path)
@@ -467,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
 
         task_id = tasks.start_task(grant.owner)
         if task_id is None:
-            self._refuse(429, f"at capacity: {tasks.MAX_CONCURRENT_TASKS} tasks in flight")
+            self._refuse(429, "dispatcher paused or at capacity")
             return
 
         # Read only now, with a slot held: the files sit in memory until they are written
