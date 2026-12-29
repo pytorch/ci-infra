@@ -883,3 +883,22 @@ def test_a_query_built_from_several_arguments_is_logged_whole(service, tool, arg
 def test_only_a_clickhouse_querys_sql_is_logged(service, tool, arguments):
     body = json.dumps({**CALL, "params": {"name": tool, "arguments": arguments}}).encode()
     assert gateway._sql(service, tool, body) == {}
+
+
+def git_grant(gw, token, source="fd00::42", uri="/pytorch/ciforge.git/info/refs?service=git-upload-pack"):
+    """git-proxy's auth_request for one fetch: its status."""
+    headers = {"X-Sandbox-Grant": token, "X-Sandbox-Source": source, "X-Original-URI": uri}
+    return gw.call("/git-grant", body=None, method="GET", headers=headers)[0]
+
+
+def test_git_proxy_may_fetch_only_the_repository_the_pods_grant_names(start):
+    gw = start()
+    doc = {"task_id": TASK, "pod_ip": "fd00::42", "services": {}, "git_repo": "pytorch/ciforge"}
+    token = sign({**doc, "expires_at": int(time.time()) + 600}, key=KEY)
+    assert git_grant(gw, token) == 204
+    assert git_grant(gw, token, uri="/PyTorch/CIForge.git/git-upload-pack") == 204
+    assert git_grant(gw, token, source="fd00::43") == 403
+    assert git_grant(gw, token, uri="/pytorch/other.git/info/refs?service=git-upload-pack") == 403
+    assert git_grant(gw, sign({**doc, "expires_at": int(time.time()) - 1}, key=KEY)) == 403
+    assert git_grant(gw, grant(pod_ip="fd00::42")) == 403  # an MCP grant names no repository
+    assert git_grant(gw, "") == 403

@@ -29,6 +29,7 @@ from test_dispatcher import (  # noqa: F401  (fixtures)
     a_grant,
     checked_in_manifests,
     fake_k8s,
+    grant_key,
     server,
     signed,
 )
@@ -186,7 +187,7 @@ def test_a_bad_request_part_is_400(server, pod_files):  # noqa: F811
     assert "larger than" in error
 
 
-def test_the_manifests_own_caps_apply_once_it_is_known(server, pod_files, signed, monkeypatch):  # noqa: F811
+def test_the_manifests_own_caps_apply_once_it_is_known(grant_key, server, pod_files, signed, monkeypatch):  # noqa: F811
     """Read under the manifest the request part names, not the defaults."""
     tight = dataclasses.replace(
         test_authorize.MANIFESTS["ciforge-experiments"],

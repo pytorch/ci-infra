@@ -1775,3 +1775,13 @@ class TestRunTaskLoop:
     @pytest.mark.parametrize("raw", ["not json", '{"a": 1}', "", None])
     def test_malformed_allowed_effects_mean_none(self, raw):
         assert sandbox._effects_field({"effects": raw}) == []
+
+
+def test_fetches_through_git_proxy_send_the_tasks_grant(monkeypatch):
+    monkeypatch.setattr(sandbox, "GIT_PROXY", GIT_PROXY_HOST)
+    monkeypatch.setattr(sandbox, "GIT_PROXY_GRANT", "v1.payload.signature")
+    env = sandbox._git_env()
+    assert (env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"]) == ("1", "http.extraHeader")
+    assert env["GIT_CONFIG_VALUE_0"] == "X-Sandbox-Grant: v1.payload.signature"
+    monkeypatch.setattr(sandbox, "GIT_PROXY", "")
+    assert "GIT_CONFIG_COUNT" not in sandbox._git_env()

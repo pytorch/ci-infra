@@ -170,3 +170,13 @@ def test_the_tables_format_is_the_dispatchers_to_check():
     services = {"clickhouse": {"tables": ["default.workflow_job"]}}
     grant = verify(sign(doc(services=services)), [KEY], "2600:1f18::5", now=100)
     assert grant.services == {"clickhouse": ServiceGrant(tables=("default.workflow_job",))}
+
+
+def test_a_grant_may_name_a_private_repository_and_no_services():
+    grant = verify(sign(doc(services={}, git_repo="pytorch/ciforge")), [KEY], "2600:1f18::5", now=100)
+    assert (grant.services, grant.git_repo) == ({}, "pytorch/ciforge")
+
+
+@pytest.mark.parametrize("overrides", [{"services": {}}, {"git_repo": 5}])
+def test_a_grant_needs_services_or_a_repository(overrides):
+    assert verify(sign(doc(**overrides)), [KEY], "2600:1f18::5", now=100) is None

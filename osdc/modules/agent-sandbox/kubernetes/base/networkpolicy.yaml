@@ -314,8 +314,8 @@ spec:
         - protocol: TCP
           port: 8081
 ---
-# DNS, and HTTPS to GitHub. Not narrowed to GitHub's ranges: they move, and the same
-# argument the task-pod policy makes applies here.
+# DNS, HTTPS to GitHub, and the MCP gateway to check each fetch's grant. Not narrowed to
+# GitHub's ranges: they move, and the same argument the task-pod policy makes applies here.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -347,6 +347,14 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+    # The MCP gateway, which checks each fetch's grant (/git-grant).
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mcp-gateway
+      ports:
+        - protocol: TCP
+          port: 8080
 ---
 # Post-run ingress: the dispatcher only, which hands it each finished task. One of two
 # locks on writing under this cluster's prefix of the bucket; the other is the
@@ -408,9 +416,9 @@ spec:
         - protocol: TCP
           port: 443
 ---
-# The MCP gateway: task pods alone, on the MCP port (each request also carries the task's
-# signed grant, the half that holds where this policy is not enforced; see this file's
-# header).
+# The MCP gateway: task pods, and git-proxy to check a fetch's grant, on the MCP port (each
+# request also carries the task's signed grant, the half that holds where this policy is
+# not enforced; see this file's header).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -429,6 +437,14 @@ spec:
         - podSelector:
             matchLabels:
               app: sandbox-task
+      ports:
+        - protocol: TCP
+          port: 8080
+    # git-proxy, to have a fetch's grant checked (/git-grant).
+    - from:
+        - podSelector:
+            matchLabels:
+              app: git-proxy
       ports:
         - protocol: TCP
           port: 8080

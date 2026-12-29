@@ -77,10 +77,13 @@ def test_tasks_reach_only_the_gateway_mcp_port():
     assert "github-mcp-server" not in yaml.safe_dump(rules)
 
 
-def test_only_tasks_reach_the_gateway():
-    (rule,) = policy("mcp-gateway-ingress")["spec"]["ingress"]
-    assert rule["from"] == [{"podSelector": {"matchLabels": {"app": "sandbox-task"}}}]
-    assert [p["port"] for p in rule["ports"]] == [8080]
+def test_only_tasks_and_git_proxy_reach_the_gateway():
+    rules = policy("mcp-gateway-ingress")["spec"]["ingress"]
+    assert [r["from"] for r in rules] == [
+        [{"podSelector": {"matchLabels": {"app": "sandbox-task"}}}],
+        [{"podSelector": {"matchLabels": {"app": "git-proxy"}}}],
+    ]
+    assert [[p["port"] for p in r["ports"]] for r in rules] == [[8080], [8080]]
 
 
 def test_the_gateway_reaches_the_servers_and_github_only():

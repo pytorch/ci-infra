@@ -180,6 +180,8 @@ def task_env(grant, deadline: int, mcp_token: str = "") -> dict[str, str]:
         # Only for a repo that needs a credential — see PRIVATE_REPOS. A public clone goes
         # straight to github.com, so the proxy being down or unconfigured cannot break it.
         "GIT_PROXY": GIT_PROXY if grant.clone_repo in PRIVATE_REPOS else "",
+        # The signed grant git-proxy requires before it fetches a private repository.
+        "GIT_PROXY_GRANT": mcp_token if grant.clone_repo in PRIVATE_REPOS else "",
         "SANDBOX_REPO": grant.clone_repo,
         "SANDBOX_REF": grant.ref,
         "SANDBOX_BASE": grant.base,
@@ -205,7 +207,7 @@ def task_env(grant, deadline: int, mcp_token: str = "") -> dict[str, str]:
         # presents there: no service credential, and useless from any other pod. Both
         # empty without `mcp_services`.
         "SANDBOX_MCP_SERVICES": ",".join(s.name for s in grant.mcp_services),
-        "SANDBOX_MCP_TOKEN": mcp_token,
+        "SANDBOX_MCP_TOKEN": mcp_token if grant.mcp_services else "",
     }
 
 
