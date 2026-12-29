@@ -12,9 +12,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-# pyjwt/cryptography/grpcio/jsonschema are TEST-only here: the agent-sandbox dispatcher and
-# task images get them from apt inside their own images (jsonschema: Debian 12's 4.10, for
-# the pi harness's result check), and nothing in this repo imports them at deploy time.
+# pyjwt/cryptography/grpcio/jsonschema are not runtime dependencies: the agent-sandbox
+# dispatcher and task images get them from apt inside their own images (jsonschema: Debian
+# 12's 4.10, for the pi harness's result check). The only deploy-time use is the optional
+# PyJWT check in modules/agent-sandbox/scripts/jwks_check.py, which fails safe (the deploy
+# then refreshes the signing keys) when PyJWT is not installed.
 dev = [
   "pytest>=8.0",
   "pytest-cov>=5.0",
