@@ -86,6 +86,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A changed Helm release must not restore ARC capacity during a sandbox drain.
+# Read once for all fleets. ARC can deploy before the first sandbox install.
+drain_args=()
+modules=$(uv run "$CFG" "$CLUSTER" enabled-modules)
+if [[ " $modules " == *" agent-sandbox "* ]]; then
+  # Frame the value so an empty key isn't mistaken for a missing ConfigMap
+  # and command substitution can't strip a newline from the generation.
+  state=$(kubectl -n ai-sandbox get configmap sandbox-drain --ignore-not-found -o 'go-template={{.data.state}}:')
+  if [[ -z "$state" ]]; then
+    # shellcheck source=../../scripts/sandbox-bootstrap.sh
+    source "$UPSTREAM_ROOT/scripts/sandbox-bootstrap.sh"
+    require_sandbox_bootstrap
+  elif [[ "$state" =~ ^(paused|resuming):[[:alnum:]]+:$ ]]; then
+    drain_args=(--set maxRunners=0)
+  elif [[ ! "$state" =~ ^normal:[[:alnum:]]+:$ ]]; then
+    echo "Invalid sandbox-drain state; refusing to restore runner capacity" >&2
+    exit 1
+  fi
+fi
+
 deploy_one_runner() {
   local runner_config="$1"
   local runner_name
@@ -105,6 +125,7 @@ deploy_one_runner() {
     helm_upgrade_if_changed "arc-${runner_name}" arc-runners \
       --history-max 2 \
       -f "$tmpfile" \
+      ${drain_args[@]+"${drain_args[@]}"} \
       --set template.spec.securityContext.runAsUser=1000 \
       --set template.spec.securityContext.runAsGroup=1000 \
       --set template.spec.securityContext.fsGroup=1000 \
@@ -157,6 +178,15 @@ if ((${#FAILED[@]} > 0)); then
     sed 's/^/    /' <"$LOGDIR/${name}.log"
   done
   exit 1
+fi
+
+# Helm compares stored manifests, not the live limits patched by resume-runners.
+if ((${#drain_args[@]} > 0)); then
+  if ! kubectl get autoscalingrunnersets -n arc-runners --request-timeout=15s -o json \
+    | jq -e '(.items | length > 0) and all(.items[]; .spec.maxRunners == 0)' >/dev/null; then
+    echo 'Cannot confirm zero live ARC capacity during maintenance. Check scale sets and rerun drain-runners.' >&2
+    exit 1
+  fi
 fi
 
 echo ""
