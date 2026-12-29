@@ -57,8 +57,8 @@ just workload-test <cluster>                     # Run production workload test
 
 Internal recipes (prefixed `_`, called from other recipes; documented here because they expose load-bearing behavior):
 
-- `_deploy-harbor <cluster>` — called from `deploy-base`. Reads `harbor_role_arn`, `harbor_s3_bucket`, `harbor_s3_access_key_id`, `harbor_s3_secret_access_key` from base tofu outputs; installs the Harbor Helm chart; applies the standalone Harbor PDB manifest (chart has no native PDB support); then calls `_configure-harbor-projects`.
-- `_configure-harbor-projects` — bootstraps Harbor proxy-cache projects via the Harbor REST API. Optionally consumes `harbor-dockerhub-credentials` and `harbor-github-credentials` secrets in `harbor-system` to authenticate proxy-cache pulls against Docker Hub / ghcr.io (avoids anonymous rate limits). Create those secrets out-of-band before deploy if needed.
+- `_deploy-harbor <cluster>` — called from `deploy-base`; runs `base/kubernetes/harbor/deploy.sh <cluster>`. Reads `harbor_role_arn`, `harbor_s3_bucket`, `harbor_s3_access_key_id`, `harbor_s3_secret_access_key` from base tofu outputs; installs the Harbor Helm chart; applies the standalone Harbor PDB manifest (chart has no native PDB support); then opens one port-forward to Harbor for the admin password migration and the proxy cache project configuration.
+- `_configure-harbor-projects` — bootstraps Harbor proxy-cache projects via the Harbor REST API on the current kubectl context (`deploy.sh --configure-projects-only`; the same step `_deploy-harbor` runs). Optionally consumes `harbor-dockerhub-credentials` and `harbor-github-credentials` secrets in `harbor-system` to authenticate proxy-cache pulls against Docker Hub / ghcr.io (avoids anonymous rate limits). Create those secrets out-of-band before deploy if needed.
 
 ### Environment variables that control deploy behavior
 
