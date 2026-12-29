@@ -398,7 +398,6 @@ class DrainTest:
     def wait_for(self, description: str, check, timeout: float, poll: float = 10) -> None:
         """Retry convergence/API failures, but let definitive test failures escape."""
         deadline = time.monotonic() + timeout
-        last_error = "condition not reached"
         try:
             with self.deadline_scope(deadline):
                 while True:
@@ -410,10 +409,10 @@ class DrainTest:
                             log.info("PASS: %s", description)
                             return
                     except (ValueError, subprocess.SubprocessError) as exc:
-                        last_error = str(exc)
+                        log.info("Waiting for %s: %s", description, str(exc) or type(exc).__name__)
                     time.sleep(self.remaining(poll))
         except TimeoutError as exc:
-            raise TimeoutError(f"{description}: deadline exceeded ({last_error})") from exc
+            raise TimeoutError(f"{description}: deadline exceeded") from exc
 
     def record_recovery(self) -> dict[str, str]:
         """Persist intent before launching any drain writer; never tag the controller."""
@@ -689,15 +688,33 @@ class DrainTest:
         return jobs
 
     def inflight_ready(self) -> bool:
-        jobs = self.probes("inflight", 1)
-        job = jobs[0]
+        job = self.probes("inflight", 1)[0]
+        group = job.get("runner_group_name")
+        steps = job.get("steps", [])
+        if isinstance(steps, list):
+            step_log = [
+                (step.get("name"), step.get("status"), step.get("conclusion"))
+                if isinstance(step, dict)
+                else f"<invalid {type(step).__name__}>"
+                for step in steps
+            ]
+        else:
+            step_log = f"<invalid {type(steps).__name__}>"
+        log.info(
+            "In-flight job: id=%s, status=%s, runner_id=%s, runner_name=%s, runner_group=%s, steps=%s",
+            job["id"],
+            job["status"],
+            job.get("runner_id"),
+            job.get("runner_name"),
+            group,
+            step_log,
+        )
         if job["status"] == "completed":
             raise RuntimeError("In-flight probe finished before drain")
-        group = job.get("runner_group_name")
         if job.get("runner_id") and group and group != self.group:
             raise RuntimeError("In-flight probe was assigned to a different runner group")
         return bool(job.get("runner_id")) and any(
-            step["name"] == INFLIGHT_WAIT_STEP and step["status"] == "in_progress" for step in (job.get("steps") or [])
+            step["name"] == INFLIGHT_WAIT_STEP and step["status"] == "in_progress" for step in (steps or [])
         )
 
     def drained(self, *, strict: bool = False) -> bool:

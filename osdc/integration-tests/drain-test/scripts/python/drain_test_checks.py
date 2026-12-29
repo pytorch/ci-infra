@@ -103,7 +103,10 @@ def probe_jobs(jobs: list[dict], phase: str, count: int) -> list[dict]:
     """Match named jobs, never treat a missing job as queued or successful."""
     result = [job for job in jobs if job["name"].startswith(f"drain-{phase}")]
     if len(result) != count:
-        raise ValueError(f"Expected {count} {phase} jobs, got {len(result)}")
+        names = [job["name"] for job in jobs]
+        raise ValueError(
+            f"Expected {count} {phase} job{'s' if count != 1 else ''}, got {len(result)}, visible jobs: {names}"
+        )
     return result
 
 

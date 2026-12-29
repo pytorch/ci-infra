@@ -290,6 +290,10 @@ def test_probe_job_selection():
 def test_missing_probe_is_not_a_pass():
     with pytest.raises(ValueError, match="Expected 3 held jobs"):
         probe_jobs([], "held", 3)
+    names = ["drain-held (2)", "drain-held (1)", "drain-held (2)"]
+    with pytest.raises(ValueError, match="Expected 1 inflight job, got 0,") as exc:
+        probe_jobs([{"name": name} for name in names], "inflight", 1)
+    assert str(exc.value).endswith(f"visible jobs: {names}")
 
 
 @pytest.mark.parametrize(
