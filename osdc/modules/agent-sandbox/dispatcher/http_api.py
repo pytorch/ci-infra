@@ -310,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
             # result would say so. Keyed on presence, so `"manifest": ""` is refused too.
             if "manifest" in spec:
                 raise oidc.InvalidToken("a request that names a manifest must carry a token")
+            if spec.get("trusted_files_sha"):
+                raise authorize.Denied("trusted_files_sha needs a manifest")
             if spec.get("harness_args"):
                 raise authorize.Denied("harness_args needs a manifest that runs a harness")
             return authorize.Grant(

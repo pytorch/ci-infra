@@ -156,13 +156,12 @@ class McpService:
 
 @dataclass(frozen=True)
 class TrustedFile:
-    """A file or directory taken from the DEFAULT branch of the cloned repository, never
-    from the ref under review, and put at `to` under the task's home directory: the
-    pr-review skills, say, at .claude/skills/pr-review. Reviewed code on the default
-    branch is what the manifest trusts; a pull request cannot change it."""
+    """Install under the task home from the default branch unless a trusted caller
+    explicitly selects a commit for an opted-in entry. Never derive it from ref."""
 
     path: str
     to: str
+    allow_sha_override: bool = False
 
 
 @dataclass(frozen=True)
@@ -219,7 +218,7 @@ class Manifest:
     input_limits: InputLimits = InputLimits()
     # Files a task may return (sandbox.output_files).
     output_limits: OutputLimits = OutputLimits()
-    # Files the task gets from the default branch (sandbox.trusted_files).
+    # Files the task gets from the default branch by default (sandbox.trusted_files).
     trusted_files: tuple[TrustedFile, ...] = ()
     # Whether the whole default branch is checked out at ~/trusted
     # (sandbox.trusted_checkout; harness.TRUSTED_CHECKOUT).
@@ -388,15 +387,24 @@ def _trusted_files(value, where: str) -> tuple[TrustedFile, ...]:
         raise ManifestError(f"{where}: at most {MAX_TRUSTED_FILES} entries")
     entries = []
     for i, entry in enumerate(value):
-        region = _mapping(entry, f"{where}[{i}]", {"path", "to"}, {"path", "to"})
+        region = _mapping(entry, f"{where}[{i}]", {"path", "to", "allow_sha_override"}, {"path", "to"})
+        override = region.get("allow_sha_override", False)
+        if not isinstance(override, bool):
+            raise ManifestError(f"{where}[{i}].allow_sha_override must be a boolean")
         entries.append(
             TrustedFile(
                 path=_string(region["path"], f"{where}[{i}].path", TRUSTED_PATH_RE),
                 to=_string(region["to"], f"{where}[{i}].to", TRUSTED_PATH_RE),
+                allow_sha_override=override,
             )
         )
     if len({e.to for e in entries}) != len(entries):
         raise ManifestError(f"{where}: two entries go to the same place")
+    for entry in entries:
+        if entry.allow_sha_override and any(
+            other.to.startswith(entry.to + "/") or entry.to.startswith(other.to + "/") for other in entries
+        ):
+            raise ManifestError(f"{where}: override destinations must not overlap other entries")
     return tuple(entries)
 
 
@@ -519,6 +527,8 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
     output_limits = _output_limits(sandbox.get("output_files", {}), f"{name}.sandbox.output_files")
     trusted_files = _trusted_files(sandbox.get("trusted_files", []), f"{name}.sandbox.trusted_files")
+    if any(f.allow_sha_override for f in trusted_files) and triggers != {"workflow_dispatch"}:
+        raise ManifestError(f"{name}: allow_sha_override requires workflow_dispatch as the only trigger")
     trusted_checkout = _trusted_checkout(
         sandbox.get("trusted_checkout", False), trusted_files, f"{name}.sandbox.trusted_checkout"
     )

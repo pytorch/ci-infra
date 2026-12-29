@@ -647,7 +647,7 @@ reviewed code ships for an agent harness (its own `.claude/`, say) are not picke
 the harness's own.
 
 A manifest can name **trusted files**: paths taken from the **default branch** of the
-repository the task clones, never from the ref under review, and copied under the task's
+repository the task clones by default, independently of the ref under review, and copied under the task's
 home directory (`/home/sandbox`). The pod makes one more depth-1 fetch, of the default
 branch, into the same repository and copies the named files out of git's object store, so
 the checkout stays the commit under review. This is how a review gets its skills: the
@@ -657,6 +657,19 @@ are copied (a symlink or submodule is refused), at most 512 files and 8 MiB in a
 before any is read, within two minutes, and a task whose
 trusted files cannot be installed stops with `errors.trusted_files` rather than run
 without them.
+
+A manual evaluation can pin selected files without changing the checkout under review.
+Set `allow_sha_override: true` on each eligible `sandbox.trusted_files` entry (default
+false). Only manifests with `workflow_dispatch` as their sole trigger may opt in.
+Pass `trusted_files_sha` to the action or `/run` as a full lowercase commit SHA in the
+selected repository. Omit it to keep all files on the default branch. A supplied SHA
+requires an opted-in entry; all other files and `~/trusted` stay on the default branch.
+The task returns `trusted_files_sha` separately from the default branch `trusted_sha`.
+Deploy the dispatcher and agent before enabling this input.
+
+**The calling workflow must validate provenance.** Trust only revisions selected by
+repository writers, never a reviewed PR's input. A reachable SHA can belong to a fork.
+The dispatcher checks format and manifest permission, not branch membership.
 
 `sandbox.trusted_checkout: true` checks the **whole** default branch out at
 `~/trusted` (`/home/sandbox/trusted`), for an agent that

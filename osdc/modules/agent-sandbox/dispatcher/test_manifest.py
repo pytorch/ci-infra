@@ -402,6 +402,20 @@ def test_output_files_out_of_range_or_misspelled_are_errors(region, match):
         manifest.parse(mutated("sandbox.output_files", region), "example")
 
 
+def test_sha_override_requires_manual_dispatch_and_separate_destinations():
+    entry = {"path": "skill", "to": "skills", "allow_sha_override": True}
+    doc = mutated("sandbox.trusted_files", [entry])
+    with pytest.raises(ManifestError, match="workflow_dispatch"):
+        manifest.parse(doc, "example")
+    doc["clients"]["triggers"] = ["workflow_dispatch"]
+    assert manifest.parse(doc, "example").trusted_files[0].allow_sha_override
+    with pytest.raises(ManifestError, match="boolean"):
+        manifest.parse(mutated("sandbox.trusted_files", [dict(entry, allow_sha_override="false")]), "example")
+    doc["sandbox"]["trusted_files"].append({"path": "other", "to": "skills/other"})
+    with pytest.raises(ManifestError, match="overlap"):
+        manifest.parse(doc, "example")
+
+
 def test_trusted_files_map_a_repository_path_to_a_place_under_home():
     region = [{"path": ".agents/skills/pr-review", "to": ".claude/skills/pr-review"}]
     m = manifest.parse(mutated("sandbox.trusted_files", region), "example")

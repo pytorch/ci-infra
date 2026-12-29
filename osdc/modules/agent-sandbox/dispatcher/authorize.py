@@ -76,7 +76,8 @@ class Grant:
     input_limits: manifest_schema.InputLimits = field(default_factory=manifest_schema.InputLimits)
     # How much the task may return as files.
     output_limits: manifest_schema.OutputLimits = field(default_factory=manifest_schema.OutputLimits)
-    # Files the task takes from the default branch of `clone_repo` (manifest.TrustedFile).
+    # Only explicitly opted-in files can use a caller-selected commit.
+    trusted_files_sha: str = ""
     trusted_files: tuple = ()
     # Whether the task checks that default branch out whole at ~/trusted.
     trusted_checkout: bool = False
@@ -251,6 +252,11 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     pr = request.get("pr", 0)
     if isinstance(pr, bool) or not isinstance(pr, int) or pr < 0:
         raise Denied("'pr' must be a non-negative integer")
+    files_sha = request.get("trusted_files_sha", "")
+    if not isinstance(files_sha, str) or (files_sha and not _SHA_RE.fullmatch(files_sha)):
+        raise Denied("trusted_files_sha must be a full lowercase commit SHA")
+    if files_sha and not any(f.allow_sha_override for f in manifest.trusted_files):
+        raise Denied("manifest does not allow trusted_files_sha")
     harness_args = tuple(request.get("harness_args", ()))
     if harness_args and manifest.harness == "builtin":
         raise Denied(f"manifest {manifest.name} runs the built-in agent, which takes no harness_args")
@@ -277,6 +283,7 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         input_limits=manifest.input_limits,
         output_limits=manifest.output_limits,
         trusted_files=manifest.trusted_files,
+        trusted_files_sha=files_sha,
         trusted_checkout=manifest.trusted_checkout,
         deadline_s=manifest.deadline_s,
         harness=manifest.harness,

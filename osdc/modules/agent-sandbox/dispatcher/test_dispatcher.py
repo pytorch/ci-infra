@@ -352,6 +352,14 @@ class TestTrustedFilesEnv:
         grant = dataclasses.replace(a_grant(), trusted_files=(manifest.TrustedFile("a/b", ".claude/b"),))
         assert json.loads(kube.task_env(grant, 0)["SANDBOX_TRUSTED_FILES"]) == [{"path": "a/b", "to": ".claude/b"}]
 
+    def test_only_opted_in_entries_receive_the_sha(self):
+        entries = (manifest.TrustedFile("a", "x", True), manifest.TrustedFile("b", "y"))
+        grant = dataclasses.replace(a_grant(), trusted_files=entries, trusted_files_sha="a" * 40)
+        assert json.loads(kube.task_env(grant, 0)["SANDBOX_TRUSTED_FILES"]) == [
+            {"path": "a", "to": "x", "sha": "a" * 40},
+            {"path": "b", "to": "y"},
+        ]
+
     def test_a_grant_without_a_trusted_checkout_sends_none(self):
         assert kube.task_env(a_grant(), 0)["SANDBOX_TRUSTED_CHECKOUT"] == ""
 
@@ -931,6 +939,12 @@ class TestHTTPSurface:
         assert exc.value.code == 400
         assert not fake_k8s["claims"]
         assert tasks.slots_in_use() == 0
+
+    def test_file_override_without_a_manifest_is_denied(self, server, fake_k8s):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"{server}/run", {"task": "hi", "trusted_files_sha": "a" * 40})
+        assert exc.value.code == 403
+        assert not fake_k8s["claims"]
 
     def test_harness_args_without_a_manifest_are_403(self, server, fake_k8s):
         with pytest.raises(urllib.error.HTTPError) as exc:

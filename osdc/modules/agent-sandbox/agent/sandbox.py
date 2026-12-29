@@ -282,14 +282,9 @@ def diff_against(repo: str, dest: str, base: str) -> tuple[list[str], int, str, 
 def install_trusted_files(
     repo: str, dest: str, entries: list[dict], home: str, checkout: bool = False
 ) -> tuple[list[str], str]:
-    """Copy each {"path", "to"} from the DEFAULT branch of `repo` to `home`/`to`, and
-    return the `to`s and the commit they came from; with `checkout`, also check that
-    commit out whole at `home`/TRUSTED_CHECKOUT_DIR. Raises on any failure.
-
-    The checkout in `dest` is the ref under review, which its author controls, so these
-    files come from elsewhere: one more depth-1 fetch, of the default branch, into the same
-    repository, read from git's object store without touching the checkout. That is the
-    code the repository has already accepted, such as the review skills a harness loads.
+    """Install files from the default branch or the dispatcher-selected commit per entry.
+    Return installed destinations and the default branch tip. Only that tip can supply
+    the whole trusted checkout. Read both trees without changing the reviewed checkout.
     """
     env = _git_env()
     deadline = time.monotonic() + TRUSTED_TIMEOUT_S
@@ -304,12 +299,18 @@ def install_trusted_files(
 
     _fetch(repo, dest, "HEAD", deadline)
     tip = git("rev-parse", "FETCH_HEAD").decode().strip()
+    for revision in {entry["sha"] for entry in entries if "sha" in entry} - {tip}:
+        _fetch(repo, dest, revision, deadline)
+        if git("rev-parse", "FETCH_HEAD^{commit}").decode().strip() != revision:
+            raise ValueError("trusted files fetch did not return the requested commit")
     # Every file of every entry, with its size (-l), before any is read.
     plan, total = [], 0
     for entry in entries:
         path, to = entry["path"], entry["to"]
+        source = entry.get("sha", tip)
+        label = entry.get("sha", "the default branch")
         rows = []
-        for record in git("ls-tree", "-r", "-l", "-z", "--full-tree", tip, "--", path).split(b"\0"):
+        for record in git("ls-tree", "-r", "-l", "-z", "--full-tree", source, "--", path).split(b"\0"):
             if not record:
                 continue
             meta, _, raw_name = record.partition(b"\t")
@@ -318,14 +319,14 @@ def install_trusted_files(
             if name != path and not name.startswith(path + "/"):
                 continue
             if kind != b"blob" or mode not in _FILE_MODES:
-                raise ValueError(f"{name} on the default branch is not a regular file")
+                raise ValueError(f"{name} on {label} is not a regular file")
             rel = name[len(path) :].lstrip("/")
             if rel and not TRUSTED_PATH_RE.fullmatch(rel):
                 raise ValueError(f"{name} is not a plain path")
             total += int(size)
             rows.append((rel, sha.decode(), _FILE_MODES[mode]))
         if not rows:
-            raise ValueError(f"{path} is not on the default branch of {repo}")
+            raise ValueError(f"{path} is not on {label} of {repo}")
         plan += [(to, *row) for row in rows]
     if total > MAX_TRUSTED_BYTES:
         raise ValueError(f"trusted files total more than {MAX_TRUSTED_BYTES} bytes")
@@ -378,7 +379,8 @@ def _trusted_field(spec: dict) -> list[dict]:
         raise ValueError("SANDBOX_TRUSTED_FILES is nested too deeply") from None
     ok = isinstance(entries, list) and all(
         isinstance(e, dict)
-        and set(e) == {"path", "to"}
+        and set(e) in ({"path", "to"}, {"path", "to", "sha"})
+        and ("sha" not in e or (isinstance(e["sha"], str) and SHA_RE.fullmatch(e["sha"])))
         and all(isinstance(e[k], str) and TRUSTED_PATH_RE.fullmatch(e[k]) for k in ("path", "to"))
         for e in entries
     )
@@ -741,6 +743,10 @@ def run_task(spec: dict) -> dict:
                 installed, tip = install_trusted_files(repo, workdir, trusted, os.path.expanduser("~"), checkout)
                 # The default branch can move between the caller's run and this fetch.
                 result["trusted_sha"] = tip
+                for entry in trusted:
+                    if "sha" in entry:
+                        result["trusted_files_sha"] = entry["sha"]
+                        break
                 if trusted:
                     result["trusted_files"] = installed
                 if checkout:

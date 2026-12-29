@@ -451,6 +451,23 @@ def test_the_grant_carries_the_manifests_deadline():
     assert authorize_fn(claims(), request(), custom).deadline_s == 2100
 
 
+def test_only_an_opted_in_manifest_accepts_a_trusted_files_sha():
+    sha = "a" * 40
+    with pytest.raises(Denied, match="does not allow trusted_files_sha"):
+        authorize_fn(claims(), request(trusted_files_sha=sha), MANIFESTS)
+    m = dataclasses.replace(
+        MANIFESTS["ciforge-experiments"],
+        triggers=frozenset({"workflow_dispatch"}),
+        trusted_files=(manifest.TrustedFile("skill", "skill", True),),
+    )
+    custom = {m.name: m}
+    assert authorize_fn(claims(), request(), custom).trusted_files_sha == ""
+    assert authorize_fn(claims(), request(trusted_files_sha=sha), custom).trusted_files_sha == sha
+    for bad in ["main", sha[:7], sha.upper(), None, True]:
+        with pytest.raises(Denied, match="trusted_files_sha"):
+            authorize_fn(claims(), request(trusted_files_sha=bad), custom)
+
+
 def test_the_grant_carries_the_manifests_trusted_checkout():
     assert authorize_fn(claims(), request(), MANIFESTS).trusted_checkout is False
     custom = {
