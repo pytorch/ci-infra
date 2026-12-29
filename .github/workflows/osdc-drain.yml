@@ -25,12 +25,12 @@ on:
           - meta-prod-aws-uw2
           - lf-prod-aws-ue1
       run_drain_runners:
-        description: "Patch AutoscalingRunnerSets to maxRunners=0 and wait for in-flight pods to drain"
+        description: "Pause ARC and Agent Sandbox where enabled, then wait for runner pods and sandbox tasks to finish"
         required: false
         type: boolean
         default: true
       drain_timeout_minutes:
-        description: "Minutes to wait for in-flight runner pods before listing stragglers (1-100)"
+        description: "Minutes to wait for runner pods and sandbox tasks to finish (1-100)"
         required: false
         type: number
         default: 60
@@ -90,7 +90,7 @@ jobs:
           aws-region: us-west-1
           role-duration-seconds: 7200
 
-      - name: Drain runners (maxRunners=0 + wait for in-flight pods)
+      - name: Drain ARC and Agent Sandbox where enabled
         if: ${{ inputs.run_drain_runners }}
         run: |
           export OSDC_DRAIN_TIMEOUT_SECS=$((DRAIN_TIMEOUT_MINUTES * 60))
@@ -100,9 +100,10 @@ jobs:
           DRAIN_TIMEOUT_MINUTES: ${{ inputs.drain_timeout_minutes }}
 
       - name: Sleep 180s for nodes to settle after drain
-        if: ${{ !cancelled() && inputs.run_drain_runners && inputs.run_taint_nodes }}
+        if: ${{ inputs.run_drain_runners && inputs.run_taint_nodes }}
         run: sleep 180
 
+      # Use the default success() gate. A skipped drain still allows taint-only runs.
       - name: Taint runner nodes (NoSchedule)
-        if: ${{ !cancelled() && inputs.run_taint_nodes }}
+        if: ${{ inputs.run_taint_nodes }}
         run: just taint-nodes "${{ inputs.cluster }}"

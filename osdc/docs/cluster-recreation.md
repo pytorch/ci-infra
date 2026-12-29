@@ -58,7 +58,10 @@ Record the pre-cutover percentage so step 13 can restore it.
 just drain-runners ${CLUSTER}
 ```
 
-Patches every `AutoScalingRunnerSet` to `maxRunners=0`, taints runner nodes, polls until pod count is zero. For stragglers: `OSDC_DRAIN_TIMEOUT_SECS=<larger>` or `kubectl delete pod -n arc-runners --grace-period=0 --force <pod>` (the latter leaks GitHub-side job state — coordinate with on-call).
+The recipe requests an Agent Sandbox pause where enabled, sets `maxRunners=0` and waits for runner pods to exit. It then verifies that every dispatcher has acknowledged the pause and no sandbox tasks or claims remain, rechecks ARC and applies refresh taints by default. See [Graceful runner refresh](operations.md#graceful-runner-refresh) for prerequisites and recovery.
+
+> [!IMPORTANT]
+> **Don't delete NodePools until the drain succeeds.** An empty ARC namespace doesn't rule out an asynchronous sandbox task. If a job needs more than the default hour, retry with a larger `OSDC_DRAIN_TIMEOUT_SECS`. A timeout doesn't resume either workload.
 
 Then delete NodePools so Karpenter cascade-terminates owned EC2:
 
@@ -68,9 +71,6 @@ kubectl get pods -n arc-runners -l app.kubernetes.io/component=runner --no-heade
 kubectl delete nodepools --all
 kubectl get nodeclaims    # expect: No resources found
 ```
-
-> [!IMPORTANT]
-> After step 2, it is important to wait for ALL JOBS CURRETLY RUNNING  TO FINISH, this can, potentially, take 6h+ depending on the assigned jobs. Proceeding will cause canceled jobs. And this also helps ensure no newer jobs are being picked up.
 
 **Delete NodePools first, not NodeClaims** — Karpenter cascade-deletes the owned NodeClaims via its `karpenter.sh/termination` finalizer. Deleting NodeClaims first leaves orphans (see "Stuck NodeClaim finalizers" in the annex).
 
@@ -204,7 +204,7 @@ If you shifted the `lf:` experiment percentage in step 1, restore it to the pre-
 > [!NOTE]
 > Re-balancing depends on the final desired state.
 
-`just resume-runners` is out-of-band recovery, NOT the standard cutover path.
+For this full recreation, the new cluster starts with a fresh sandbox ConfigMap. Step 12 restores ARC through the un-pause deploy. For maintenance on an **existing** cluster, a production redeploy preserves the sandbox pause. Use `just resume-runners ${CLUSTER}` or **OSDC: Undrain cluster** to reopen both workloads.
 
 ---
 
