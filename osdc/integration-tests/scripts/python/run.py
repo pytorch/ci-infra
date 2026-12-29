@@ -25,13 +25,14 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "python"))
 # Add arc-runners module scripts for the shared org-key derivation (multi-org targeting).
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "modules" / "arc-runners" / "scripts" / "python"))
-from fleet_naming import derive_release_runner_group  # noqa: E402
-from generate_runners import org_key_of  # noqa: E402
+from fleet_naming import derive_release_runner_group
+from generate_runners import org_key_of
 from resolve_pytorch_image import resolve_ci_docker_hash
 
 log = logging.getLogger("osdc-integration-test")
 
 CANARY_REPO = "pytorch/pytorch-canary"
+CANARY_WORKFLOW_NAME = "OSDC Integration Test"
 PR_TITLE_PREFIX = "[NO REVIEW][NO MERGE] ARC smoke tests"
 WORKFLOW_TIMEOUT_MINUTES = 60
 POLL_INTERVAL_SECONDS = 30
@@ -263,7 +264,7 @@ def gh_api(endpoint: str, method: str = "GET", **kwargs) -> dict | list | None:
 
 def format_duration(seconds: float) -> str:
     """Format seconds into human-readable duration."""
-    total = int(round(seconds))
+    total = round(seconds)
     if total < 60:
         return f"{total}s"
     return f"{total // 60}m{total % 60:02d}s"
@@ -434,7 +435,9 @@ def main():
         )
 
         # Phase 4: Collect workflow results
-        workflow_results = wait_for_workflows(branch, pr_created_at, canary_repo=canary_repo)
+        workflow_results = wait_for_workflows(
+            branch, pr_created_at, workflow_name=CANARY_WORKFLOW_NAME, canary_repo=canary_repo
+        )
         validation_results.update(cache_checks.results())
 
         # Phase 5: Report
@@ -461,7 +464,9 @@ def main():
             from phases_validation import _collect_run_details, _fetch_latest_runs
 
             try:
-                runs = _fetch_latest_runs(branch, pr_created_at, canary_repo=canary_repo)
+                runs = _fetch_latest_runs(
+                    branch, pr_created_at, workflow_name=CANARY_WORKFLOW_NAME, canary_repo=canary_repo
+                )
                 if runs:
                     workflow_results = _collect_run_details(runs, canary_repo=canary_repo)
             except KeyboardInterrupt:

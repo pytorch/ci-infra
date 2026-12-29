@@ -166,29 +166,7 @@ def wait_for_workflows(
 
     try:
         while time.time() < deadline:
-            result = run_cmd(
-                [
-                    "gh",
-                    "run",
-                    "list",
-                    "--repo",
-                    canary_repo,
-                    "--branch",
-                    branch,
-                    "--json",
-                    "databaseId,status,conclusion,name,createdAt",
-                ],
-                check=False,
-            )
-            if result.returncode != 0:
-                log.warning("  Could not list runs: %s", result.stderr.strip())
-                time.sleep(POLL_INTERVAL_SECONDS)
-                continue
-
-            all_runs = safe_json_loads(result.stdout, "list workflow runs") or []
-            runs = _filter_runs_by_time(all_runs, pr_created_at)
-            if workflow_name:
-                runs = [r for r in runs if r.get("name") == workflow_name]
+            runs = _fetch_latest_runs(branch, pr_created_at, canary_repo=canary_repo, workflow_name=workflow_name)
             if not runs:
                 log.info("  No runs found yet, waiting...")
                 time.sleep(POLL_INTERVAL_SECONDS)
@@ -214,7 +192,9 @@ def wait_for_workflows(
             time.sleep(POLL_INTERVAL_SECONDS)
         else:
             log.warning("  Timeout reached! Collecting partial results.")
-            completed_runs = _fetch_latest_runs(branch, pr_created_at, canary_repo=canary_repo)
+            completed_runs = _fetch_latest_runs(
+                branch, pr_created_at, canary_repo=canary_repo, workflow_name=workflow_name
+            )
     except KeyboardInterrupt:
         log.warning("  Interrupted during workflow polling")
         raise  # Let main() handle cleanup and partial result collection
@@ -223,8 +203,10 @@ def wait_for_workflows(
     return _collect_run_details(completed_runs, canary_repo=canary_repo)
 
 
-def _fetch_latest_runs(branch: str, pr_created_at: datetime, canary_repo: str = CANARY_REPO) -> list[dict]:
-    """Fetch the latest run list from GitHub (used on timeout and interrupt)."""
+def _fetch_latest_runs(
+    branch: str, pr_created_at: datetime, canary_repo: str = CANARY_REPO, *, workflow_name: str | None = None
+) -> list[dict]:
+    """Apply the same time and workflow filters during polling, timeout and interrupt collection."""
     result = run_cmd(
         [
             "gh",
@@ -239,10 +221,30 @@ def _fetch_latest_runs(branch: str, pr_created_at: datetime, canary_repo: str = 
         ],
         check=False,
     )
-    if result.returncode == 0 and result.stdout.strip():
-        runs = safe_json_loads(result.stdout, "fetch latest runs")
-        if runs:
-            return _filter_runs_by_time(runs, pr_created_at)
+    if result.returncode != 0:
+        log.warning("  Could not list runs: %s", result.stderr.strip())
+        return []
+    runs = _filter_runs_by_time(safe_json_loads(result.stdout, "list workflow runs") or [], pr_created_at)
+    if workflow_name is not None:
+        return [run for run in runs if run.get("name") == workflow_name]
+    return runs
+
+
+def _fetch_run_jobs(run_id: int, canary_repo: str) -> list[dict]:
+    """Retry transient CLI errors and incomplete job responses, never assume success."""
+    cmd = ["gh", "run", "view", str(run_id), "--repo", canary_repo, "--json", "jobs"]
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2**attempt)
+        result = run_cmd(cmd, check=False)
+        if result.returncode != 0:
+            log.warning("gh run view %s failed: %s", run_id, result.stderr.strip())
+            continue
+        data = safe_json_loads(result.stdout, f"run {run_id} details")
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if isinstance(jobs, list) and jobs and all(isinstance(job, dict) for job in jobs):
+            return jobs
+        log.warning("No usable job details for run %s (attempt %d/3)", run_id, attempt + 1)
     return []
 
 
@@ -252,15 +254,7 @@ def _collect_run_details(runs: list[dict], canary_repo: str = CANARY_REPO) -> li
     for run in runs:
         run_id = run["databaseId"]
         conclusion = run.get("conclusion") or "in_progress"
-        result = run_cmd(
-            ["gh", "run", "view", str(run_id), "--repo", canary_repo, "--json", "jobs"],
-            check=False,
-        )
-        jobs = []
-        if result.returncode == 0 and result.stdout.strip():
-            run_data = safe_json_loads(result.stdout, f"run {run_id} details")
-            if isinstance(run_data, dict):
-                jobs = run_data.get("jobs", [])
+        jobs = _fetch_run_jobs(run_id, canary_repo)
 
         # Get failure logs only for completed failures
         failure_log = ""
@@ -342,7 +336,7 @@ def print_report(
 ):
     """Print the final summary report."""
     now = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
-    overall_pass = True
+    overall_pass = not interrupted
 
     title = "OSDC Integration Test Results"
     if interrupted:
@@ -360,17 +354,26 @@ def print_report(
     if workflow_results:
         print("  PR Workflow Jobs:")
         for run in workflow_results:
-            for job in run.get("jobs", []):
+            run_id = run.get("run_id", "unknown")
+            status = run.get("status", "unknown")
+            conclusion = run.get("conclusion") or "in_progress"
+            if status != "completed" or conclusion != "success":
+                print(f"    \u2717 Run {run_id}: {status} ({conclusion})")
+                overall_pass = False
+            jobs = run.get("jobs") or []
+            if not jobs:
+                print(f"    \u2717 Run {run_id}: no jobs reported")
+                overall_pass = False
+            for job in jobs:
                 name = job.get("name", "unknown")
+                status = job.get("status", "unknown")
                 conclusion = job.get("conclusion") or "in_progress"
-                if conclusion == "success":
+                if status == "completed" and conclusion == "success":
                     icon = "\u2713"
-                elif conclusion == "in_progress":
-                    icon = "\u2026"
                 else:
                     icon = "\u2717"
                     overall_pass = False
-                print(f"    {icon} {name:30s} {conclusion}")
+                print(f"    {icon} {name:30s} {status} ({conclusion})")
             if run.get("failure_log"):
                 print(f"    --- Failure log (run {run['run_id']}) ---")
                 for line in run["failure_log"].split("\n")[:20]:
@@ -378,7 +381,8 @@ def print_report(
                 print("    ---")
         print()
     else:
-        print("  PR Workflow Jobs: N/A (dry run or no runs)")
+        print("  PR Workflow Jobs: \u2717 No workflow runs found")
+        overall_pass = False
         print()
 
     # Validation results (with output on failure)
@@ -387,13 +391,12 @@ def print_report(
         status = res.get("status", "unknown")
         if status == "passed":
             icon = "\u2713"
-        elif status in ("skipped", "interrupted"):
+        elif status == "skipped":
             icon = "\u2298"
         else:
             icon = "\u2717"
-        label = name.replace("_", " ").capitalize()
-        if status not in ("passed", "skipped", "interrupted"):
             overall_pass = False
+        label = name.replace("_", " ").capitalize()
         duration = res.get("duration_s")
         dur_str = f" ({format_duration(duration)})" if duration is not None else ""
         print(f"  {label:16s} {icon} {status.upper()}{dur_str}")
