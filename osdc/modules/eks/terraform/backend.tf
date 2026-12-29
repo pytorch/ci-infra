@@ -2,9 +2,10 @@ terraform {
   required_version = ">= 1.7"
 
   required_providers {
+    # Older providers cannot decode network_firewall_connectivity_type in shared subnet state.
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.24"
+      version = "~> 6.74"
     }
   }
 
