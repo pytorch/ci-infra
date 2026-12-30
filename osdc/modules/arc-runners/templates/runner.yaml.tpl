@@ -497,6 +497,11 @@ metadata:
 data:
   job-pod.yaml: |
     metadata:
+      labels:
+        osdc.io/workflow-class: "{{WORKFLOW_CLASS}}"
+        # BEGIN_GIT_OBJECT_CACHE
+        osdc.io/git-object-cache: "client"
+        # END_GIT_OBJECT_CACHE
       annotations:
         karpenter.sh/do-not-disrupt: "true"
     spec:
@@ -570,6 +575,12 @@ data:
               readOnly: true
               mountPropagation: HostToContainer
             # END_HF_CACHE
+            # BEGIN_GIT_OBJECT_CACHE
+            # No subPath: the kubelet never refreshes a subPath mount, and ca.pem rotates.
+            - name: osdc-git-cache
+              mountPath: /etc/osdc-git-cache/v1
+              readOnly: true
+            # END_GIT_OBJECT_CACHE
             # K8s default /dev/shm is 64Mi (container runtime tmpfs). NCCL
             # blows past that on multi-GPU workloads; PyTorch docker-based CI
             # also runs with --shm-size=1g-2g, so match that ceiling for all
@@ -587,6 +598,20 @@ data:
             path: /mnt/hf_cache
             type: DirectoryOrCreate
         # END_HF_CACHE
+        # BEGIN_GIT_OBJECT_CACHE
+        - name: osdc-git-cache
+          configMap:
+            name: osdc-git-cache-v1
+            optional: true
+            # 0444 in decimal: the container hook parses this file as YAML 1.2,
+            # where a leading zero does not mean octal.
+            defaultMode: 292
+            items:
+              - key: config.json
+                path: config.json
+              - key: ca.pem
+                path: ca.pem
+        # END_GIT_OBJECT_CACHE
   wrapper.js: |
     #!/usr/bin/env node
     'use strict';

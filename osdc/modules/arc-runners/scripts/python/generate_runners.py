@@ -297,7 +297,12 @@ def generate_runner(
     available_modules is the set of modules the cluster deploys. A resolved
     scheduler_name that does not name an available module is silently dropped,
     so workflow pods don't get stamped with a schedulerName that has no
-    scheduler running (they would pend forever).
+    scheduler running (they would pend forever). It also decides the
+    `# BEGIN_GIT_OBJECT_CACHE` / `# END_GIT_OBJECT_CACHE` blocks of the job pod
+    (client label + the optional osdc-git-cache-v1 ConfigMap mount): kept only
+    when git-object-cache is available and the def has no runner_class, so
+    release jobs, or those of any other class, never read from that cache.
+    Every job pod carries osdc.io/workflow-class: its runner_class, or "standard".
 
     org_override, when set, is an ``additional_orgs`` entry (github_config_url,
     github_secret_name, runner_group, resource_slug, optional max_runners, plus
@@ -555,6 +560,9 @@ def generate_runner(
     output_content = strip_conditional_block(
         output_content, "ACTIONS_CACHE_COLOCATE", keep=actions_cache_enabled and cache_overrides.colocate
     )
+    output_content = strip_conditional_block(
+        output_content, "GIT_OBJECT_CACHE", keep="git-object-cache" in available_modules and not runner_class
+    )
     actions_cache_wait = cluster_config.get("actions_cache_wait_timeout", DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT)
     listener_cpu, listener_memory, listener_gomemlimit = listener_resources(cluster_config)
 
@@ -594,6 +602,7 @@ def generate_runner(
         "{{RESOURCE_NAME_LINE}}": resource_name_line,
         "{{GPU_COUNT}}": str(gpu),
         "{{RUNNER_CLASS}}": runner_class,
+        "{{WORKFLOW_CLASS}}": runner_class or "standard",
         "{{PROACTIVE_CAPACITY}}": str(proactive_capacity),
         "{{MAX_BURST_CAPACITY}}": str(max_burst_capacity),
         "{{HUD_FAILURE_BASE_CAPACITY}}": str(hud_failure_base_capacity),
