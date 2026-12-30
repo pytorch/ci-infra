@@ -266,6 +266,21 @@ class TestTransfer:
         assert error.value.outcome == "timeout"
         wait_until(lambda: gone(tmp_path))
 
+    def test_output_that_goes_on_past_the_deadline_is_neither_read_nor_sent(
+        self, replica, connection, monkeypatch, tmp_path
+    ):
+        fake_git(monkeypatch, tmp_path, "printf 'Content-Type: x\\r\\n\\r\\n'; exec cat /dev/zero")
+        with self.discover(replica, connection[0]) as transfer:
+            chunks = transfer.chunks()
+            assert next(chunks)
+            assert next(chunks)
+            transfer._deadline = time.monotonic()
+            with pytest.raises(CutError) as sending:
+                transfer.time_left()
+            with pytest.raises(CutError) as reading:
+                next(chunks)
+        assert (sending.value.outcome, reading.value.outcome) == ("timeout", "timeout")
+
     @pytest.mark.parametrize("outcome", ["client_gone", "cancelled"])
     def test_a_silent_git_ends_when_nobody_may_read_on(self, replica, connection, monkeypatch, tmp_path, outcome):
         ours, theirs = connection

@@ -84,18 +84,22 @@ class _TimedReader(io.RawIOBase):
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    """A thread per connection. `tls` gives the context of each new one; None: plain HTTP."""
+    """A thread for each of at most `limit` connections; one past that is closed at once.
+    `tls` gives the context of each new one; None: plain HTTP."""
 
     allow_reuse_address = True
     daemon_threads = True
     block_on_close = False
     request_queue_size = 1024
 
-    def __init__(self, host: str, port: int, handler: type[Handler], app, tls: Callable[[], ssl.SSLContext] | None):
+    def __init__(
+        self, host: str, port: int, handler: type[Handler], app, tls: Callable[[], ssl.SSLContext] | None, limit: int
+    ):
         self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         self.app = app
         self.draining = False
         self._tls = tls
+        self._slots = threading.BoundedSemaphore(limit)
         self._changed = threading.Condition()
         self._connections: set[socket.socket] = set()
         self._serving = 0
@@ -137,6 +141,23 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
             with self._changed:
                 self._serving -= 1
                 self._changed.notify_all()
+
+    def process_request(self, request: socket.socket, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            log.debug("%s: too many connections, one was refused", self.thread.name)
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: socket.socket, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def finish_request(self, request: socket.socket, client_address) -> None:
         # In the connection's own thread: a client that stalls its handshake holds up nobody else.

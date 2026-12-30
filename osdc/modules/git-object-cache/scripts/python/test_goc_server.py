@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import resource
 import signal
 import socket
 import ssl
@@ -14,11 +15,12 @@ import time
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import goc_peers
 import goc_server
 import pytest
-from goc_certs import cert_pem, make_ca, make_leaf
+from goc_certs import cert_pem, make_ca, make_leaf, validity
 from goc_config import GENERATION_HEADER, Limits, Root, ServiceConfig
 from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
 from goc_fixtures_store import FileVisibilityStore
@@ -64,7 +66,8 @@ class Cluster:
             upstream_origin=self.github.origin,
             upstream_ca=self.github.ca_file,
             peer_origins=[],
-            host="127.0.0.1",
+            # On both loopbacks: `localhost` is ::1 first, where the port could be another program's.
+            host="::",
             ports=(0, 0, 0),
         )
         self.services.append(service)
@@ -187,6 +190,28 @@ class TestOneReplica:
         assert status_of(f"{ops}/readyz") == 503
         cluster.record.unlink()
         wait_until(lambda: status_of(f"{ops}/readyz") == 200)
+
+    def test_not_ready_while_the_visibility_record_cannot_be_read(self, cluster):
+        cluster.upstream.commit({"README": b"one\n"})
+        service = cluster.service()
+        cluster.warm(service)
+        ops = f"http://127.0.0.1:{service.ops_port}"
+        record = cluster.record.read_text()
+        cluster.record.write_text("{")
+        wait_until(lambda: status_of(f"{ops}/readyz") == 503)
+        assert status_of(f"{ops}/healthz") == 200
+        cluster.record.write_text(record)
+        wait_until(lambda: status_of(f"{ops}/readyz") == 200)
+
+    def test_clients_cannot_use_up_what_probes_and_peers_need(self, cluster):
+        service = cluster.service(max_client_connections=1)
+        service.start()
+        wait_until(service.ready)
+        with socket.create_connection(("127.0.0.1", service.client_port), timeout=5):
+            with socket.create_connection(("127.0.0.1", service.client_port), timeout=5) as refused:
+                assert refused.recv(1) == b""
+            assert status_of(f"http://127.0.0.1:{service.ops_port}/healthz") == 200
+            assert status_of(f"https://localhost:{service.peer_port}/", cluster.trust) == 404
 
     def test_ops_port(self, cluster):
         cluster.upstream.commit({"README": b"one\n"})
@@ -314,14 +339,70 @@ class TestCertificates:
         assert metric(service, "tls_reloads_total") == 5
         assert metric(service, "tls_expiry_timestamp") != expiry
 
+    def replace(self, cluster: Cluster, now: float) -> float:
+        """Mount another pair, and return when it expires."""
+        leaf = make_leaf(make_ca(now), ("localhost",), now)
+        cluster.tls.cert_file.write_bytes(cert_pem(leaf.cert))
+        cluster.tls.key_file.write_bytes(leaf.key_pem())
+        return validity(leaf.cert)[1]
+
+    def swap_during_the_next_load(self, cluster: Cluster, monkeypatch) -> list[float]:
+        """Mount a pair, and another one once the first is being loaded. Returns when that one expires, then."""
+        load = ssl.SSLContext.load_cert_chain
+        expiry: list[float] = []
+
+        def swapping(context, *files) -> None:
+            if not expiry:
+                expiry.append(self.replace(cluster, time.time() - 200))
+            load(context, *files)
+
+        self.replace(cluster, time.time() - 100)
+        monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", swapping)
+        return expiry
+
     def test_a_pair_that_does_not_load_leaves_the_old_one(self, cluster):
         service = cluster.service()
         old = service.certificate.context()
         cluster.tls.key_file.write_bytes(make_leaf(make_ca(time.time()), ("localhost",), time.time()).key_pem())
-        with pytest.raises(ssl.SSLError):
-            service.certificate.check()
+        for _ in range(2):
+            with pytest.raises(ssl.SSLError):
+                service.certificate.check()
+        assert service.certificate.context() is old
+        assert metric(service, "tls_reloads_total") == 0
+
+    def test_a_pair_that_failed_to_load_once_is_tried_again(self, cluster, monkeypatch):
+        service = cluster.service()
+        old, old_expiry = service.certificate.context(), metric(service, "tls_expiry_timestamp")
+        expiry = self.replace(cluster, time.time() - 100)
+        with monkeypatch.context() as broken:
+            broken.setattr(ssl.SSLContext, "load_cert_chain", Mock(side_effect=OSError("transient")))
+            with pytest.raises(OSError, match="transient"):
+                service.certificate.check()
+        assert service.certificate.context() is old
+        assert metric(service, "tls_expiry_timestamp") == old_expiry
+        service.certificate.check()
+        assert service.certificate.context() is not old
+        assert metric(service, "tls_expiry_timestamp") == expiry
+        service.certificate.check()
+        assert metric(service, "tls_reloads_total") == 1
+
+    def test_a_swap_during_the_load_is_left_to_the_next_check(self, cluster, monkeypatch):
+        service = cluster.service()
+        old, old_expiry = service.certificate.context(), metric(service, "tls_expiry_timestamp")
+        expiry = self.swap_during_the_next_load(cluster, monkeypatch)
         service.certificate.check()
         assert service.certificate.context() is old
+        assert metric(service, "tls_expiry_timestamp") == old_expiry
+        assert metric(service, "tls_reloads_total") == 0
+        service.certificate.check()
+        assert service.certificate.context() is not old
+        assert metric(service, "tls_expiry_timestamp") == expiry[0]
+        assert metric(service, "tls_reloads_total") == 1
+
+    def test_a_swap_during_the_first_load(self, cluster, monkeypatch):
+        expiry = self.swap_during_the_next_load(cluster, monkeypatch)
+        service = cluster.service()
+        assert metric(service, "tls_expiry_timestamp") == expiry[0]
         assert metric(service, "tls_reloads_total") == 0
 
 
@@ -430,6 +511,8 @@ def test_main_serves_until_sigterm(cluster, tmp_path, monkeypatch):
     monkeypatch.setattr(goc_server.KubeClient, "in_cluster", lambda **_kwargs: None)
     monkeypatch.setattr(goc_server, "KubeVisibilityStore", visibility)
     monkeypatch.setattr(goc_server, "Service", service)
+    files = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (files[0] // 2, files[1]))
     before = signal.getsignal(signal.SIGTERM)
 
     def terminate() -> None:
@@ -440,8 +523,10 @@ def test_main_serves_until_sigterm(cluster, tmp_path, monkeypatch):
     killer.start()
     try:
         assert goc_server.main() == 0
+        assert resource.getrlimit(resource.RLIMIT_NOFILE) == (files[1], files[1])
     finally:
         signal.signal(signal.SIGTERM, before)
+        resource.setrlimit(resource.RLIMIT_NOFILE, files)
     killer.join()
     assert made[0] == ("git-object-cache", "git-object-cache-visibility", "git-b")
     with pytest.raises(ConnectionRefusedError):

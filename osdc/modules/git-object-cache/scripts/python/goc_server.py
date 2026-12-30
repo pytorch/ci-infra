@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import resource
 import shutil
 import signal
 import ssl
@@ -48,6 +49,8 @@ TLS_INTERVAL_S = 10.0
 DRAIN_S = 25.0
 # Bounds how long transfers run on while the API server hangs.
 KUBE_TIMEOUT_S = 2.0
+# Of the peer port and of the ops port, each its own: clients cannot use up what probes and peers need.
+MAX_INTERNAL_CONNECTIONS = 64
 
 
 class ServingCertificate:
@@ -56,32 +59,35 @@ class ServingCertificate:
     def __init__(self, tls_dir: Path, metrics: Metrics):
         self._cert, self._key = tls_dir / "tls.crt", tls_dir / "tls.key"
         self._metrics = metrics
-        self._seen = self._content()
-        self._context = self._load()
+        while not self._load(self._content()):
+            log.info("the serving certificate changed while it was loaded")
 
     def context(self) -> ssl.SSLContext:
         return self._context
 
     def check(self) -> None:
-        """Load the files again if they changed. A pair that does not load leaves the old one in use."""
+        """Load the files again if they changed. A pair that does not load leaves the old one in use,
+        and the next check tries again."""
         content = self._content()
-        if content == self._seen:
-            return
-        self._seen = content
-        self._context = self._load()
-        self._metrics.tls_reloads.inc()
-        log.info("reloaded the serving certificate")
+        if content != self._loaded and self._load(content):
+            self._metrics.tls_reloads.inc()
+            log.info("reloaded the serving certificate")
 
     def _content(self) -> tuple[bytes, bytes]:
         return self._cert.read_bytes(), self._key.read_bytes()
 
-    def _load(self) -> ssl.SSLContext:
+    def _load(self, content: tuple[bytes, bytes]) -> bool:
+        """Use the files, which held `content` just now. False: they changed meanwhile, and nothing else did."""
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(self._cert, self._key)
-        expires = validity(x509.load_pem_x509_certificate(self._seen[0]))[1]
+        expires = validity(x509.load_pem_x509_certificate(content[0]))[1]
+        # load_cert_chain takes only paths, so what it read is known only if the files stayed the same.
+        if self._content() != content:
+            return False
+        self._context, self._loaded = context, content
         self._metrics.tls_expiry_timestamp.set(expires)
-        return context
+        return True
 
 
 class OpsHandler(Handler):
@@ -167,9 +173,10 @@ class Service:
         lookups = LookupService(config, self.state, self.store, visibility, self.publisher, self.metrics, clock)
         client = ClientApp(config, lookups, backend, self.metrics)
         peer = PeerApp(self.publisher, peer_token)
-        self._client = Server(host, ports[0], ClientHandler, client, self.certificate.context)
-        self._peer = Server(host, ports[1], PeerHandler, peer, self.certificate.context)
-        self._ops = Server(host, ports[2], OpsHandler, self, None)
+        tls = self.certificate.context
+        self._client = Server(host, ports[0], ClientHandler, client, tls, limits.max_client_connections)
+        self._peer = Server(host, ports[1], PeerHandler, peer, tls, MAX_INTERNAL_CONNECTIONS)
+        self._ops = Server(host, ports[2], OpsHandler, self, None, MAX_INTERNAL_CONNECTIONS)
 
     @property
     def client_port(self) -> int:
@@ -214,8 +221,9 @@ class Service:
         shutil.rmtree(self._socket_dir)
 
     def ready(self) -> bool:
-        """Whether the visibility record was applied to what the replica kept, and it is not stopping."""
-        return self._applied.is_set() and not self._client.draining
+        """Whether the visibility record was applied to what the replica kept, can still be read, and
+        the replica is not stopping."""
+        return self._applied.is_set() and self.poller.healthy() and not self._client.draining
 
     def healthy(self) -> bool:
         return all(thread.is_alive() for thread in (self._client.thread, self._peer.thread, *self._threads))
@@ -252,6 +260,9 @@ def main() -> int:
     logging.basicConfig(
         stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s %(message)s"
     )
+    # A container may start with a soft limit of 1024 open files, fewer than the connections it serves.
+    _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
     env = os.environ
     config = ServiceConfig.from_json(
         Path(env.get("GOC_SERVICE_CONFIG", "/etc/git-object-cache/service.json")).read_text()

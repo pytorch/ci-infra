@@ -7,6 +7,7 @@ import gzip
 import http.client
 import logging
 import socket
+import socketserver
 import ssl
 import threading
 import time
@@ -37,12 +38,13 @@ class Lookups:
 class Site:
     """A replica's client port."""
 
-    def __init__(self, replica: Replica, host: str = "127.0.0.1"):
+    def __init__(self, replica: Replica, connections: int = 100):
         self.replica = replica
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(replica.tls.cert_file, replica.tls.key_file)
         app = ClientApp(replica.config, Lookups(), replica.backend, replica.metrics)
-        self.server = Server(host, 0, ClientHandler, app, lambda: context)
+        # On both loopbacks: `localhost` is ::1 first, where the port could be another program's.
+        self.server = Server("::", 0, ClientHandler, app, lambda: context, connections)
         self.server.start()
         self.trust = ssl.create_default_context(cafile=str(replica.tls.ca_file))
 
@@ -69,14 +71,19 @@ class Site:
         head = [f"POST {UPLOAD_PACK} HTTP/1.1", RPC, f"{GENERATION_HEADER}: {handle}", "Git-Protocol: version=2"]
         return self.ask(*head, *headers, body=body)
 
-    def start_fetch(self, have: str | None = None) -> ssl.SSLSocket:
-        """A client that read the start of a pack much larger than what the sockets hold."""
+    def ask_for_pack(self, have: str | None = None) -> ssl.SSLSocket:
+        """A client that has read nothing of its answer."""
         body = want(self.replica.main, have=have)
         conn = self.connect()
         head = [f"POST {UPLOAD_PACK} HTTP/1.1", RPC, f"{GENERATION_HEADER}: {self.replica.handle}"]
         conn.sendall(
             "\r\n".join([*head, "Git-Protocol: version=2", f"Content-Length: {len(body)}", "", ""]).encode() + body
         )
+        return conn
+
+    def start_fetch(self, have: str | None = None) -> ssl.SSLSocket:
+        """A client that read the start of a pack much larger than what the sockets hold."""
+        conn = self.ask_for_pack(have)
         reach_the_pack(conn)
         return conn
 
@@ -180,7 +187,7 @@ class TestGitClients:
         wait_until(lambda: site.replica.requests("upload-pack", "git_error") == 1)
 
     def test_dual_stack(self, tmp_path):
-        site = Site(Replica(tmp_path, {"a": b"a"}), host="::")
+        site = Site(Replica(tmp_path, {"a": b"a"}))
         with contextlib.closing(site):
             for host in ("127.0.0.1", "::1"):
                 socket.create_connection((host, site.server.port), timeout=5).close()
@@ -468,6 +475,59 @@ class TestWire:
         assert site.ask("GET / HTTP/1.1")[0].status == 404
 
 
+class TestConnectionLimit:
+    @pytest.fixture
+    def small(self, tmp_path):
+        """A site for two connections at once."""
+        site = Site(Replica(tmp_path, {"a": b"a"}), connections=2)
+        yield site
+        site.close()
+
+    def refused(self, site: Site) -> bool:
+        """Whether a new connection is closed before its handshake, however long that may take."""
+        with socket.create_connection(("localhost", site.server.port), timeout=5) as conn:
+            return conn.recv(1) == b""
+
+    def serves(self, site: Site, connections: int) -> bool:
+        """Whether that many at once complete their handshakes."""
+        with contextlib.suppress(OSError), contextlib.ExitStack() as opened:
+            for _ in range(connections):
+                opened.enter_context(site.connect())
+            return True
+        return False
+
+    def test_one_past_the_limit_is_closed_at_once(self, small, caplog):
+        caplog.set_level(logging.DEBUG)
+        with small.connect() as idle, socket.create_connection(("localhost", small.server.port)) as stalled:
+            assert all(self.refused(small) for _ in range(5))
+            assert "too many connections" in caplog.text
+            idle.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            assert read_answer(idle)[0].status == 404
+            stalled.close()
+            wait_until(lambda: self.serves(small, 1))
+
+    @pytest.mark.parametrize("failure", ["handshake", "stall", "handler", "thread"])
+    def test_a_failed_connection_leaves_its_place(self, small, monkeypatch, failure):
+        with monkeypatch.context() as broken:
+            if failure == "stall":
+                broken.setattr(goc_wire, "HANDSHAKE_TIMEOUT_S", 0.01)
+            elif failure == "handler":
+                broken.setattr(ClientHandler, "handle", lambda _handler: 1 / 0)
+            elif failure == "thread":
+                broken.setattr(socketserver.ThreadingMixIn, "process_request", lambda *_: 1 / 0)
+            for _ in range(5):
+                with contextlib.suppress(OSError):
+                    if failure == "handler":
+                        small.ask("GET / HTTP/1.1")
+                        continue
+                    with socket.create_connection(("localhost", small.server.port), timeout=5) as conn:
+                        if failure == "handshake":
+                            conn.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                        while conn.recv(100):
+                            pass
+        wait_until(lambda: self.serves(small, 2))
+
+
 class TestInterruptedTransfers:
     def rest(self, conn: ssl.SSLSocket) -> bytes:
         tail = b""
@@ -521,7 +581,7 @@ class TestInterruptedTransfers:
 
     def test_a_transfer_over_its_timeout_is_cut(self, tmp_path):
         site = Site(Replica(tmp_path, {"large": noise(24_000_000)}, git_transfer_timeout_s=1))
-        with contextlib.closing(site), site.start_fetch():
+        with contextlib.closing(site), site.ask_for_pack():
             wait_until(lambda: site.replica.requests("upload-pack", "timeout") == 1)
         wait_until(lambda: not children())
 

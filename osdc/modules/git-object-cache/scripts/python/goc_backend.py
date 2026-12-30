@@ -166,7 +166,10 @@ class Transfer:
         self.status, self.headers, self._rest = self._head()
 
     def time_left(self) -> float:
-        return max(0.001, self._deadline - time.monotonic())
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise self.interrupted()
+        return left
 
     def interrupted(self) -> CutError:
         if self._reader.cancelled:
