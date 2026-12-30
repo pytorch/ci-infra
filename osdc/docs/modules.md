@@ -231,7 +231,7 @@ Per-cluster cache of the GitHub Actions archives ARC runner pods download for bu
 
 Per-cluster read-only cache of public Git repositories (PyTorch, ExecuTorch and their submodules) that standard job pods fetch from instead of GitHub. Release jobs cannot reach it. See the module README.
 
-- **roots.yaml**: the cached repositories; a cluster overrides them, `replicas`, `pvc_size` and limits in `git_object_cache` in `clusters.yaml`
+- **roots.yaml**: the cached repositories; a cluster overrides them, `replicas`, `pvc_size`, `resources` and limits in `git_object_cache` in `clusters.yaml`
 - **kubernetes/**: namespace, accounts, RBAC, visibility record, NetworkPolicies (kustomize), and templates of the server StatefulSet, the replicas' Services and the certificate CronJob
 - **docker/**, **scripts/python/**: one image for the server and the certificate rotator
 - **deploy.sh**: content-addressed image build/push to Harbor, cluster configuration, certificates, server rollout (requires `arc`). Refuses to run where NetworkPolicies are not enforced
