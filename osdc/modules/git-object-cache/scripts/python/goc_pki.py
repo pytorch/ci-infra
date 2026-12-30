@@ -2,8 +2,9 @@
 """Certificate issuer of the Git object cache.
 
 `reconcile` keeps three objects in step: the CA Secret (the only state), the servers' TLS Secret and
-the public ConfigMap that client pods mount. Every write is a resourceVersion compare-and-swap, and
-an object stamped with a newer CA state than the one read is never written over.
+the public ConfigMap that client pods mount. deploy.sh creates them empty, and the issuer's Role
+lets it update them only. Every write is a resourceVersion compare-and-swap, and an object stamped
+with a newer CA state than the one read is never written over.
 
 A new CA is trusted everywhere for OVERLAP_S before it signs anything, and the old one stays trusted
 for OVERLAP_S after its last leaf was replaced. A run may stop anywhere: the next one resumes from
@@ -68,26 +69,17 @@ class ObjectRef:
     kind: str
     namespace: str
     name: str
-    type: str | None = None
-
-    @property
-    def collection(self) -> str:
-        return f"/api/v1/namespaces/{self.namespace}/{self.kind.lower()}s"
 
     @property
     def path(self) -> str:
-        return f"{self.collection}/{self.name}"
-
-    def skeleton(self) -> dict:
-        body = {"apiVersion": "v1", "kind": self.kind, "metadata": {"name": self.name, "namespace": self.namespace}}
-        return body | ({"type": self.type} if self.type else {})
+        return f"/api/v1/namespaces/{self.namespace}/{self.kind.lower()}s/{self.name}"
 
     def __str__(self) -> str:
         return f"{self.kind} {self.namespace}/{self.name}"
 
 
-CA_SECRET = ObjectRef("Secret", NAMESPACE, "git-object-cache-ca", "Opaque")
-TLS_SECRET = ObjectRef("Secret", NAMESPACE, "git-object-cache-tls", "kubernetes.io/tls")
+CA_SECRET = ObjectRef("Secret", NAMESPACE, "git-object-cache-ca")
+TLS_SECRET = ObjectRef("Secret", NAMESPACE, "git-object-cache-tls")
 PUBLIC_CONFIG = ObjectRef("ConfigMap", "arc-runners", "osdc-git-cache-v1")
 
 
@@ -144,23 +136,23 @@ def leaf_names(config: ServiceConfig) -> set[str]:
     return names | {f"{name}.cluster.local" for name in names}
 
 
-def _decode(ref: ObjectRef, live: dict | None) -> dict[str, bytes]:
+def _decode(ref: ObjectRef, live: dict) -> dict[str, bytes]:
     decode = base64.b64decode if ref.kind == "Secret" else str.encode
-    return {key: decode(value) for key, value in ((live or {}).get("data") or {}).items()}
+    return {key: decode(value) for key, value in (live.get("data") or {}).items()}
 
 
-def _metadata(live: dict | None, field: str) -> dict[str, str]:
+def _metadata(live: dict, field: str) -> dict[str, str]:
     """An object's labels or annotations."""
-    return (live or {}).get("metadata", {}).get(field) or {}
+    return live["metadata"].get(field) or {}
 
 
-def _published_version(live: dict | None) -> int:
+def _published_version(live: dict) -> int:
     """The CA state version stamped on an object, 0 for none."""
     raw = _metadata(live, "annotations").get(VERSION_ANNOTATION, "")
     return int(raw) if raw.isdecimal() else 0
 
 
-def _holds_bundle(ref: ObjectRef, live: dict | None, key: str, state: CaState) -> bool:
+def _holds_bundle(ref: ObjectRef, live: dict, key: str, state: CaState) -> bool:
     """Whether a derived object already holds the state's trust bundle. Raises when it is ahead of the state."""
     published = _published_version(live)
     if published > state.version:
@@ -212,7 +204,7 @@ class Issuer:
         log.info("%s (caStateVersion %d)", action, after.version)
         return True
 
-    def _create_ca(self, live: dict | None) -> None:
+    def _create_ca(self, live: dict) -> None:
         # The count goes on above what is already published, or that would look newer than the new CA.
         version = 1 + max(_published_version(self._read(ref)) for ref in (PUBLIC_CONFIG, TLS_SECRET))
         self._write(CA_SECRET, live, CaState(version, make_ca(self._clock())).to_data(), {})
@@ -228,7 +220,7 @@ class Issuer:
             raise PkiError(f"{CA_SECRET}: the active CA has expired: delete it and redeploy for a new one")
         return state
 
-    def _served_leaf(self, tls: dict | None, state: CaState) -> tuple[KeyPair | None, str | None]:
+    def _served_leaf(self, tls: dict, state: CaState) -> tuple[KeyPair | None, str | None]:
         """The leaf being served, None when unusable, and why it must be replaced, None when it must not."""
         data = _decode(TLS_SECRET, tls)
         try:
@@ -271,7 +263,7 @@ class Issuer:
             return CaState(state.version + 1, active=state.active, next=make_ca(now)), "staged the next CA"
         return None
 
-    def _publish_bundle(self, live: dict | None, state: CaState) -> None:
+    def _publish_bundle(self, live: dict, state: CaState) -> None:
         """Publish what client pods mount."""
         config = json.dumps(self._config.public_config(), indent=2) + "\n"
         data = {"ca.pem": state.bundle, "config.json": config.encode()}
@@ -279,7 +271,7 @@ class Issuer:
             raise PkiError(f"refusing to write a private key to {PUBLIC_CONFIG}")
         self._publish(PUBLIC_CONFIG, live, data, {VERSION_ANNOTATION: str(state.version)})
 
-    def _publish_leaf(self, live: dict | None, state: CaState, leaf: KeyPair | None, problem: str | None) -> None:
+    def _publish_leaf(self, live: dict, state: CaState, leaf: KeyPair | None, problem: str | None) -> None:
         """Publish the servers' certificate, and the bundle they check each other with."""
         if problem:
             log.info("issuing a new leaf: %s", problem)
@@ -288,13 +280,13 @@ class Issuer:
         annotations = {VERSION_ANNOTATION: str(state.version), ISSUER_ANNOTATION: fingerprint(state.active.cert)}
         self._publish(TLS_SECRET, live, data, annotations)
 
-    def _read(self, ref: ObjectRef) -> dict | None:
+    def _read(self, ref: ObjectRef) -> dict:
         try:
             return self._kube.request("GET", ref.path)
-        except KubeNotFound:
-            return None
+        except KubeNotFound as exc:
+            raise PkiError(f"{ref} is missing: deploy the git-object-cache module again to create it") from exc
 
-    def _publish(self, ref: ObjectRef, live: dict | None, data: dict[str, bytes], annotations: dict[str, str]) -> None:
+    def _publish(self, ref: ObjectRef, live: dict, data: dict[str, bytes], annotations: dict[str, str]) -> None:
         """Write a derived object unless it already is as wanted."""
         labels_live = MODULE_LABEL.items() <= _metadata(live, "labels").items()
         annotations_live = annotations.items() <= _metadata(live, "annotations").items()
@@ -303,22 +295,18 @@ class Issuer:
         self._write(ref, live, data, annotations)
         log.info("published %s (caStateVersion %s)", ref, annotations[VERSION_ANNOTATION])
 
-    def _write(self, ref: ObjectRef, live: dict | None, data: dict[str, bytes], annotations: dict[str, str]) -> None:
-        """Create the object, or replace it only while it still is what `live` read."""
+    def _write(self, ref: ObjectRef, live: dict, data: dict[str, bytes], annotations: dict[str, str]) -> None:
+        """Replace the object, only while it still is what `live` read."""
         encode = (lambda value: base64.b64encode(value).decode()) if ref.kind == "Secret" else bytes.decode
-        base = live or ref.skeleton()
-        body = base | {
-            "metadata": base["metadata"]
+        body = live | {
+            "metadata": live["metadata"]
             | {
                 "labels": _metadata(live, "labels") | MODULE_LABEL,
                 "annotations": _metadata(live, "annotations") | annotations,
             },
             "data": {key: encode(value) for key, value in data.items()},
         }
-        if live:
-            self._kube.request("PUT", ref.path, body)
-        else:
-            self._kube.request("POST", ref.collection, body)
+        self._kube.request("PUT", ref.path, body)
 
 
 def main(argv: list[str]) -> int:

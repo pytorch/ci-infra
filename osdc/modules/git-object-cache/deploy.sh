@@ -111,30 +111,37 @@ TAG=$({
   printf '%s\0' "$MODULE_DIR/docker/Dockerfile"
   runtime_files
 } | hash_files_content)
-LOCAL_REF="localhost:8081/${IMAGE_NAME}:${TAG}"
+LOCAL_REF="127.0.0.1:8081/${IMAGE_NAME}:${TAG}"
 
 HARBOR_ADMIN_PW=$(kubectl get secret harbor-admin-password -n harbor-system \
   -o jsonpath='{.data.password}' | base64 -d)
 NETRC_FILE="$WORK_DIR/netrc"
 (
   umask 077
-  printf 'machine localhost\nlogin admin\npassword %s\n' "$HARBOR_ADMIN_PW" >"$NETRC_FILE"
+  printf 'machine 127.0.0.1\nlogin admin\npassword %s\n' "$HARBOR_ADMIN_PW" >"$NETRC_FILE"
 )
 
-kubectl port-forward -n harbor-system svc/harbor 8081:80 &
+# Another listener on the port would answer the health request too, and get the admin password.
+# kubectl binds the port some time after it starts, and stays up when it could bind ::1 only.
+PF_LOG="$WORK_DIR/port-forward.log"
+kubectl port-forward -n harbor-system svc/harbor 8081:80 >"$PF_LOG" &
 PF_PID=$!
 for i in $(seq 1 30); do
-  if curl -s -o /dev/null "http://localhost:8081/api/v2.0/health" 2>/dev/null; then
+  if grep -qs '^Forwarding from 127\.0\.0\.1:8081 ' "$PF_LOG" \
+    && curl -s -o /dev/null "http://127.0.0.1:8081/api/v2.0/health" 2>/dev/null; then
     break
   fi
+  kill -0 "$PF_PID" 2>/dev/null || break
   if [[ "$i" -eq 30 ]]; then
-    die "Harbor port-forward not ready after 30s"
+    die "Harbor port-forward not ready after 30s: check that nothing else listens on port 8081"
   fi
   sleep 1
 done
+kill -0 "$PF_PID" 2>/dev/null \
+  || die "the Harbor port-forward stopped: check that nothing else listens on port 8081"
 
 HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
-  -X POST "http://localhost:8081/api/v2.0/projects" \
+  -X POST "http://127.0.0.1:8081/api/v2.0/projects" \
   --netrc-file "$NETRC_FILE" \
   -H "Content-Type: application/json" \
   -d '{"project_name":"osdc","public":true}')
@@ -142,7 +149,11 @@ HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
 [[ "$HTTP_CODE" == "201" || "$HTTP_CODE" == "409" ]] \
   || log "Warning: Harbor project creation returned HTTP $HTTP_CODE"
 
-crane auth login localhost:8081 -u admin -p "$HARBOR_ADMIN_PW" --insecure
+# Keeps the Harbor login out of the caller's Docker configuration. harbor_image_exists uses it too.
+crane() {
+  DOCKER_CONFIG="$WORK_DIR/docker" command crane "$@"
+}
+printf '%s' "$HARBOR_ADMIN_PW" | crane auth login 127.0.0.1:8081 -u admin --password-stdin --insecure
 # The pods pin the digest, so rebuilding an existing tag would also restart them.
 IMAGE_RC=0
 harbor_image_exists "$LOCAL_REF" || IMAGE_RC=$?
@@ -220,7 +231,12 @@ sed "s|__K8S_API_CIDR__|${K8S_API_CIDR}|g" "$MANIFESTS/networkpolicy-egress.yaml
 kubectl_apply_if_changed -f "$MANIFESTS/arc-runners-rbac.yaml"
 sed "s|__IMAGE__|${IMAGE}|g" "$MANIFESTS/cert-rotator.yaml.tpl" | kubectl_apply_if_changed -f -
 log "Issuing certificates..."
-kubectl delete job "$BOOTSTRAP_JOB" -n "$NAMESPACE" --ignore-not-found
+# A Job started before this deploy holds the previous configuration, and would publish it again if
+# it finished after the bootstrap Job. Stopping one is safe: the next run resumes its work.
+if ! kubectl delete job -l "app.kubernetes.io/name=$ROTATOR" -n "$NAMESPACE" \
+  --cascade=foreground --wait --timeout=120s; then
+  die "could not stop the certificate Jobs: kubectl get jobs,pods -n $NAMESPACE -l app.kubernetes.io/name=$ROTATOR"
+fi
 kubectl create job "$BOOTSTRAP_JOB" --from="cronjob/$ROTATOR" -n "$NAMESPACE"
 if ! kubectl wait --for=condition=complete "job/$BOOTSTRAP_JOB" -n "$NAMESPACE" --timeout=330s; then
   die "job/$BOOTSTRAP_JOB did not complete: kubectl logs -n $NAMESPACE job/$BOOTSTRAP_JOB"

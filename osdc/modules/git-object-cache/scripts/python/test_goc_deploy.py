@@ -26,7 +26,7 @@ IMAGE_RE = re.compile(r"harbor:30002/osdc/git-object-cache:([0-9a-f]{12})@sha256
 DIGEST = f"sha256:{7:064x}"
 
 STAND_IN = r"""
-import base64, json, os, shutil, sys
+import base64, json, os, shutil, sys, time
 from pathlib import Path
 
 root = Path(os.environ["STAND_IN"])
@@ -55,11 +55,18 @@ if tool == "uv":
 elif tool == "curl":
     answer("409" if "projects" in line else "")
 elif tool == "crane":
+    config = Path(os.environ.get("DOCKER_CONFIG") or Path.home() / ".docker")
+    if args[:2] == ["auth", "login"]:
+        config.mkdir(exist_ok=True)
+        (config / "config.json").write_text(json.dumps({"password": sys.stdin.read()}))
+    elif not (config / "config.json").exists():
+        answer("not logged in", 1)
     if args[0] == "manifest" and state["manifest"] != "present":
         print(state["manifest"], file=sys.stderr)
         sys.exit(1)
     answer(state["digest"] if args[0] == "digest" else "")
 elif tool == "docker":
+    (root / "docker-config").write_text(os.environ.get("DOCKER_CONFIG", ""))
     if args[0] == "build":
         shutil.copytree(args[-1], root / "context")
     else:
@@ -74,7 +81,7 @@ if args[0] == "get":
         size = state["live_pvc_size"]
         answer(size and ("statefulset.apps/git-object-cache" if args[-1] == "name" else size))
     if args[1] == "secret" and args[2] == "harbor-admin-password":
-        answer(base64.b64encode(b"pw").decode())
+        answer(base64.b64encode(state["password"].encode()).decode())
     if args[1] in {"Secret", "ConfigMap"}:
         answer(args[2] if args[2] in state["existing"] else "")
     answer(state[{"configmap": "controller", "pods": "agents", "svc": "api_ip", "service": "services"}[args[1]]])
@@ -93,6 +100,13 @@ elif args[0] == "apply":
     keep("applied", Path(manifest).read_text())
 elif args[0] == "create" and manifest:
     keep("created", sys.stdin.read())
+elif args[0] == "port-forward":
+    print(state["forwarding"], flush=True)
+    time.sleep(60 if state["forwarding"] else 0)
+    sys.exit(1)
+elif args[:2] == ["delete", "job"]:
+    shutil.copytree(root / "applied", root / "applied_before_delete")
+    sys.exit(state["delete_jobs"])
 elif args[0] in {"wait", "rollout"}:
     sys.exit(state[args[0]])
 """
@@ -117,6 +131,9 @@ class Deploy:
             "existing": [],
             "api_ip": "fd00:ec2::1",
             "services": "",
+            "password": "harbor-admin-s3cret",
+            "forwarding": "Forwarding from 127.0.0.1:8081 -> 8080",
+            "delete_jobs": 0,
             "wait": 0,
             "rollout": 0,
         }
@@ -133,6 +150,8 @@ class Deploy:
             path = bin_dir / tool
             path.write_text(f"#!{sys.executable} -IS\n{STAND_IN}")
             path.chmod(0o755)
+        (bin_dir / "sleep").write_text("#!/bin/sh\nexec /usr/bin/sleep 0.1\n")
+        (bin_dir / "sleep").chmod(0o755)
         (tmp / "tmp").mkdir()
         self.env = {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
@@ -280,7 +299,7 @@ def test_the_image_holds_exactly_the_runtime_files(deploy):
     runtime = {path.name for path in deploy.python.glob("goc_*.py")} - NOT_IN_IMAGE
     assert {path.name for path in context.iterdir()} == {"Dockerfile"} | runtime
     assert {(context / name).stat().st_mode & 0o777 for name in runtime} == {0o755}
-    assert deploy.called("crane push")[0].endswith(f"localhost:8081/osdc/git-object-cache:{deploy.tag} --insecure")
+    assert deploy.called("crane push")[0].endswith(f"127.0.0.1:8081/osdc/git-object-cache:{deploy.tag} --insecure")
 
 
 def test_the_tag_follows_the_image_inputs_only(deploy):
@@ -302,6 +321,30 @@ def test_the_tag_follows_the_image_inputs_only(deploy):
 def test_an_unexpected_digest_stops_the_deploy(deploy):
     assert "unexpected digest" in deploy.refused(digest="")
     assert not deploy.called("kubectl apply")
+
+
+def test_the_harbor_login_stays_out_of_arguments_and_the_callers_configuration(deploy, tmp_path):
+    mine = tmp_path / "docker-config"
+    mine.mkdir()
+    (mine / "config.json").write_text('{"auths": {}}')
+    deploy.env["DOCKER_CONFIG"] = str(mine)
+    output = deploy.ok()
+    assert deploy.called("crane auth login")
+    assert deploy.called("crane push")
+    assert deploy.state["password"] not in output + "".join(deploy.calls)
+    assert {path.name: path.read_text() for path in mine.iterdir()} == {"config.json": '{"auths": {}}'}
+    assert not (tmp_path / ".docker").exists()
+    assert (deploy.root / "docker-config").read_text() == str(mine)
+    assert not list((tmp_path / "tmp").iterdir())
+
+
+@pytest.mark.parametrize(
+    "forwarding", ["", "Forwarding from [::1]:8081 -> 8080"], ids=["kubectl exits", "kubectl has ::1 only"]
+)
+def test_nothing_is_sent_to_another_listener_on_the_harbor_port(deploy, forwarding):
+    assert "port 8081" in deploy.refused(forwarding=forwarding)
+    assert not deploy.called("curl")
+    assert not deploy.called("crane")
 
 
 # --- What is applied ---
@@ -428,6 +471,22 @@ def test_certificates_come_before_the_servers(deploy):
     assert "job/git-object-cache-cert-bootstrap" in deploy.refused(wait=1)
     assert ("CronJob", "git-object-cache-cert-rotator") in deploy.objects()
     assert ("StatefulSet", "git-object-cache") not in deploy.objects()
+
+
+def test_jobs_with_the_previous_configuration_end_before_certificates_are_issued(deploy):
+    deploy.ok()
+    [delete] = deploy.called("kubectl delete job")
+    assert {"--cascade=foreground", "--wait"} <= set(delete.split())
+    assert "--timeout=" in delete
+    assert deploy.calls.index(delete) < deploy.calls.index(deploy.called("kubectl create job")[0])
+    applied = deploy.objects("applied_before_delete")
+    assert ("ConfigMap", "git-object-cache-config") in applied
+    template = applied["CronJob", "git-object-cache-cert-rotator"]["spec"]["jobTemplate"]
+    key, value = delete.split(" -l ")[1].split()[0].split("=")
+    assert template["metadata"]["labels"][key] == value
+
+    assert "could not stop the certificate Jobs" in deploy.refused(delete_jobs=1)
+    assert not deploy.called("kubectl create job")
 
 
 def test_a_failed_rollout_fails_the_deploy(deploy):

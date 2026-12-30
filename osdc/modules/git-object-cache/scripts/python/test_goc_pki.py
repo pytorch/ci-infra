@@ -48,6 +48,8 @@ class Clock:
 class FakeKube:
     """The API server's objects, with resourceVersion checks on every write.
 
+    They start empty, as deploy.sh creates them, and like the issuer's Role it takes no create.
+
     before_write and after_write are called with the write's number, counted from 1.
     """
 
@@ -60,28 +62,29 @@ class FakeKube:
         self.leaves: list[tuple[float, x509.Certificate]] = []
         self.before_write = self.after_write = lambda number: None
         self._versions = itertools.count(1)
+        for ref in REFS.values():
+            self.create_empty(ref)
+
+    def create_empty(self, ref: goc_pki.ObjectRef) -> None:
+        metadata = {"name": ref.name, "namespace": ref.namespace, "labels": {"osdc.io/module": "git-object-cache"}}
+        body = {"apiVersion": "v1", "kind": ref.kind, "metadata": metadata}
+        self.store(ref.path, body | ({"type": "Opaque"} if ref.kind == "Secret" else {}))
 
     def request(self, method: str, path: str, body: dict | None = None) -> dict:
         if method == "GET":
             if path not in self.objects:
                 raise KubeNotFound(f"GET {path}", 404)
             return copy.deepcopy(self.objects[path])
+        if method != "PUT":
+            raise KubeError(f"{method} {path}: HTTP 403 Forbidden", 403)
         self.before_write(len(self.writes) + 1)
         body = json.loads(json.dumps(body))
-        meta = body["metadata"]
-        if method == "POST":
-            assert "resourceVersion" not in meta
-            path = f"{path}/{meta['name']}"
-            if path in self.objects:
-                raise KubeConflict(f"POST {path}", 409)
-        else:
-            assert method == "PUT"
-            if path not in self.objects:
-                raise KubeNotFound(f"PUT {path}", 404)
-            if self.objects[path]["metadata"]["resourceVersion"] != meta["resourceVersion"]:
-                raise KubeConflict(f"PUT {path}", 409)
-            assert self.objects[path].get("type") == body.get("type")
-            assert goc_pki._published_version(self.objects[path]) <= goc_pki._published_version(body)
+        if path not in self.objects:
+            raise KubeNotFound(f"PUT {path}", 404)
+        if self.objects[path]["metadata"]["resourceVersion"] != body["metadata"]["resourceVersion"]:
+            raise KubeConflict(f"PUT {path}", 409)
+        assert self.objects[path].get("type") == body.get("type")
+        assert goc_pki._published_version(self.objects[path]) <= goc_pki._published_version(body)
         assert body["kind"] == REFS[path].kind
         assert body["apiVersion"] == "v1"
         self.store(path, body)
@@ -218,12 +221,12 @@ def to_promoted(issuer, kube, clock) -> None:
     assert kube.state() == {"caStateVersion": 3, "nextBundlePublishedAt": None, "leafCutoverAt": clock.now}
 
 
-def test_first_run_creates_everything_and_the_second_writes_nothing(issuer, kube, clock):
+def test_first_run_fills_everything_and_the_second_writes_nothing(issuer, kube, clock):
     assert run(issuer, kube) == [CA_SECRET.path, PUBLIC_CONFIG.path, TLS_SECRET.path]
     assert set(kube.data(CA_SECRET)) == {"state.json", "active.crt", "active.key"}
     assert set(kube.data(TLS_SECRET)) == {"tls.crt", "tls.key", "ca.crt"}
     assert kube.objects[CA_SECRET.path]["type"] == "Opaque"
-    assert kube.objects[TLS_SECRET.path]["type"] == "kubernetes.io/tls"
+    assert kube.objects[TLS_SECRET.path]["type"] == "Opaque"
     assert "type" not in kube.objects[PUBLIC_CONFIG.path]
     for body in kube.objects.values():
         assert body["metadata"]["labels"] == {"osdc.io/module": "git-object-cache"}
@@ -257,19 +260,34 @@ def test_a_private_key_never_reaches_the_public_config_map(kube, clock):
     leaky = Leaky(config.roots, config.replicas)
     with pytest.raises(PkiError, match="refusing to write a private key"):
         Issuer(kube, leaky, clock).reconcile()
-    assert PUBLIC_CONFIG.path not in kube.objects
+    assert "data" not in kube.objects[PUBLIC_CONFIG.path]
 
 
-def test_placeholders_without_data_are_filled_with_updates(issuer, kube):
-    for path, ref in REFS.items():
-        meta = {"name": ref.name, "namespace": ref.namespace, "labels": {"kept": "yes"}}
-        body = {"apiVersion": "v1", "kind": ref.kind, "metadata": meta}
-        kube.store(path, body | ({"type": "Opaque"} if ref.type else {}))
+def test_labels_of_others_are_kept(issuer, kube):
+    for body in kube.objects.values():
+        body["metadata"]["labels"] = {"kept": "yes"}
     run(issuer, kube)
     assert run(issuer, kube) == []
     for body in kube.objects.values():
         assert body["metadata"]["labels"] == {"kept": "yes", "osdc.io/module": "git-object-cache"}
-    assert kube.objects[TLS_SECRET.path]["type"] == "Opaque"
+
+
+@pytest.mark.parametrize("ref", REFS.values(), ids=str)
+@pytest.mark.parametrize("issued", [False, True])
+def test_a_missing_object_is_an_error_that_asks_for_a_deploy(issuer, kube, ref, issued):
+    if issued:
+        run(issuer, kube)
+    del kube.objects[ref.path]
+    before = copy.deepcopy(kube.objects)
+    with pytest.raises(PkiError, match=f"{ref} is missing: deploy"):
+        issuer.reconcile()
+    assert kube.objects == before
+
+
+def test_an_object_deleted_during_a_run_is_an_error_that_names_it(issuer, kube):
+    kube.before_write = lambda number: kube.objects.pop(TLS_SECRET.path, None)
+    with pytest.raises(PkiError, match=f"{TLS_SECRET} is missing: deploy"):
+        issuer.reconcile()
 
 
 def test_ca_certificate_profile():
@@ -461,10 +479,11 @@ def test_an_older_or_missing_version_stamp_restarts_the_overlap(issuer, kube, cl
     assert kube.state()["nextBundlePublishedAt"] == clock.now
 
 
-def test_deleted_objects_are_published_again_and_restart_the_overlap(issuer, kube, clock):
+def test_objects_created_again_are_filled_and_restart_the_overlap(issuer, kube, clock):
     to_staged(issuer, kube, clock)
     clock.now += OVERLAP_S
-    del kube.objects[PUBLIC_CONFIG.path], kube.objects[TLS_SECRET.path]
+    for ref in (PUBLIC_CONFIG, TLS_SECRET):
+        kube.create_empty(ref)
     run(issuer, kube)
     assert kube.state() == {"caStateVersion": 2, "nextBundlePublishedAt": clock.now, "leafCutoverAt": None}
 
@@ -576,9 +595,9 @@ def test_a_ca_secret_behind_what_is_published_is_an_error(issuer, kube, clock, r
     assert kube.objects == before
 
 
-def test_a_lost_ca_secret_is_created_above_the_published_version(issuer, kube, clock):
+def test_an_empty_ca_secret_gets_a_ca_above_the_published_version(issuer, kube, clock):
     to_promoted(issuer, kube, clock)
-    del kube.objects[CA_SECRET.path]
+    kube.create_empty(CA_SECRET)
     issuer.reconcile()
     assert kube.state()["caStateVersion"] == kube.version(PUBLIC_CONFIG) == kube.version(TLS_SECRET) == 4
     verify(kube.leaf(), kube.data(PUBLIC_CONFIG)["ca.pem"], clock.now)
@@ -714,7 +733,7 @@ def test_main(tmp_path, monkeypatch, kube, caplog):
     assert goc_pki.main(argv) == 1
     path.write_text(make_config().to_json())
     assert goc_pki.main(argv) == 0
-    assert set(kube.objects) == set(REFS)
+    assert all("data" in body for body in kube.objects.values())
     writes = len(kube.writes)
     assert goc_pki.main(argv) == 0
     assert len(kube.writes) == writes
@@ -726,8 +745,12 @@ def test_main(tmp_path, monkeypatch, kube, caplog):
     def refuse(number: int) -> None:
         raise KubeError("PUT: HTTP 403 Forbidden", 403)
 
-    del kube.objects[CA_SECRET.path]
+    kube.create_empty(CA_SECRET)
     kube.before_write = refuse
     assert goc_pki.main(argv) == 1
+    assert "HTTP 403" in caplog.text
+    del kube.objects[CA_SECRET.path]
+    assert goc_pki.main(argv) == 1
+    assert f"{CA_SECRET} is missing" in caplog.text
     path.write_text("{}")
     assert goc_pki.main(argv) == 1
