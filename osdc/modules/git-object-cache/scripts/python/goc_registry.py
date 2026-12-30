@@ -6,7 +6,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from goc_config import dependency_repo_id
+from goc_config import dependency_repo_id, normalize_name
 from goc_deps import walk
 from goc_state import Dependency
 
@@ -77,8 +77,9 @@ class Registry:
     def _canonical(self, deps: dict[str, Dependency]) -> dict[str, Dependency]:
         """These dependencies by today's identities. Names that now mean one repository become one entry."""
         merged = {}
-        for name, dep in sorted(deps.items(), key=lambda item: item[1].last_seen):
-            repo_id, canonical = self._identity(name)
+        for dep in sorted(deps.values(), key=lambda dep: dep.last_seen):
+            # Not by its key: that is a root's name for what was one of the root's aliases.
+            repo_id, canonical = self._identity(normalize_name(dep.name))
             merged[canonical] = Dependency(repo_id, dep.name, dep.last_seen)
         return merged
 

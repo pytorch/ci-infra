@@ -11,7 +11,7 @@ import goc_publisher
 import pytest
 from goc_barerepo import StorageError, pack_dir
 from goc_config import Limits, Root, ServiceConfig, dependency_repo_id
-from goc_disk import DiskBudget
+from goc_disk import FILL_RESERVE_BYTES, Collector, DiskBudget
 from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
 from goc_fixtures_store import FileVisibilityStore
 from goc_git import GitError, run_git
@@ -81,7 +81,15 @@ class Replica:
     """One replica over its own data directory, as a restarted one finds it."""
 
     def __init__(
-        self, world, name, roots=None, scheduler=InlineScheduler, clock=None, max_stale_main_s=43200, **limits
+        self,
+        world,
+        name,
+        roots=None,
+        scheduler=InlineScheduler,
+        clock=None,
+        max_stale_main_s=43200,
+        poll=True,
+        **limits,
     ):
         self.world = world
         self.name = name
@@ -102,6 +110,7 @@ class Replica:
         self.visibility = FileVisibilityStore(
             world.path / "visibility.json", name, self.clock, self.config.limits.withdrawal_hold_s
         )
+        self.visibility.expect(self.state.incarnation, self.state.epochs)
         self.scheduler = scheduler(self.config.limits, self.metrics)
         self.scheduler.start()
         self.notified = []
@@ -122,7 +131,8 @@ class Replica:
         self.service = LookupService(
             self.config, self.state, self.store, self.visibility, self.publisher, self.metrics, self.clock
         )
-        self.poll()
+        if poll:
+            self.poll()
 
     def close(self):
         self.upstream.close()
@@ -457,13 +467,14 @@ def test_the_published_heads_are_pins_and_come_back_from_the_store(world):
     assert world.asked() == asked + 1
 
 
+@pytest.mark.parametrize("branch", [MAIN_REF, RELEASE])
 @pytest.mark.parametrize("first", ["refresh", "pin"])
-def test_a_refresh_and_a_client_fetch_the_new_main_once(world, first):
+def test_a_refresh_and_a_client_fetch_a_new_branch_tip_once(world, first, branch):
     a = world.replica(scheduler=FillScheduler)
     a.publisher.refresh_due()
     until(lambda: a.state.repos.get("root") and a.repo().refresh == "fresh")
     before = world.github.count(ROOT, "upload-pack")
-    newer = world.root.commit({"a.txt": b"two\n"})
+    newer = world.root.commit({"a.txt": b"two\n"}, ref=branch, parent=world.main)
     gate = world.github.gate(ROOT)
     asks = {
         "refresh": lambda: a.publisher.request_refresh("root"),
@@ -477,7 +488,7 @@ def test_a_refresh_and_a_client_fetch_the_new_main_once(world, first):
     gate.set()
     until(lambda: a.gauge("fills_running") == 0)
     assert newer in a.repo().pins
-    assert a.repo().main.oid == newer
+    assert a.refs()[branch] == newer
     assert world.github.count(ROOT, "upload-pack") == before + 1
 
 
@@ -630,6 +641,75 @@ def test_a_local_failure_is_not_upstream_s(world, monkeypatch, fault):
     assert a.repo().failures == 1
 
 
+def volume(replica, fills=1):
+    """Put the replica on a volume with room for the reservations of this many fills. Returns its
+    budget and the bytes free."""
+    budget = replica.publisher._fill_guard._budget
+    free = [10 * GIB + fills * FILL_RESERVE_BYTES]
+    budget.usage = lambda: (50 * GIB, free[0])
+    assert budget.available() == fills * FILL_RESERVE_BYTES
+    return budget, free
+
+
+@pytest.mark.parametrize("others", [0, 1, 3])
+def test_fills_may_use_all_the_room_they_reserved(world, monkeypatch, others):
+    a = world.warm()
+    budget, free = volume(a, 1 + others)
+    fetch = a.upstream.fetch
+
+    def download(*args):
+        free[0] -= (1 + others) * FILL_RESERVE_BYTES
+        assert args[-1]()
+        fetch(*args)
+        free[0] -= 1
+        assert not args[-1]()
+
+    monkeypatch.setattr(a.upstream, "fetch", download)
+    oid = world.pull(1)
+    with budget.reserve(others * FILL_RESERVE_BYTES):
+        a.publisher.request_pin("root", oid)
+    assert oid in a.repo().pins
+    assert budget.target == FILL_RESERVE_BYTES
+
+
+def test_a_fill_cut_for_lack_of_room_gets_more_from_the_next_collections(world, monkeypatch):
+    a = world.warm()
+    budget, free = volume(a)
+    evicted = []
+    fetch = a.upstream.fetch
+
+    def download(*args):
+        before = free[0]
+        try:
+            for _ in range(3):
+                free[0] -= FILL_RESERVE_BYTES
+                if not args[-1]():
+                    raise UpstreamError("transient", "cut")
+        finally:
+            free[0] = before
+        fetch(*args)
+
+    def evict(size):
+        evicted.append(size)
+        free[0] += size
+        return size
+
+    monkeypatch.setattr(a.upstream, "fetch", download)
+    collector = Collector(
+        *(a.store, a.state, budget, a.config.limits, a.config, evict, lambda _handle: False, a.metrics, a.clock)
+    )
+    oid = world.pull(1)
+    for _ in range(2):
+        a.publisher.request_pin("root", oid)
+        assert oid not in a.repo().pins
+        collector.run_once()
+        world.clock.now += a.config.limits.negative_ttl_transient_s
+    a.publisher.request_pin("root", oid)
+    assert oid in a.repo().pins
+    assert a.fills("error") == 2
+    assert evicted == [FILL_RESERVE_BYTES, 2 * FILL_RESERVE_BYTES]
+
+
 def test_a_commit_found_in_the_store_does_not_end_the_back_off(world):
     first = world.main
     world.root.commit({"a.txt": b"two\n"})
@@ -667,6 +747,31 @@ def test_a_newer_main_seen_by_the_peer_makes_a_refresh_due_at_once(world):
     assert a.repo().main.oid == world.main
     a.tick(1)
     assert a.repo().main.oid == newer
+
+
+def test_a_main_the_peer_saw_deleted_is_gone_here_too_and_can_come_back(world):
+    a, b = world.warm("a"), world.warm("b")
+    world.root.set_ref(TRUNK, world.main)
+    world.default_branch("trunk")
+    world.root.delete_ref(MAIN_REF)
+    b.publisher.request_refresh("root")
+    entry = a.visibility.read_authoritative().repos[ROOT]
+    assert (entry.main_oid, entry.main_seq) == (None, 2)
+    world.github.fail(ROOT, status=502)
+    assert a.lookup(world.main, "pin-main")["status"] == "miss"
+    assert a.repo().refresh == "transient"
+    for replica in (a, b):
+        assert replica.lookup(world.main, "pin-main")["status"] == "miss"
+        assert replica.lookup(world.main)["status"] == "hit"
+    world.github.recover(ROOT)
+    a.tick(60)
+    assert a.repo().main is None
+    world.root.set_ref(MAIN_REF, world.main)
+    world.clock.now += 30
+    for replica in (a, b):
+        replica.tick()
+        assert replica.lookup(world.main, "pin-main")["main"]["oid"] == world.main
+    assert a.visibility.read_authoritative().repos[ROOT].main_seq == 3
 
 
 def test_a_record_polled_before_a_refresh_does_not_call_its_main_outdated(world):
@@ -820,17 +925,36 @@ def test_a_root_never_published_is_refreshed_before_it_takes_pins(world):
     assert a.publisher.request_pin("root", world.pull(2)) == "busy"
 
 
+def deferring(replica):
+    """Have the scheduler accept the root's refresh and run it when the test calls what this returns, with
+    room for the jobs that follow from it or without."""
+    submit = replica.scheduler.submit
+    accepted = []
+
+    def later(key, _priority, job):
+        assert key == ("root", "refs")
+        accepted.append(job)
+        return "started" if len(accepted) == 1 else "joined"
+
+    def run(*, full=False):
+        replica.scheduler.submit = (lambda *_: "busy") if full else submit
+        accepted[0]()
+        replica.scheduler.submit = submit
+
+    replica.scheduler.submit = later
+    return run
+
+
 def test_commits_asked_for_before_the_first_refresh_are_filled_after_it(world):
     a = world.replica(max_pending_fills=2)
-    a.scheduler.busy = True
     first, told, late = (world.pull(n) for n in range(3))
+    refresh = deferring(a)
     for _ in range(2):
-        assert a.publisher.request_pin("root", first) == "busy"
-        assert a.publisher.request_pin("root", told, from_peer=True) == "busy"
+        assert a.publisher.request_pin("root", first) == "pending"
+        assert a.publisher.request_pin("root", told, from_peer=True) == "pending"
         assert a.publisher.request_pin("root", late) == "busy"
     assert a.notified == [("root", first)]
-    a.scheduler.busy = False
-    a.tick()
+    refresh()
     assert set(a.repo().pins) == {world.main, first, told}
     assert a.notified == [("root", first)]
 
@@ -838,13 +962,25 @@ def test_commits_asked_for_before_the_first_refresh_are_filled_after_it(world):
 def test_an_early_commit_with_no_room_in_the_queue_waits_for_the_next_refresh(world):
     a = world.replica()
     oid = world.pull(1)
-    submit, running = a.scheduler.submit, a.scheduler.running
-    a.scheduler.submit = lambda key, *job: "busy" if running else submit(key, *job)
+    refresh = deferring(a)
     assert a.publisher.request_pin("root", oid) == "pending"
+    refresh(full=True)
     assert set(a.repo().pins) == {world.main}
-    a.scheduler.submit = submit
     a.tick(30)
     assert oid in a.repo().pins
+
+
+def test_a_commit_refused_before_the_first_refresh_is_never_filled(world):
+    a = world.replica()
+    a.scheduler.busy = True
+    assert a.publisher.request_pin("root", world.pull(1)) == "busy"
+    a.scheduler.busy = False
+    world.github.fail(ROOT, status=500, times=1)
+    a.tick()
+    assert a.publisher.request_pin("root", world.pull(2)) == "miss"
+    a.tick(30)
+    assert set(a.repo().pins) == {world.main}
+    assert a.notified == []
 
 
 def test_a_root_never_published_misses_while_it_backs_off(world):
@@ -1142,21 +1278,19 @@ def test_a_record_restored_to_an_older_epoch_is_refused_after_a_restart(world):
     a = world.warm()
     path = world.path / "visibility.json"
     older = path.read_text()
-    a.visibility.withdraw(ROOT, "HTTP 404")
-    a.poll()
-    a.tick(300)
-    assert a.repo().epoch == 1
-    assert a.eligible()
+    world.forgotten()
+    a.publisher.request_pin("root", MISSING)
+    world.public_again()
 
     path.write_text(older)
-    a = world.restart(a)
+    a = world.restart(a, poll=False)
     asked = world.asked()
-    a.tick(30)
+    with pytest.raises(VisibilityUnavailableError, match=ROOT):
+        a.poll()
+    a.publisher.refresh_due()
     a.publisher.request_pin("root", world.main)
-    assert a.visibility.read_authoritative().repos[ROOT].public
     assert a.lookup(world.main)["status"] == "miss"
     assert world.asked() == asked
-    assert a.fills("error") == 1
 
     path.unlink()
     a = world.restart(a)
@@ -1176,6 +1310,28 @@ def test_a_recreated_record_is_followed_once_no_publication_holds_the_data(world
     a.poll()
     assert a.repo().current is None
     assert a.state.incarnation == a.visibility.read_authoritative().incarnation
+
+
+def test_a_first_publication_from_before_a_recreated_record_is_never_served(world, monkeypatch):
+    a, b = world.replica("a"), world.replica("b")
+    publish = a.store.publish
+
+    def overtaken(*args, **kwargs):
+        b.visibility.withdraw(ROOT, "HTTP 404")
+        (world.path / "visibility.json").unlink()
+        a.poll()
+        b.tick()
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(a.store, "publish", overtaken)
+    a.tick()
+    monkeypatch.undo()
+    assert b.eligible()
+    assert a.state.incarnation == b.state.incarnation
+    assert a.repo().current is None
+    assert a.fills("error") == 1
+    a.tick(30)
+    assert a.eligible()
 
 
 def test_a_recreated_record_purges_everything(world):
@@ -1490,6 +1646,15 @@ def test_the_names_of_a_root_are_one_dependency_that_carries_them(nested):
     a.tick()
     assert listed(a) == [{"repoId": "lib", "name": "Acme/Lib-Renamed", "aliases": ["Acme/Lib"], "pins": [oid]}]
     assert set(a.state.registry["root"]) == {"acme/lib-renamed"}
+
+
+def test_an_alias_of_a_root_no_longer_configured_is_a_dependency_of_its_own(nested):
+    a = nested.replica(roots=(Root("lib", "Acme/Lib-Renamed", ("Acme/Lib",)), Root("root", ROOT)))
+    a.state.registry["root"] = {"acme/lib-renamed": Dependency("lib", "Acme/Lib", nested.clock.now)}
+    a.state.save()
+    a = nested.restart(a)
+    (entry,) = a.state.registry["root"].items()
+    assert entry == (LIB, Dependency(LIB_ID, "Acme/Lib", nested.clock.now))
 
 
 def test_the_first_fills_of_a_dependency_wait_for_one_another(nested):

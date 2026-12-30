@@ -42,7 +42,7 @@ No cluster enables this module by itself: add it to the cluster's `modules:` (se
 
 **Git.** `<origin>/v1/git/<repo-id>.git` is a smart HTTP remote for protocol v2: full, shallow and partial clones, lazy fetches, any commit by its id. Every request must carry the header `X-OSDC-Git-Generation: <generation>`, set for that URL only. A generation is an immutable snapshot: its refs and objects never change, and it lives for at least half an hour after a lookup, so a long checkout looks the commit up again when it gets HTTP 410.
 
-**Stale main.** While GitHub cannot be asked, `pin-main` keeps answering with the last main it saw, up to `maxStaleMainSeconds` (12 hours by default, 0 forbids it), and `refresh` says so. That is only for ordinary jobs that need `origin/main` for a merge base. A main known to be outdated, on either replica, is a `miss`, and so is one that is merely late to be confirmed while GitHub answers. A root without a branch named `main` serves `pin` only.
+**Stale main.** While GitHub cannot be asked, `pin-main` keeps answering with the last main it saw, up to `maxStaleMainSeconds` (12 hours by default, 0 forbids it), and `refresh` says so. That is only for ordinary jobs that need `origin/main` for a merge base. A main known to be outdated or deleted, on either replica, is a `miss`, and so is one that is merely late to be confirmed while GitHub answers. A root without a branch named `main` serves `pin` only.
 
 ## How it works
 
@@ -53,7 +53,7 @@ Each replica is one process with a volume of its own; they share only a small re
 - **Dependencies.** Submodules are discovered from the `.gitmodules` and gitlinks of each root's default branch, recursively, as data: nothing is checked out. At least every 15 minutes GitHub is asked about each one again, so that one that is no longer public is noticed even when nobody needs a new commit of it. Only `https://github.com/<owner>/<repo>` counts. A pull request can bring new commits of known repositories, never a new repository.
 - **Generations.** A generation is a bare repository that hardlinks the packs committed when it was made. Repacking, eviction and later fetches cannot change it. The jobs of one commit get the same one.
 - **Pack reuse.** git asks a hook before it packs. Requests for the same objects of the same generation share one build, kept on disk and checked against its SHA-256 before every use. Shallow fetches and fetches that name objects the client has are packed by git as usual.
-- **Visibility.** ConfigMap `git-object-cache-visibility` records which repositories are public, each with an epoch, and the newest `main` any replica saw. It is read before every lookup, Git request and pack. Once a replica sees that GitHub stopped serving a repository anonymously (401, 404, 410 or 451 that is not a rate limit), both replicas withdraw it within about a second, running transfers included, and delete its data. A withdrawal that cannot be recorded is kept and retried, and that replica stops serving the repository meanwhile. Data of an older epoch never comes back.
+- **Visibility.** ConfigMap `git-object-cache-visibility` records which repositories are public, each with an epoch, and the newest `main` any replica saw. It is read before every lookup, Git request and pack. Once a replica sees that GitHub stopped serving a repository anonymously (401, 404, 410 or 451 that is not a rate limit), both replicas withdraw it within about a second, running transfers included, and delete its data. A withdrawal that cannot be recorded is retried every second, and that replica stops serving the repository meanwhile. The other one cannot be told: it stops when the write succeeds, or when GitHub refuses it too, which it asks every 30 s about a root and at least every 15 minutes about a submodule. So if the record can be read but not written, and GitHub does not answer the other replica either, that one keeps serving the withdrawn repository until one of the two ends. Data of an older epoch never comes back.
 
 Release jobs must not read from a cache that ordinary jobs fill. The NetworkPolicies are what keeps them out, so `deploy.sh` refuses to run the cache where they are not enforced. A new pod accepts all traffic for the short time until its policy is programmed.
 
@@ -64,7 +64,7 @@ Release jobs must not read from a cache that ordinary jobs fill. The NetworkPoli
 | GitHub down, slow or throttling | Published commits keep being served. New ones `miss`. `Retry-After` is honoured in full, across restarts |
 | One replica down | Clients use the next one in `config.json` |
 | Both down, or no visibility record readable | Replicas turn unready, lookups fail or `miss`, running transfers end, clients use GitHub |
-| Volume nearly full | Cached packs go first, then expired generations, then the oldest commits. New fills are refused while no space is left |
+| Volume nearly full | Cached packs go first, then expired generations, then the oldest commits. New fills are refused while no space is left. One that ran out of space midway has more made for its next try |
 | Damaged cached pack | Found before it is sent, and rebuilt |
 | Damaged or missing data after a restart | That repository is dropped and fetched again |
 | GitHub answers 404 by mistake | The repository is withdrawn, tried again after 5 minutes and warmed again |

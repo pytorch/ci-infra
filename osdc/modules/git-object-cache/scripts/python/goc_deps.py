@@ -70,9 +70,7 @@ def _urls(git_dir: Path, commit: str, limits: Limits) -> dict[str, str | None]:
             modules.setdefault(section, {}).setdefault(variable, set()).add(value)
     found: dict[str, str | None] = {}
     for module in modules.values():
-        if not {"path", "url"} <= module.keys():
-            continue
-        paths, urls = module["path"], module["url"]
+        paths, urls = module.get("path", set()), module.get("url", set())
         url = next(iter(urls)) if len(paths) == len(urls) == 1 else None
         for path in paths:
             if found.setdefault(path, url) != url:
@@ -114,7 +112,7 @@ def submodules(git_dir: Path, commit: str, parent: str, limits: Limits) -> list[
     for path, oid in links:
         url = urls.get(path)
         if url is None:
-            skipped.append(f"{path!r} ({'ambiguous' if path in urls else 'no'} URL)")
+            skipped.append(f"{path!r} ({'no single' if path in urls else 'no'} URL)")
             continue
         try:
             display = _github_repo(url, parent)

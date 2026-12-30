@@ -59,6 +59,7 @@ class Generation:
     main_oid: str | None
     # Every pack the view was made with: one that lost some of them cannot serve what it promised.
     packs: list[str] = field(default_factory=list)
+    head: str | None = None
 
 
 @dataclass
@@ -120,6 +121,14 @@ class ReplicaState:
     withdrawing: dict[str, str] = field(default_factory=dict)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
+    def revoked(self, record: VisibilityRecord, name: str) -> bool:
+        """Whether nothing of a repository may be served or named, by the record or by what this replica knows
+        that the record does not hold yet or any more."""
+        with self.lock:
+            seen = record.repos.get(name)
+            behind = (seen.epoch if seen else 0) < self.epochs.get(name, 0) and self.incarnation == record.incarnation
+            return bool(seen and not seen.public) or name in self.withdrawing or behind
+
     def eligible(self, record: VisibilityRecord, repo_id: str) -> RepoState | None:
         """The repo's state when `record` lets its data be served: public, with no revocation since it was filled."""
         with self.lock:
@@ -127,9 +136,7 @@ class ReplicaState:
             seen = record.repos.get(repo.name) if repo else None
             if not repo or not repo.current or not seen or self.incarnation != record.incarnation:
                 return None
-            if repo.name in self.withdrawing or seen.epoch < self.epochs.get(repo.name, 0):
-                return None
-            return repo if seen.public and seen.epoch == repo.epoch else None
+            return repo if seen.epoch == repo.epoch and not self.revoked(record, repo.name) else None
 
     def save(self) -> None:
         with self.lock:

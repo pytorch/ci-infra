@@ -128,13 +128,13 @@ class Refresher:
             main = listed.refs.get(MAIN_REF)
             admitted = self._visibility.admit(name, before)
             seen = before.main_seq if before else 0
-            if main is None or self._visibility.observe_main(name, main, int(now), seen):
+            if self._visibility.observe_main(name, main, int(now), seen):
                 break
         else:
             return SUPERSEDED
         named, kept = (listed.head, MAIN_REF), (RELEASE_HEADS, TAGS)
         refs = {ref: oid for ref, oid in listed.refs.items() if ref in named or ref.startswith(kept)}
-        with self._alone(repo_id, {refs[ref] for ref in named if ref in refs}):
+        with self._alone(repo_id, {oid for ref, oid in refs.items() if ref.startswith(HEADS)}):
             return self._publish(repo, Refs(listed.head, refs), admitted, int(now), every_tag)
 
     @contextlib.contextmanager

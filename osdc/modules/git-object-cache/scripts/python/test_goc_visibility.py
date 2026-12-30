@@ -506,6 +506,21 @@ def test_a_delayed_probe_cannot_bring_an_old_main_back(backend):
     assert entry(a).latest_main == LatestMain(M3, 1, 3, "git-b")
 
 
+def test_a_main_that_is_gone_is_an_observation_like_any_other(backend):
+    a, b = backend.store("git-a"), backend.store("git-b")
+    a.admit(NAME, None)
+    text = backend.text
+    assert a.observe_main(NAME, None, 1, 0)
+    assert backend.text == text
+    assert a.observe_main(NAME, M1, 1, 0)
+    assert b.observe_main(NAME, None, 2, 1)
+    assert a.observe_main(NAME, M1, 3, 1) is False
+    assert entry(a).latest_main == LatestMain(None, 2, 2, "git-b")
+    assert (entry(a).main_oid, entry(a).main_seq) == (None, 2)
+    assert a.observe_main(NAME, M1, 3, 2)
+    assert entry(b).latest_main == LatestMain(M1, 3, 3, "git-a")
+
+
 # contention
 
 

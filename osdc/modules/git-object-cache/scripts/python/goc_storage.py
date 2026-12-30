@@ -157,7 +157,8 @@ class RepoStore:
                 fsync_dir(view.parent.parent)
                 now = self.clock()
                 generation = Generation(
-                    handle, now, now + self.limits.generation_ttl_s, repo.epoch, served.refs.get(MAIN_REF), packs
+                    *(handle, now, now + self.limits.generation_ttl_s, repo.epoch),
+                    *(served.refs.get(MAIN_REF), packs, served.head),
                 )
                 with self._transaction(repo):
                     repo.packs = packs

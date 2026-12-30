@@ -143,6 +143,7 @@ class Service:
 
         self.certificate = ServingCertificate(tls_dir, self.metrics)
         self.state = ReplicaState.load(data_dir / "state" / "replica-state.json")
+        visibility.expect(self.state.incarnation, self.state.epochs)
         self.store = RepoStore(data_dir, self.state, limits, clock)
         self.store.reconcile()
         self.readers = ReaderRegistry(self.metrics)

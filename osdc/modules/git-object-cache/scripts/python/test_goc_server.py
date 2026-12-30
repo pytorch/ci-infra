@@ -22,7 +22,7 @@ import goc_server
 import pytest
 from goc_certs import cert_pem, make_ca, make_leaf, validity
 from goc_config import GENERATION_HEADER, Limits, Root, ServiceConfig
-from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
+from goc_fixtures import FakeGitHub, RepoBuilder, loopback, make_tls
 from goc_fixtures_store import FileVisibilityStore
 from goc_git import git_env, run_git
 from goc_peers import WARM_PATH, PeerNotifier
@@ -66,8 +66,7 @@ class Cluster:
             upstream_origin=self.github.origin,
             upstream_ca=self.github.ca_file,
             peer_origins=[],
-            # On both loopbacks: `localhost` is ::1 first, where the port could be another program's.
-            host="::",
+            host=loopback(),
             ports=(0, 0, 0),
         )
         self.services.append(service)
@@ -185,7 +184,7 @@ class TestOneReplica:
         cluster.record.write_text("{")
         service = cluster.service()
         service.start()
-        ops = f"http://127.0.0.1:{service.ops_port}"
+        ops = f"http://localhost:{service.ops_port}"
         assert status_of(f"{ops}/healthz") == 200
         assert status_of(f"{ops}/readyz") == 503
         cluster.record.unlink()
@@ -195,7 +194,7 @@ class TestOneReplica:
         cluster.upstream.commit({"README": b"one\n"})
         service = cluster.service()
         cluster.warm(service)
-        ops = f"http://127.0.0.1:{service.ops_port}"
+        ops = f"http://localhost:{service.ops_port}"
         record = cluster.record.read_text()
         cluster.record.write_text("{")
         wait_until(lambda: status_of(f"{ops}/readyz") == 503)
@@ -203,21 +202,35 @@ class TestOneReplica:
         cluster.record.write_text(record)
         wait_until(lambda: status_of(f"{ops}/readyz") == 200)
 
+    def test_not_ready_after_a_restart_on_a_visibility_record_older_than_the_one_known(self, cluster, caplog):
+        cluster.upstream.commit({"README": b"one\n"})
+        service = cluster.service()
+        cluster.warm(service)
+        older = cluster.record.read_text()
+        FileVisibilityStore(cluster.record, "git-1").withdraw(NAME, "HTTP 404")
+        wait_until(lambda: service.state.epochs == {NAME: 1})
+        service.stop()
+        cluster.record.write_text(older)
+        again = cluster.service()
+        again.start()
+        wait_until(lambda: f"went back in time for {NAME}" in caplog.text)
+        assert status_of(f"http://localhost:{again.ops_port}/readyz") == 503
+
     def test_clients_cannot_use_up_what_probes_and_peers_need(self, cluster):
         service = cluster.service(max_client_connections=1)
         service.start()
         wait_until(service.ready)
-        with socket.create_connection(("127.0.0.1", service.client_port), timeout=5):
-            with socket.create_connection(("127.0.0.1", service.client_port), timeout=5) as refused:
+        with socket.create_connection(("localhost", service.client_port), timeout=5):
+            with socket.create_connection(("localhost", service.client_port), timeout=5) as refused:
                 assert refused.recv(1) == b""
-            assert status_of(f"http://127.0.0.1:{service.ops_port}/healthz") == 200
+            assert status_of(f"http://localhost:{service.ops_port}/healthz") == 200
             assert status_of(f"https://localhost:{service.peer_port}/", cluster.trust) == 404
 
     def test_ops_port(self, cluster):
         cluster.upstream.commit({"README": b"one\n"})
         service = cluster.service()
         cluster.warm(service)
-        ops = f"http://127.0.0.1:{service.ops_port}"
+        ops = f"http://localhost:{service.ops_port}"
         with open_url(f"{ops}/metrics") as answer:
             assert b"git_object_cache_tls_expiry_timestamp" in answer.read()
         assert status_of(f"{ops}/other") == 404
@@ -463,7 +476,7 @@ class TestPeers:
         monkeypatch.setattr(goc_peers, "TIMEOUT_S", 0.2)
         service = cluster.service()
         with socket.create_server(("127.0.0.1", 0)) as silent:
-            origin = f"https://localhost:{silent.getsockname()[1]}"
+            origin = f"https://127.0.0.1:{silent.getsockname()[1]}"
             notifier = PeerNotifier(origin, TOKEN, cluster.tls.ca_file, service.metrics)
             began = time.monotonic()
             for _ in range(goc_peers.MAX_QUEUED + 5):

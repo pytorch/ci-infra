@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from goc_config import OID_RE, UPLOAD_PACK_TYPE
 from goc_git import GitError, git_version, run_git
 from goc_metrics import repo_label
-from goc_observer import OK, OP_DISCOVERY, TRANSIENT, Exchange, Observer
+from goc_observer import INVALID, OK, OP_DISCOVERY, TRANSIENT, Exchange, Observer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -19,7 +19,6 @@ if TYPE_CHECKING:
     from goc_metrics import Metrics
 
 NOT_FOUND = "not_found"
-INVALID = "invalid"
 LS_REFS_TIMEOUT_S = 60
 LS_REFS_MAX_BYTES = 64 * 1024**2
 FETCH_CONFIG = {

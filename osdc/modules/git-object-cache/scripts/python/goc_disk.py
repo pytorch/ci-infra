@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("git-object-cache")
 
-# What a fill may count on when it starts. The collector keeps at least this much available.
+# What a fill may count on when it starts.
 FILL_RESERVE_BYTES = 256 * 1024**2
 # How long after its expiry a view stays, for a client that was handed it just before.
 EXPIRY_GRACE_S = 60
@@ -42,12 +42,22 @@ class DiskBudget:
         self.usage = usage or (lambda: _statvfs(data_dir))
         self._reserved = 0
         self._lock = threading.Lock()
+        # How much the collector keeps available.
+        self.target = FILL_RESERVE_BYTES
 
-    def available(self) -> int:
-        """Bytes that may still be written. Negative once the headroom kept for publications is in use."""
+    def want_more(self) -> None:
+        """A fill did not fit in what was available: have the collector make more room for its next try."""
+        self.target = min(2 * self.target, self.limits.max_fetch_bytes)
+
+    def above_headroom(self) -> int:
+        """Bytes free besides the headroom kept for publications. Negative once that is in use."""
         total, free = self.usage()
         headroom = max(self.limits.min_free_bytes, int(self.limits.min_free_ratio * total))
-        return free - self._reserved - min(headroom, total // 2)
+        return free - min(headroom, total // 2)
+
+    def available(self) -> int:
+        """Bytes that may still be reserved."""
+        return self.above_headroom() - self._reserved
 
     @contextlib.contextmanager
     def reserve(self, size: int) -> Iterator[None]:
@@ -139,7 +149,7 @@ class Collector:
         total, _ = self.budget.usage()
         cached = area_bytes(self.store.data_dir)["packs"]
         excess = max(
-            cached - int(self.limits.pack_cache_max_ratio * total), FILL_RESERVE_BYTES - self.budget.available()
+            cached - int(self.limits.pack_cache_max_ratio * total), self.budget.target - self.budget.available()
         )
         if excess > 0 and self.evict_packs(excess):
             self.metrics.gc_runs.labels("evict_packs").inc()
@@ -164,7 +174,7 @@ class Collector:
             repos = self._repos()
             dropped = {repo.repo_id for repo in repos if self._cap_pins(repo)}
             paying = set()
-            if self.budget.available() < FILL_RESERVE_BYTES:
+            if self.budget.available() < self.budget.target:
                 for repo in repos:
                     with _logged(f"sizing {repo.name}"):
                         if self._repack_pays(repo, now):

@@ -1,14 +1,16 @@
 """Tests of goc_lookup.py: what each profile answers, on replicas filled from a real git upstream."""
 
+import random
 import threading
 
 import pytest
 from goc_config import dependency_repo_id
+from goc_git import run_git
 from goc_refs import MAIN_REF
 from goc_scheduler import FillScheduler
 from goc_state import MainObservation
 from goc_visibility import VisibilityUnavailableError
-from test_goc_publisher import LIB, MISSING, ROOT, WAIT_S, World, until
+from test_goc_publisher import LIB, MISSING, RELEASE, ROOT, WAIT_S, World, until
 
 LIB_ID = dependency_repo_id(LIB)
 KEYS = {
@@ -168,6 +170,15 @@ def test_a_failure_of_the_replica_itself_is_no_reason_to_serve_a_stale_main(worl
     empty(a.lookup(world.oid, "pin-main"), "miss")
 
 
+def test_an_answer_too_large_for_the_replica_is_no_reason_to_serve_a_stale_main(world):
+    a = pinned(world, max_fetch_bytes=20_000)
+    world.root.commit({"big": random.Random(0).randbytes(100_000)}, ref=RELEASE)  # noqa: S311
+    a.tick(30)
+    empty(a.lookup(world.oid, "pin-main"), "miss")
+    assert a.lookup(world.oid)["status"] == "hit"
+    assert a.fills("invalid") >= 1
+
+
 def test_a_replica_that_just_started_serves_no_stale_main_before_it_tried(world):
     a = pinned(world)
     world.github.fail(ROOT, status=502)
@@ -230,6 +241,23 @@ def test_a_newer_main_only_the_peer_saw_is_a_miss_until_published(world):
     answer = a.lookup(world.oid, "pin-main")
     assert answer["main"]["oid"] == newer
     assert a.repo().generations[answer["generation"]].main_oid == newer
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_a_default_branch_that_switches_while_no_branch_moves_reaches_every_new_answer(world, profile):
+    world.root.set_ref(RELEASE, world.main)
+    a = pinned(world)
+    a.lookup(world.oid, "pin-main-tags")
+
+    def head():
+        view = a.lookup(world.oid, profile)["generation"]
+        return run_git(a.store.view_dir("root", view), "symbolic-ref", "HEAD").decode().strip()
+
+    a.tick(30)
+    assert head() == MAIN_REF
+    world.default_branch("release/1.0")
+    a.tick(30)
+    assert head() == RELEASE
 
 
 # Tags
@@ -442,6 +470,22 @@ def test_a_withdrawn_root_answers_nothing_at_once(with_lib):
     with_lib.clock.now += 300
     empty(a.lookup(with_lib.oid), "miss")
     assert with_lib.asked() == asked
+
+
+def test_a_withdrawal_still_to_be_recorded_ends_every_answer_and_every_fill(with_lib):
+    a = pinned(with_lib)
+    assert a.lookup(with_lib.oid)["dependencies"]
+    with_lib.forgotten()
+    a.refuse_writes()
+    a.publisher.request_pin("root", MISSING)
+    assert set(a.state.withdrawing) == {ROOT}
+    submitted = len(a.scheduler.submitted)
+    for profile in PROFILES:
+        answer = a.lookup(with_lib.oid, profile)
+        empty(answer, "miss")
+        assert answer["dependencies"] == []
+    assert a.publisher.request_pin("root", with_lib.oid, from_peer=True) == "miss"
+    assert len(a.scheduler.submitted) == submitted
 
 
 def test_a_withdrawn_dependency_recovers_when_asked_for_after_the_hold(with_lib):

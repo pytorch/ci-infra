@@ -164,6 +164,11 @@ class Gate(threading.Event):
         self.arrived = threading.Event()
 
 
+def loopback() -> str:
+    """The address clients of `localhost` try first: on another one, the port could be another program's."""
+    return socket.getaddrinfo("localhost", None)[0][4][0]
+
+
 class FakeGitHub(http.server.ThreadingHTTPServer):
     """Serves the repositories under `root` as github.com does: anonymous reads, any-case names,
     an optional .git suffix, exact-oid wants, and 401 for a repository that is missing or private.
@@ -171,13 +176,13 @@ class FakeGitHub(http.server.ThreadingHTTPServer):
     `requests` holds every exchange in arrival order; `framing` is how bodies end: chunked, length or close.
     """
 
-    # Both loopbacks: `localhost` may be ::1 first, where the port could be another program's.
-    address_family = socket.AF_INET6
     daemon_threads = True
     request_queue_size = 128
 
     def __init__(self, root: Path, tls: ServerTls):
-        super().__init__(("::", 0), _GitHubHandler)
+        host = loopback()
+        self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        super().__init__((host, 0), _GitHubHandler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls.cert_file, tls.key_file)
         self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)

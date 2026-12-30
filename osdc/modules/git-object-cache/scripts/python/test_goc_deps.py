@@ -127,7 +127,7 @@ def module(name, *lines):
         (module("1", "path = s", "path = t", "url = ../x") + module("2", "path = t", "url = ../x"), []),
         (module("s", "path = s", "url = ../x") * 2, ["s"]),
         (module("1", "path = s", "url = ../x") + module("2", "path = s", "url = ../x"), ["s"]),
-        (module("1", "path = s", "url = ../x") + module("2", "path = s"), ["s"]),
+        (module("1", "path = s", "url = ../x") + module("2", "path = s"), []),
     ],
     ids=["urls", "paths", "modules", "sticks", "one-of-two", "repeat", "same-url", "no-url"],
 )
@@ -136,7 +136,7 @@ def test_an_ambiguous_submodule_is_skipped(repo, caplog, text, kept):
     commit = repo.commit({".gitmodules": (text + module("ok", "path = ok", "url = ../ok")).encode()})
     assert [sub.path for sub in found(repo, commit)] == ["ok", *kept]
     (record,) = caplog.records
-    assert ("'s' (ambiguous URL)" in record.message) == (not kept)
+    assert ("'s' (no single URL)" in record.message) == (not kept)
 
 
 def test_paths_that_are_not_utf8_match_only_themselves(repo, caplog):

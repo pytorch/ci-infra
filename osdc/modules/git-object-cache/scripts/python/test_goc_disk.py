@@ -220,7 +220,17 @@ def test_cached_packs_make_room_for_a_fill(world):
     assert len(cached) == 49
 
 
-def test_pins_go_when_a_fill_has_no_room(world):
+def test_the_room_kept_for_a_fill_grows_with_each_one_cut_up_to_the_largest_fetch(tmp_path):
+    world = World(tmp_path, max_fetch_bytes=3 * FILL_RESERVE_BYTES)
+    world.free, world.freed = 200 * GIB, 0
+    for _ in range(3):
+        world.collector.run_once()
+        world.budget.want_more()
+    assert world.evicted == [n * FILL_RESERVE_BYTES for n in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_pins_go_when_a_fill_has_no_room(world, cut):
     pins = []
     for _ in range(2):
         world.now += 1
@@ -228,7 +238,10 @@ def test_pins_go_when_a_fill_has_no_room(world):
     world.free = 200 * GIB + FILL_RESERVE_BYTES
     world.collector.run_once()
     assert set(world.state.repos["root"].pins) == set(pins)
-    world.free -= 1
+    if cut:
+        world.budget.want_more()
+    else:
+        world.free -= 1
     world.collector.run_once()
     assert set(world.state.repos["root"].pins) == {pins[1]}
 

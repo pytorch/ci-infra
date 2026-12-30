@@ -16,6 +16,7 @@ import goc_backend
 import goc_wire
 import pytest
 from goc_config import GENERATION_HEADER
+from goc_fixtures import loopback
 from goc_git import run_git
 from goc_http import ClientApp, ClientHandler
 from goc_wire import Handler, Server
@@ -38,13 +39,12 @@ class Lookups:
 class Site:
     """A replica's client port."""
 
-    def __init__(self, replica: Replica, connections: int = 100):
+    def __init__(self, replica: Replica, connections: int = 100, host: str | None = None):
         self.replica = replica
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(replica.tls.cert_file, replica.tls.key_file)
         app = ClientApp(replica.config, Lookups(), replica.backend, replica.metrics)
-        # On both loopbacks: `localhost` is ::1 first, where the port could be another program's.
-        self.server = Server("::", 0, ClientHandler, app, lambda: context, connections)
+        self.server = Server(host or loopback(), 0, ClientHandler, app, lambda: context, connections)
         self.server.start()
         self.trust = ssl.create_default_context(cafile=str(replica.tls.ca_file))
 
@@ -187,7 +187,7 @@ class TestGitClients:
         wait_until(lambda: site.replica.requests("upload-pack", "git_error") == 1)
 
     def test_dual_stack(self, tmp_path):
-        site = Site(Replica(tmp_path, {"a": b"a"}))
+        site = Site(Replica(tmp_path, {"a": b"a"}), host="::")
         with contextlib.closing(site):
             for host in ("127.0.0.1", "::1"):
                 socket.create_connection((host, site.server.port), timeout=5).close()

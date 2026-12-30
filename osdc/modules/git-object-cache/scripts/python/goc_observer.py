@@ -36,6 +36,8 @@ OK = "ok"
 WITHDRAWN = "withdrawn"
 THROTTLED = "throttled"
 TRANSIENT = "transient"
+# Upstream did its part, and what it sent cannot be used here.
+INVALID = "invalid"
 OP_DISCOVERY = "discovery"
 OP_FETCH = "fetch"
 
@@ -232,8 +234,11 @@ class Observer:
                 write = accept(response) if outcome == OK else len
                 while chunk := response.read1(CHUNK):
                     result.received += len(chunk)
-                    if result.received > call.max_bytes or time.monotonic() > call.deadline:
-                        raise http.client.HTTPException(f"cut after {result.received} bytes: too large or too slow")
+                    if result.received > call.max_bytes:
+                        result.outcome = INVALID
+                        raise http.client.HTTPException(f"cut after {result.received} bytes: too large")
+                    if time.monotonic() > call.deadline:
+                        raise http.client.HTTPException(f"cut after {result.received} bytes: too slow")
                     if not call.has_room():
                         raise http.client.HTTPException(f"cut after {result.received} bytes: no room for the rest")
                     write(chunk)

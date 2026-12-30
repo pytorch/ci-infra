@@ -89,15 +89,14 @@ class Publisher:
     def request_pin(self, repo_id: str, oid: str, *, from_peer: bool = False) -> str:
         """Have a commit fetched: pending, busy, or miss when it cannot be had now."""
         name = self.repo_name(repo_id)
-        if name is None:
-            return MISS
         with self.state.lock:
             repo = self.state.repos.get(repo_id)
-            if repo and repo.negatives.get(oid, 0) > self.clock():
+            if name is None or name in self.state.withdrawing or (repo and repo.negatives.get(oid, 0) > self.clock()):
                 return MISS
         root = self.config.root_by_id(repo_id)
-        if root and not (repo and repo.current):
-            return self._request_early(root, oid, from_peer)
+        early = root and not (repo and repo.current) and self._request_early(root, oid, from_peer)
+        if early:
+            return early
         outcome = self.scheduler.submit(
             (repo_id, oid), ON_DEMAND, functools.partial(self._fill_pin, repo_id, name, oid)
         )
@@ -105,19 +104,25 @@ class Publisher:
             self.notify(repo_id, oid)
         return BUSY if outcome == BUSY else PENDING
 
-    def _request_early(self, root: Root, oid: str, from_peer: bool) -> str:
-        """Remember a commit of a root that has no published refs yet, which come first."""
-        with self.state.lock:
-            asked = self._early.setdefault(root.repo_id, [])
-            first = oid not in asked
-            if first and len(asked) >= self.limits.max_pending_fills:
-                return BUSY
-            if first:
-                asked.append(oid)
-        if first and not from_peer:
-            self.notify(root.repo_id, oid)
+    def _request_early(self, root: Root, oid: str, from_peer: bool) -> str | None:
+        """Have the refs of a root published, which come first, and remember a commit to fill then.
+        None when they were published meanwhile."""
         outcome = self._refresher.submit(root, urgent=True)
-        return outcome if outcome == BUSY else PENDING if outcome else MISS
+        if outcome in (None, BUSY):
+            return outcome or MISS
+        with self.state.lock:
+            repo = self.state.repos.get(root.repo_id)
+            if repo and repo.current:
+                return None
+            asked = self._early.setdefault(root.repo_id, [])
+            if oid in asked:
+                return PENDING
+            if len(asked) >= self.limits.max_pending_fills:
+                return BUSY
+            asked.append(oid)
+        if not from_peer:
+            self.notify(root.repo_id, oid)
+        return PENDING
 
     def request_refresh(self, repo_id: str) -> None:
         """Refresh a root's refs now, unless upstream or a failure asked to wait."""
@@ -250,10 +255,11 @@ class Publisher:
         repo_id = root.repo_id
         # A record from before this refresh would call the main it published outdated.
         self._record = None
-        early = self._early.get(repo_id, [])
-        for oid in list(early):
-            if self.request_pin(repo_id, oid, from_peer=True) != BUSY:
-                early.remove(oid)
+        with self.state.lock:
+            early = self._early.pop(repo_id, [])
+        busy = [oid for oid in early if self.request_pin(repo_id, oid, from_peer=True) == BUSY]
+        with self.state.lock:
+            self._early.setdefault(repo_id, []).extend(busy)
         commit = self._default_commit(repo_id)
         walked, again_at = self._walked.get(repo_id, (None, 0.0))
         if commit and (walked != commit or self.clock() >= again_at):

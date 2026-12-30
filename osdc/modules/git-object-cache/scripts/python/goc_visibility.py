@@ -51,9 +51,10 @@ class WithdrawnError(RuntimeError):
 
 @dataclass(frozen=True)
 class LatestMain:
-    """The newest main a replica saw upstream. `seq` orders observations; clocks never do."""
+    """The newest main a replica saw upstream, None when upstream has no such branch any more.
+    `seq` orders observations; clocks never do."""
 
-    oid: str
+    oid: str | None
     observed_at: int
     seq: int
     observed_by: str
@@ -71,6 +72,10 @@ class RepoRecord:
     updated_at: int
     updated_by: str
     reason: str
+
+    @property
+    def main_oid(self) -> str | None:
+        return self.latest_main.oid if self.latest_main else None
 
     @property
     def main_seq(self) -> int:
@@ -113,7 +118,7 @@ def _decode_repo(name: str, raw: dict) -> RepoRecord:
     if (
         not isinstance(repo.public, bool)
         or not all(type(number) is int and number >= 0 for number in numbers)
-        or (main and not OID_RE.fullmatch(main["oid"]))
+        or (main and main["oid"] is not None and not OID_RE.fullmatch(main["oid"]))
     ):
         raise ValueError(f"malformed entry of {name}")
     return repo
@@ -149,6 +154,11 @@ class VisibilityStore(ABC):
         self._queued: Future[VisibilityRecord] | None = None
         self._reading = threading.Lock()
         self._changing = threading.Lock()
+
+    def expect(self, incarnation: str, epochs: Mapping[str, int]) -> None:
+        """Refuse a record of this incarnation that is behind these epochs, known from before a restart."""
+        repos = {name: RepoRecord(name, False, epoch, None, 0, "", "") for name, epoch in epochs.items()}
+        self._newest = VisibilityRecord(incarnation, repos)
 
     @abstractmethod
     def _read(self) -> tuple[VisibilityRecord | None, object]:
@@ -269,20 +279,18 @@ class VisibilityStore(ABC):
                 self._metrics.withdrawals.inc()
         return entry
 
-    def observe_main(self, name: str, oid: str, observed_at: int, after_seq: int) -> bool:
-        """Record the main an upstream probe returned. `after_seq` is the entry's sequence read
-        before the probe started. False: the probe overlapped another one, so its answer may be the
-        older of the two; probe again."""
+    def observe_main(self, name: str, oid: str | None, observed_at: int, after_seq: int) -> bool:
+        """Record the main an upstream probe returned, or that there is none. `after_seq` is the
+        entry's sequence read before the probe started. False: the probe overlapped another one, so
+        its answer may be the older of the two; probe again."""
 
         def change(old: RepoRecord | None) -> RepoRecord | None:
-            if old is None or not old.public or old.main_seq != after_seq:
-                return old
-            if old.latest_main and old.latest_main.oid == oid:
+            if old is None or not old.public or old.main_seq != after_seq or old.main_oid == oid:
                 return old
             return replace(old, latest_main=LatestMain(oid, observed_at, after_seq + 1, self._replica))
 
         entry = self._change(name, change)
-        return entry is not None and entry.latest_main is not None and entry.latest_main.oid == oid
+        return entry is not None and entry.public and entry.main_oid == oid
 
 
 class KubeVisibilityStore(VisibilityStore):

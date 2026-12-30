@@ -15,7 +15,7 @@ import goc_observer
 import goc_upstream
 import pytest
 from goc_config import Limits, Root, ServiceConfig
-from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
+from goc_fixtures import FakeGitHub, RepoBuilder, loopback, make_tls
 from goc_git import run_git
 from goc_metrics import Metrics
 from goc_observer import OP_DISCOVERY, OP_FETCH
@@ -396,7 +396,9 @@ def test_a_short_body_is_cut_even_when_tls_ends_cleanly(github, connect, tmp_pat
             with contextlib.suppress(OSError):
                 conn.unwrap()
 
-    with socket.create_server(("127.0.0.1", 0)) as listener:
+    host = loopback()
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.create_server((host, 0), family=family) as listener:
         thread = threading.Thread(target=serve_short, args=(listener,))
         thread.start()
         short = connect(origin=f"https://localhost:{listener.getsockname()[1]}")
@@ -406,10 +408,10 @@ def test_a_short_body_is_cut_even_when_tls_ends_cleanly(github, connect, tmp_pat
     assert upstream_bytes(metrics, OP_DISCOVERY, "received") == 4
 
 
-def test_a_response_past_the_size_limit_is_cut(repo, connect, quarantine, metrics):
+def test_a_response_past_the_size_limit_is_cut_and_no_failure_of_upstream(repo, connect, quarantine, metrics):
     main = repo.commit({f"{i}": b"%d" % (i * 7919) * 40 for i in range(3000)})
     small = connect(max_fetch_bytes=20_000)
-    assert failure(lambda: small.fetch("pt", NAME, quarantine, [main])) == ("transient", None)
+    assert failure(lambda: small.fetch("pt", NAME, quarantine, [main])) == ("invalid", None)
     assert upstream_bytes(metrics, OP_FETCH, "received") < 20_000 + 2 * goc_observer.CHUNK
     assert packs(quarantine) == []
 

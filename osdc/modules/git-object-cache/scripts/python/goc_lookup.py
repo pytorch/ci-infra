@@ -107,6 +107,8 @@ class LookupService:
             if not root and self._clock() - entry.updated_at >= self._limits.withdrawal_hold_s:
                 self._publisher.request_pin(repo_id, oid)
             return MISS, None, []
+        if self._state.revoked(record, name):
+            return MISS, None, []
         dependencies = self._publisher.dependencies(record, repo_id) if root else []
         if profile == PROFILE_TAGS:
             self._publisher.want_tags(repo_id)
@@ -180,6 +182,7 @@ class LookupService:
                 if (
                     view
                     and view.expires_at - now >= self._limits.generation_ttl_s / 2
+                    and view.head == repo.head
                     and (main_oid is None or view.main_oid == main_oid)
                     and (not same_refs or self._same_refs(repo, handle))
                 ):

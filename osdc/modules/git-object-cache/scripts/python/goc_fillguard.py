@@ -97,7 +97,7 @@ class FillGuard:
             entry = record.repos.get(repo.name)
             epoch = entry.epoch if entry else 0 if recreated else repo.epoch
             if recreated or epoch != repo.epoch:
-                if not self._reset(repo, epoch):
+                if not self._reset(repo, epoch, recreated):
                     emptied = False
                 elif epoch > repo.epoch:
                     self._settled(repo.name)
@@ -112,11 +112,12 @@ class FillGuard:
             if newer or recreated:
                 self._state.save()
 
-    def _reset(self, repo: RepoState, epoch: int) -> bool:
+    def _reset(self, repo: RepoState, epoch: int, recreated: bool = False) -> bool:
         """End the readers of a repository, then start it anew, empty. False when a publication
         holds it: the poller must not wait, and its next record leads here again. Until then the
         epoch or incarnation already keeps the data from being served."""
-        if repo.current is None and repo.epoch == epoch:
+        # Under a recreated record even an empty one is replaced: its first publication may be under way.
+        if repo.current is None and repo.epoch == epoch and not recreated:
             return True
         self._cancel_readers(repo.name)
         lock = self._store.repo_lock(repo.repo_id)
@@ -167,7 +168,8 @@ class FillGuard:
 
         def has_room() -> bool:
             nonlocal full
-            full = full or self._budget.available() < 0
+            # Reservations are left out: what fills have written so far came out of them.
+            full = full or self._budget.above_headroom() < 0
             return not full
 
         with self._budget.reserve(FILL_RESERVE_BYTES), self._store.quarantine(repo.repo_id) as quarantine:
@@ -175,6 +177,7 @@ class FillGuard:
                 self._upstream.fetch(repo.repo_id, repo.name, quarantine, list(dict.fromkeys(wants)), has_room)
             except UpstreamError as exc:
                 if full and exc.kind == TRANSIENT:
+                    self._budget.want_more()
                     raise DiskPressureError(f"{repo.name}: the volume got too full for the fetch") from exc
                 raise
             self._visibility.admit(repo.name, before)
@@ -220,6 +223,9 @@ class FillGuard:
         epoch = repo.epoch if repo else 0
         try:
             epoch = self._visibility.withdraw(name, reason).epoch
+            with self._state.lock:
+                self._state.epochs[name] = max(epoch, self._state.epochs.get(name, 0))
+                self._state.save()
         finally:
             emptied = repo is None or self._reset(repo, epoch)
         if emptied:
