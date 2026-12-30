@@ -94,6 +94,10 @@ goc_config() {
 }
 REPLICAS=$(goc_config replicas)
 PVC_SIZE=$(goc_config pvc-size)
+CPU_REQUEST=$(goc_config cpu-request)
+MEMORY_REQUEST=$(goc_config memory-request)
+CPU_LIMIT=$(goc_config cpu-limit)
+MEMORY_LIMIT=$(goc_config memory-limit)
 SERVICE_JSON="$WORK_DIR/service.json"
 goc_config service >"$SERVICE_JSON"
 CONFIG_SHA256=$(sha256sum "$SERVICE_JSON" | cut -d' ' -f1)
@@ -247,6 +251,10 @@ log "Applying the servers (${REPLICAS} replicas)..."
 sed -e "s|__IMAGE__|${IMAGE}|g" \
   -e "s|__REPLICAS__|${REPLICAS}|g" \
   -e "s|__PVC_SIZE__|${PVC_SIZE}|g" \
+  -e "s|__CPU_REQUEST__|${CPU_REQUEST}|g" \
+  -e "s|__MEMORY_REQUEST__|${MEMORY_REQUEST}|g" \
+  -e "s|__CPU_LIMIT__|${CPU_LIMIT}|g" \
+  -e "s|__MEMORY_LIMIT__|${MEMORY_LIMIT}|g" \
   -e "s|__CONFIG_SHA256__|${CONFIG_SHA256}|g" \
   "$MANIFESTS/statefulset.yaml.tpl" | kubectl_apply_if_changed -f -
 WANTED_SERVICES=" "

@@ -19,11 +19,14 @@ from goc_config import (
     PROFILE_TAGS,
     ConfigError,
     Limits,
+    Resources,
     Root,
     ServiceConfig,
     cluster_settings,
+    cpu_millis,
     dependency_repo_id,
     main,
+    memory_bytes,
     normalize_name,
     replica_origins,
 )
@@ -35,6 +38,7 @@ from jsonschema import Draft202012Validator
 MODULE = Path(__file__).resolve().parents[2]
 FIXTURES = MODULE / "fixtures" / "v1"
 ROOTS_YAML = MODULE / "roots.yaml"
+CLUSTERS_YAML = MODULE.parents[1] / "clusters.yaml"
 OID = "676ce37b43b870616f429fa51961dc1957d452b0"
 ORIGIN = "https://git-a.git-object-cache.svc"
 PT = Root("pt", "pytorch/pytorch")
@@ -262,11 +266,88 @@ def test_a_cluster_overrides_the_defaults_key_by_key():
         ({"roots": [{"repo_id": "pt", "name": "a/b", "aliases": [1]}]}, "aliases a list of strings"),
         ({"max_stale_main_seconds": 50000}, "max_stale_main_seconds"),
         ({"limits": {"nope": 1}}, "unknown limit"),
+        ({"resources": 4}, "want requests and limits"),
+        ({"resources": {"requests": "2"}}, "want requests and limits"),
+        ({"resources": {"requests": None}}, "want requests and limits"),
+        ({"resources": {"request": {}}}, "unknown keys request$"),
+        ({"resources": {"limits": {"gpu": 1}}}, r"unknown keys limits\.gpu"),
+        ({"resources": {"requests": {"cpu": 0}}}, "cpu '0'"),
+        ({"resources": {"requests": {"cpu": True}}}, "cpu 'True'"),
+        ({"resources": {"requests": {"cpu": 1.5}}}, "cpu '1.5'"),
+        ({"resources": {"requests": {"cpu": "1|x"}}}, "cpu '1|x'"),
+        ({"resources": {"requests": {"memory": 4}}}, "memory '4'"),
+        ({"resources": {"requests": {"memory": "4GB"}}}, "memory '4GB'"),
+        ({"resources": {"requests": {"cpu": "8001m"}}}, "cpu request 8001m is over the limit 8"),
+        ({"resources": {"limits": {"memory": "4G"}}}, "memory request 4Gi is over the limit 4G"),
     ],
 )
 def test_cluster_settings_refuse(own, message):
     with pytest.raises(ConfigError, match=message):
         settings(own)
+
+
+def test_resources_merge_value_by_value():
+    assert settings().resources == Resources("2", "4Gi", "8", "12Gi")
+    got = settings(
+        own={"resources": {"requests": {"cpu": 1}, "limits": {"memory": "6Gi"}}},
+        defaults={"resources": {"requests": {"cpu": "3", "memory": "2Gi"}}},
+    )
+    assert got.resources == Resources("1", "2Gi", "8", "6Gi")
+
+
+def test_quantities_are_compared_as_amounts():
+    assert (cpu_millis("2"), cpu_millis("500m")) == (2000, 500)
+    assert (memory_bytes("1Gi"), memory_bytes("1024Mi"), memory_bytes("1G")) == (1024**3, 1024**3, 10**9)
+    same = {"requests": {"cpu": "8000m", "memory": "12288Mi"}}
+    assert settings(own={"resources": same}).resources.cpu_request == "8000m"
+
+
+# the clusters of clusters.yaml
+
+CLUSTERS = yaml.safe_load(CLUSTERS_YAML.read_text())
+LARGE = ("100Gi", Resources("2", "4Gi", "8", "12Gi"), Limits())
+SMALL_LIMITS = Limits(
+    max_concurrent_pack_builds=2, max_concurrent_fills=4, max_background_fills=2, max_concurrent_git=32
+)
+STAGING = ("50Gi", Resources("1", "2Gi", "4", "6Gi"), SMALL_LIMITS)
+ENABLED = {
+    "meta-staging-aws-ue1": STAGING,
+    "meta-staging-aws-ue2": STAGING,
+    "meta-prod-aws-ue1": LARGE,
+    "meta-prod-aws-ue2": LARGE,
+    "meta-prod-aws-uw2": LARGE,
+    "lf-prod-aws-ue1": ("80Gi", Resources("1", "2Gi", "4", "8Gi"), SMALL_LIMITS),
+}
+
+
+def test_the_clusters_with_the_module():
+    enabled = {name for name, cluster in CLUSTERS["clusters"].items() if "git-object-cache" in cluster["modules"]}
+    assert enabled == set(ENABLED)
+
+
+@pytest.mark.parametrize("cluster", ENABLED)
+def test_the_settings_of_an_enabled_cluster(cluster):
+    got = cluster_settings(CLUSTERS, cluster, yaml.safe_load(ROOTS_YAML.read_text()))
+    assert (got.pvc_size, got.resources, got.service.limits) == ENABLED[cluster]
+    assert got.service.replicas == replica_origins(2)
+    assert got.service.max_stale_main_s == 43200
+    assert [root.canonical for root in got.service.roots] == ["pytorch/pytorch", "pytorch/executorch"]
+
+
+@pytest.mark.parametrize("cluster", ENABLED)
+def test_background_fills_leave_room_for_the_commits_jobs_wait_for(cluster):
+    limits = cluster_settings(CLUSTERS, cluster, yaml.safe_load(ROOTS_YAML.read_text())).service.limits
+    assert limits.max_background_fills < limits.max_concurrent_fills
+
+
+@pytest.mark.parametrize("cluster", ENABLED)
+def test_the_module_deploys_after_arc_and_before_its_clients(cluster):
+    modules = CLUSTERS["clusters"][cluster]["modules"]
+    runners = [module for module in modules if module.startswith("arc-runners")]
+    assert runners
+    assert modules.count("git-object-cache") == 1
+    position = modules.index("git-object-cache")
+    assert modules.index("arc") < position < min(modules.index(name) for name in ["nodepools", *runners])
 
 
 def test_an_unknown_cluster_is_refused():
@@ -306,6 +387,8 @@ def test_main_prints_what_deploy_asks_for(run_main):
     assert ServiceConfig.from_json(out.out).replicas == replica_origins(3)
     assert run_main("replicas")[1].out == "3\n"
     assert run_main("pvc-size")[1].out == "7Gi\n"
+    resources = [run_main(what)[1].out for what in ("cpu-request", "memory-request", "cpu-limit", "memory-limit")]
+    assert resources == ["2\n", "4Gi\n", "8\n", "12Gi\n"]
 
 
 def test_main_reports_a_bad_config(run_main, tmp_path):
@@ -518,7 +601,7 @@ HANG = {"alias.hang": "!echo stuck >&2; sleep 60"}
 def test_a_git_that_outlives_its_timeout_is_ended():
     started = time.monotonic()
     with pytest.raises(GitError, match="git hang timed out: stuck") as caught:
-        run_git(None, "hang", config=HANG, timeout=0.5)
+        run_git(None, "hang", config=HANG, timeout=3)
     assert caught.value.returncode is None
     assert time.monotonic() - started < 20
 

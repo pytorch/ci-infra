@@ -426,6 +426,23 @@ def test_gauges_and_expired_negatives(world):
     assert ReplicaState.load(world.state.path) == world.state
 
 
+@pytest.mark.parametrize("size", [50, 80, 100])
+def test_the_available_gauge_reaches_zero_when_fills_are_refused(world, size):
+    headroom = max(8 * GIB, size * GIB // 5)
+    for spare in (3 * GIB, 0, -GIB):
+        world.total, world.free = size * GIB, headroom + spare
+        world.collector.run_once()
+        assert world.value("disk_available_bytes") == spare
+        assert world.value("disk_free_bytes") == world.free
+
+
+def test_the_available_gauge_leaves_out_what_running_fills_reserved(world):
+    world.total, world.free = 100 * GIB, 30 * GIB
+    with world.budget.reserve(4 * GIB):
+        world.collector.run_once()
+    assert world.value("disk_available_bytes") == 6 * GIB
+
+
 def test_gauges_return_to_zero_after_a_purge(world):
     world.fill("root")
     world.fill("dep-a")

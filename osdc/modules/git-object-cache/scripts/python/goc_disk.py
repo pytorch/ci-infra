@@ -230,6 +230,7 @@ class Collector:
         for area, size in area_bytes(self.store.data_dir).items():
             self.metrics.disk_bytes.labels(area).set(size)
         self.metrics.disk_free_bytes.set(self.budget.usage()[1])
+        self.metrics.disk_available_bytes.set(self.budget.available())
         generations = Counter({root.repo_id: 0 for root in self.config.roots} | {DEPENDENCY_LABEL: 0})
         pins = Counter(generations)
         with self.state.lock:

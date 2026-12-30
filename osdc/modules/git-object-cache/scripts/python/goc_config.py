@@ -37,7 +37,10 @@ ORIGIN_RE = re.compile(r"https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})
 PVC_SIZE_RE = re.compile(r"[1-9][0-9]*Gi")
 MAX_STALE_MAIN_S = 43200
 MAX_REPLICAS = 5
-SETTINGS_KEYS = frozenset({"roots", "replicas", "pvc_size", "max_stale_main_seconds", "limits"})
+SETTINGS_KEYS = frozenset({"roots", "replicas", "pvc_size", "max_stale_main_seconds", "limits", "resources"})
+CPU_RE = re.compile(r"([1-9][0-9]*)(m?)")
+MEMORY_RE = re.compile(r"([1-9][0-9]*)([KMGT]i|[kMGT])")
+MEMORY_UNITS = {"k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12, "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40}
 
 
 class ConfigError(ValueError):
@@ -210,6 +213,56 @@ def replica_origins(count: int) -> tuple[str, ...]:
     return tuple(f"https://{replica_name(i)}.{NAMESPACE}.svc" for i in range(count))
 
 
+def cpu_millis(quantity: str) -> int:
+    match = CPU_RE.fullmatch(quantity)
+    if not match:
+        raise ConfigError(f"cpu {quantity!r}: want whole CPUs or millicores, such as 2 or 500m")
+    return int(match[1]) * (1 if match[2] else 1000)
+
+
+def memory_bytes(quantity: str) -> int:
+    match = MEMORY_RE.fullmatch(quantity)
+    if not match:
+        raise ConfigError(f"memory {quantity!r}: want a whole number with a unit, such as 4Gi or 512Mi")
+    return int(match[1]) * MEMORY_UNITS[match[2]]
+
+
+@dataclass(frozen=True)
+class Resources:
+    """What a server container requests and is limited to, as Kubernetes quantities."""
+
+    cpu_request: str = "2"
+    memory_request: str = "4Gi"
+    cpu_limit: str = "8"
+    memory_limit: str = "12Gi"
+
+    def __post_init__(self) -> None:
+        for what, amount, request, limit in (
+            ("cpu", cpu_millis, self.cpu_request, self.cpu_limit),
+            ("memory", memory_bytes, self.memory_request, self.memory_limit),
+        ):
+            if amount(request) > amount(limit):
+                raise ConfigError(f"resources: the {what} request {request} is over the limit {limit}")
+
+    @classmethod
+    def from_layers(cls, *layers: object) -> Resources:
+        """From mappings shaped like a container's `resources`. A later one wins, value by value."""
+        found = {}
+        for layer in layers:
+            if not isinstance(layer, dict) or not all(isinstance(part, dict) for part in layer.values()):
+                raise ConfigError(f"resources: want requests and limits, each a mapping, got {layer!r}")
+            unknown = set(layer) - {"requests", "limits"}
+            unknown |= {f"{kind}.{name}" for kind, part in layer.items() for name in set(part) - {"cpu", "memory"}}
+            if unknown:
+                raise ConfigError(f"resources: unknown keys {', '.join(sorted(unknown))}")
+            for kind, part in layer.items():
+                found |= {f"{name}_{kind.removesuffix('s')}": str(quantity) for name, quantity in part.items()}
+        return cls(**found)
+
+
+RESOURCE_OUTPUTS = {f.name.replace("_", "-"): f.name for f in dataclasses.fields(Resources)}
+
+
 @dataclass(frozen=True)
 class DeploySettings:
     """One cluster's git_object_cache settings: the service's own, and what only deploy.sh needs."""
@@ -217,6 +270,7 @@ class DeploySettings:
     service: ServiceConfig
     replicas: int
     pvc_size: str
+    resources: Resources
 
 
 def _roots_from(raw: object) -> tuple[Root, ...]:
@@ -243,6 +297,7 @@ def cluster_settings(clusters: dict, cluster: str, default_roots: dict) -> Deplo
     merged = dict((clusters.get("defaults") or {}).get("git_object_cache") or {})
     own = (clusters["clusters"][cluster] or {}).get("git_object_cache") or {}
     limits = {**(merged.get("limits") or {}), **(own.get("limits") or {})}
+    resources = Resources.from_layers(merged.get("resources") or {}, own.get("resources") or {})
     merged.update(own)
     unknown = set(merged) - SETTINGS_KEYS
     if unknown:
@@ -259,7 +314,7 @@ def cluster_settings(clusters: dict, cluster: str, default_roots: dict) -> Deplo
         max_stale_main_s=merged.get("max_stale_main_seconds", MAX_STALE_MAIN_S),
         limits=Limits.from_mapping(limits),
     )
-    return DeploySettings(service, replicas, pvc_size)
+    return DeploySettings(service, replicas, pvc_size, resources)
 
 
 def main(argv: list[str]) -> int:
@@ -267,7 +322,7 @@ def main(argv: list[str]) -> int:
     import yaml
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("what", choices=("service", "replicas", "pvc-size"))
+    parser.add_argument("what", choices=("service", "replicas", "pvc-size", *RESOURCE_OUTPUTS))
     parser.add_argument("--cluster", required=True)
     parser.add_argument("--clusters-yaml", type=Path, required=True)
     parser.add_argument("--roots", type=Path, required=True)
@@ -280,6 +335,7 @@ def main(argv: list[str]) -> int:
         print(f"goc_config.py: {exc}", file=sys.stderr)
         return 1
     outputs = {"service": settings.service.to_json(), "replicas": settings.replicas, "pvc-size": settings.pvc_size}
+    outputs |= {what: getattr(settings.resources, name) for what, name in RESOURCE_OUTPUTS.items()}
     print(str(outputs[args.what]).rstrip("\n"))
     return 0
 
