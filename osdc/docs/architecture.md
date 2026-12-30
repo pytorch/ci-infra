@@ -40,6 +40,7 @@ Current modules:
 | `nodepools-b200` | B200 GPU NodePools — delegates to upstream nodepools deploy with B200-specific definitions |
 | `nodepools-h100` | H100 GPU NodePools — delegates to upstream nodepools deploy with H100-specific definitions |
 | `actions-cache` | Per-cluster cache of GitHub Actions archives (S3 bucket + fetcher Deployment); ARC runner pods take busy repos' action archives from it instead of codeload. Deploy after `arc`, before `arc-runners` |
+| `git-object-cache` | Per-cluster read-only cache of public Git objects (PyTorch, ExecuTorch and their submodules) for the job pods' checkouts; separate from `actions-cache`, which serves the runner. Deploy after `arc`. See its [README](../modules/git-object-cache/README.md) |
 | `arc-runners` | ARC runner scale sets generated from `defs/` + templates — GitHub Actions self-hosted runners (requires `arc` + `nodepools`) |
 | `arc-runners-b200` | B200 ARC runner scale sets — delegates to upstream arc-runners deploy with B200-specific definitions |
 | `arc-runners-cache-test` | Test-only runner types for the live `actions-cache` integration tests (staging) — delegates to upstream arc-runners deploy |

@@ -571,9 +571,10 @@ def full_state(path) -> ReplicaState:
         head="refs/heads/main",
         packs=["pack-1"],
         current="g1",
-        generations={"g1": Generation("g1", 1.5, 2.5, 2, OID)},
+        generations={"g1": Generation("g1", 1.5, 2.5, 2, OID, ["pack-1"])},
         pins={OID: Pin(3.5, "g1")},
         main=MainObservation(OID, 1798575660),
+        refresh="transient",
         tags_verified_at=4,
         tags_wanted_until=5.0,
         cooldown_until=6.0,
@@ -582,7 +583,8 @@ def full_state(path) -> ReplicaState:
     )
     empty = RepoState(repo_id="et", name="pytorch/executorch", epoch=0)
     registry = {"pt": {"google/xnnpack": Dependency("dep-x", "google/XNNPACK", 8.0)}}
-    return ReplicaState(path, "inc", {"pt": repo, "et": empty}, registry)
+    epochs, withdrawing = {"pytorch/pytorch": 2}, {"pytorch/executorch": "HTTP 404"}
+    return ReplicaState(path, "inc", {"pt": repo, "et": empty}, registry, epochs, withdrawing)
 
 
 def test_state_survives_a_restart(tmp_path):
@@ -675,6 +677,18 @@ def test_data_filled_under_the_current_epoch_is_eligible(tmp_path):
 )
 def test_data_the_record_does_not_cover_is_not_eligible(tmp_path, seen):
     assert full_state(tmp_path / "s").eligible(seen, "pt") is None
+
+
+def test_data_under_a_record_that_was_rolled_back_is_not_eligible(tmp_path):
+    state = full_state(tmp_path / "s")
+    state.epochs["pytorch/pytorch"] = 3
+    assert state.eligible(record(), "pt") is None
+
+
+def test_a_withdrawal_the_record_does_not_hold_yet_is_honoured(tmp_path):
+    state = full_state(tmp_path / "s")
+    state.withdrawing["pytorch/pytorch"] = "HTTP 404"
+    assert state.eligible(record(), "pt") is None
 
 
 def test_a_repo_without_a_view_is_not_eligible(tmp_path):
