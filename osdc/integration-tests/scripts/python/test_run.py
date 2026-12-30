@@ -2327,6 +2327,73 @@ class TestMain:
         mock_pod_checks.assert_not_called()
         assert "actions_cache" not in mock_report.call_args.args[3]
 
+    @pytest.mark.parametrize("fails", [False, True])
+    @patch("run.parse_args")
+    def test_main_git_object_cache_checks_feed_report(self, mock_parse_args, clusters_yaml, tmp_path, fails):
+        """The checks start after the PR, judge the finished runs, and are stopped whatever happens."""
+        from run import main
+
+        mock_parse_args.return_value = self._wired_args(clusters_yaml, tmp_path)
+        checks = MagicMock()
+        checks.results.return_value = {"git_object_cache_pytorch": {"status": "failed"}}
+        runs = [{"jobs": []}]
+        waiting = {"side_effect": subprocess.CalledProcessError(1, ["gh"])} if fails else {"return_value": runs}
+
+        with (
+            patch("phases.cleanup_stale_prs"),
+            patch("phases.ensure_canary_repo", return_value=tmp_path),
+            patch("phases.generate_workflow", return_value="wf"),
+            patch("run.verify_ecr_image_exists"),
+            patch("run.resolve_ci_docker_hash", return_value="abc"),
+            patch("phases.prepare_pr", return_value=99),
+            patch("phases_validation.run_parallel_validation", return_value={}),
+            patch("phases_validation.wait_for_workflows", **waiting),
+            patch("git_object_cache_checks.GitObjectCacheChecks", return_value=checks),
+            patch("phases_validation.print_report", return_value=False) as mock_report,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main()
+
+        assert exc_info.value.code == 1
+        cfg, upstream_dir = checks.start.call_args.args
+        assert "cluster" in cfg
+        assert upstream_dir == tmp_path
+        if fails:
+            checks.results.assert_not_called()
+        else:
+            checks.results.assert_called_once_with(runs, CANARY_REPO)
+            assert mock_report.call_args.args[3] == checks.results.return_value
+        checks.stop.assert_called_once_with()
+
+    @patch("run.parse_args")
+    def test_main_dry_run_starts_no_git_object_cache_check(self, mock_parse_args, tmp_path):
+        """A dry run contacts no cluster, on one with the cache too."""
+        from run import main
+
+        clusters_yaml = tmp_path / "clusters.yaml"
+        cluster = {"cluster_name": "c", "modules": ["git-object-cache", "arc-runners"]}
+        clusters_yaml.write_text(yaml.dump({"clusters": {"meta-staging-aws-ue1": cluster}}))
+        args = self._wired_args(clusters_yaml, tmp_path)
+        args.dry_run = True
+        mock_parse_args.return_value = args
+
+        with (
+            patch("phases.cleanup_stale_prs"),
+            patch("phases.ensure_canary_repo", return_value=tmp_path),
+            patch("phases.generate_workflow", return_value="wf"),
+            patch("run.verify_ecr_image_exists"),
+            patch("run.resolve_ci_docker_hash", return_value="abc"),
+            patch("phases.prepare_pr", return_value=None),
+            patch("git_object_cache_checks.start_probe_checks") as mock_pods,
+            patch("git_object_cache_checks.stop_pod_checks") as mock_stop,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main()
+
+        assert exc_info.value.code == 0
+        mock_pods.assert_not_called()
+        mock_stop.assert_not_called()
+
 
 # ── region-gated GPU blocks (hf-cache large-read on L4/g6) ─────────────────
 

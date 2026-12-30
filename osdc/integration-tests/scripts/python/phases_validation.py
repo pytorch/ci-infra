@@ -382,7 +382,7 @@ def print_report(
         print()
 
     # Validation results (with output on failure)
-    for name in ["smoke", "compactor", *(name for name in validation_results if name.startswith("actions_cache"))]:
+    for name in dict.fromkeys(["smoke", "compactor", *validation_results]):
         res = validation_results.get(name, {})
         status = res.get("status", "unknown")
         if status == "passed":
