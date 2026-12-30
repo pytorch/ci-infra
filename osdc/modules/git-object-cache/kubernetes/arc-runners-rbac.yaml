@@ -1,0 +1,32 @@
+# The certificate rotator's right to update the one public object job pods mount, the client
+# configuration (config.json and ca.pem). Applied by deploy.sh once the arc-runners namespace is
+# known to exist.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: git-object-cache-cert-rotator
+  namespace: arc-runners
+  labels:
+    osdc.io/module: git-object-cache
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["osdc-git-cache-v1"]
+    verbs: ["get", "update"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: git-object-cache-cert-rotator
+  namespace: arc-runners
+  labels:
+    osdc.io/module: git-object-cache
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: git-object-cache-cert-rotator
+subjects:
+  - kind: ServiceAccount
+    name: git-object-cache-cert-rotator
+    namespace: git-object-cache
