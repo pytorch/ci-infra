@@ -40,7 +40,8 @@ class Submodule:
 
 
 def _records(output: bytes) -> list[str]:
-    return output.decode(errors="replace").split("\0")[:-1]
+    """Paths need not be UTF-8: a byte that is not comes as a surrogate escape, so that no two paths look alike."""
+    return output.decode(errors="surrogateescape").split("\0")[:-1]
 
 
 def _tree_entries(git_dir: Path, commit: str, flag: str, *paths: str) -> list[tuple[list[str], str]]:
@@ -49,8 +50,9 @@ def _tree_entries(git_dir: Path, commit: str, flag: str, *paths: str) -> list[tu
     return [(fields.split(), path) for fields, _, path in entries]
 
 
-def _urls(git_dir: Path, commit: str, limits: Limits) -> dict[str, str]:
-    """The URL that .gitmodules gives each path. Raises ValueError when the file cannot be used."""
+def _urls(git_dir: Path, commit: str, limits: Limits) -> dict[str, str | None]:
+    """The URL that .gitmodules gives each path, None for one it is ambiguous about. Raises ValueError
+    when the file cannot be used."""
     entries = _tree_entries(git_dir, commit, "-l", GITMODULES)
     if not entries:
         return {}
@@ -60,13 +62,22 @@ def _urls(git_dir: Path, commit: str, limits: Limits) -> dict[str, str]:
     if int(size) > limits.max_gitmodules_bytes:
         raise ValueError(f"{size} bytes")
     config = run_git(git_dir, "config", "--blob", f"{commit}:{GITMODULES}", "--no-includes", "--null", "--list")
-    modules: dict[str, dict[str, str]] = {}
+    modules: dict[str, dict[str, set[str]]] = {}
     for record in _records(config):
         key, _, value = record.partition("\n")
         section, _, variable = key.rpartition(".")
         if section.startswith("submodule."):
-            modules.setdefault(section, {})[variable] = value
-    return {module["path"]: module["url"] for module in modules.values() if {"path", "url"} <= module.keys()}
+            modules.setdefault(section, {}).setdefault(variable, set()).add(value)
+    found: dict[str, str | None] = {}
+    for module in modules.values():
+        if not {"path", "url"} <= module.keys():
+            continue
+        paths, urls = module["path"], module["url"]
+        url = next(iter(urls)) if len(paths) == len(urls) == 1 else None
+        for path in paths:
+            if found.setdefault(path, url) != url:
+                found[path] = None
+    return found
 
 
 def _github_repo(url: str, parent: str) -> str:
@@ -101,10 +112,12 @@ def submodules(git_dir: Path, commit: str, parent: str, limits: Limits) -> list[
         return []
     found, skipped = [], []
     for path, oid in links:
+        url = urls.get(path)
+        if url is None:
+            skipped.append(f"{path!r} ({'ambiguous' if path in urls else 'no'} URL)")
+            continue
         try:
-            display = _github_repo(urls[path], parent)
-        except KeyError:
-            skipped.append(f"{path!r} (no URL)")
+            display = _github_repo(url, parent)
         except ConfigError:
             # The URL stays out of the log: it can hold credentials.
             skipped.append(f"{path!r} (unsupported URL)")

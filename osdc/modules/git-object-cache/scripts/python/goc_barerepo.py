@@ -54,6 +54,12 @@ def pack_names(git_dir: Path) -> set[str]:
     return {path.stem for path in packs.glob("pack-*.idx") if path.with_suffix(".pack").is_file()}
 
 
+def pack_sizes(git_dir: Path, names: Iterable[str]) -> dict[str, int]:
+    """The bytes each of these packs takes, its index included."""
+    packs = pack_dir(git_dir)
+    return {name: sum((packs / (name + suffix)).stat().st_size for suffix in PACK_SUFFIXES) for name in names}
+
+
 def is_whole(git_dir: Path, name: str) -> bool:
     """Whether a pack is there and not cut short: it ends with its own checksum, which its .idx
     repeats before that of the index. Reads no more than that, so it misses damage further up."""

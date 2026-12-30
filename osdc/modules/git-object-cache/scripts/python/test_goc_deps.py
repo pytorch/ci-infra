@@ -113,10 +113,45 @@ def test_gitlinks_and_urls_that_do_not_pair_up(repo, caplog):
     assert "skipped 2 of 2" in caplog.text
 
 
-def test_the_last_url_of_a_path_wins(repo):
-    text = b'[submodule "s"]\npath = s\nurl = ../old\n[submodule "s"]\nurl = ../new\n'
-    repo.commit({}, submodules={"s": (None, A)})
-    assert [sub.name for sub in found(repo, repo.commit({".gitmodules": text}))] == ["pytorch/new"]
+def module(name, *lines):
+    return "\n".join([f'[submodule "{name}"]', *lines, ""])
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (module("s", "path = s", "url = ../old") + module("s", "url = ../new"), []),
+        (module("s", "path = s", "path = t", "url = ../x"), []),
+        (module("1", "path = s", "url = ../x") + module("2", "path = s", "url = ../y"), []),
+        (module("1", "path = s", "url = ../x") * 2 + module("2", "path = s", "url = ../y") * 2, []),
+        (module("1", "path = s", "path = t", "url = ../x") + module("2", "path = t", "url = ../x"), []),
+        (module("s", "path = s", "url = ../x") * 2, ["s"]),
+        (module("1", "path = s", "url = ../x") + module("2", "path = s", "url = ../x"), ["s"]),
+        (module("1", "path = s", "url = ../x") + module("2", "path = s"), ["s"]),
+    ],
+    ids=["urls", "paths", "modules", "sticks", "one-of-two", "repeat", "same-url", "no-url"],
+)
+def test_an_ambiguous_submodule_is_skipped(repo, caplog, text, kept):
+    repo.commit({}, submodules={"s": (None, A), "t": (None, B), "ok": (None, C)})
+    commit = repo.commit({".gitmodules": (text + module("ok", "path = ok", "url = ../ok")).encode()})
+    assert [sub.path for sub in found(repo, commit)] == ["ok", *kept]
+    (record,) = caplog.records
+    assert ("'s' (ambiguous URL)" in record.message) == (not kept)
+
+
+def test_paths_that_are_not_utf8_match_only_themselves(repo, caplog):
+    blob = b'[submodule "a\xfc"]\npath = lib\xfc\nurl = ../one\n[submodule "b"]\npath = lib\xfe\nurl = ../two\n'
+    entries = run_git(repo.git_dir, "ls-tree", "-z", repo.commit({".gitmodules": blob}))
+    for path, oid in ((b"lib\xfc", A), (b"lib\xfd", B), (b"lib\xfe", C)):
+        entries += b"160000 commit %b\t%b\0" % (oid.encode(), path)
+    tree = run_git(repo.git_dir, "mktree", "-z", "--missing", stdin=entries).decode().strip()
+    assert [(sub.path, sub.name, sub.oid) for sub in found(repo, tree)] == [
+        ("lib\udcfc", "pytorch/one", A),
+        ("lib\udcfe", "pytorch/two", C),
+    ]
+    (record,) = caplog.records
+    assert record.message.encode()
+    assert "skipped 1 of 3" in record.message
 
 
 def test_a_commit_without_submodules(repo, caplog):

@@ -5,9 +5,9 @@ from pathlib import Path
 
 import goc_disk
 import pytest
-from goc_barerepo import StorageError, inspect, pack_dir, pack_names
+from goc_barerepo import PACK_SUFFIXES, StorageError, inspect, pack_dir, pack_names
 from goc_config import Limits, Root, ServiceConfig
-from goc_disk import Collector, DiskBudget, DiskPressureError, area_bytes
+from goc_disk import FILL_RESERVE_BYTES, Collector, DiskBudget, DiskPressureError, area_bytes
 from goc_fixtures import RepoBuilder
 from goc_git import run_git
 from goc_metrics import Metrics
@@ -15,8 +15,15 @@ from goc_refs import MAIN_REF, Refs
 from goc_state import Pin, ReplicaState, RepoState
 from goc_storage import RepoStore
 
+MIB = 1024**2
 GIB = 1024**3
 OID = "{:040x}".format
+
+
+def sparse(path: Path, size: int) -> Path:
+    path.touch()
+    os.truncate(path, size)
+    return path
 
 
 def budget(total: int, free: int, **limits) -> DiskBudget:
@@ -173,22 +180,57 @@ def world(tmp_path):
 def test_derived_packs_over_their_share_are_evicted(world):
     packs = world.store.data_dir / "packs/root/g1"
     packs.mkdir(parents=True)
-    (packs / "key.pack").write_bytes(b"x" * 500)
-    world.total, world.free = 1000, 900
+    sparse(packs / "key.pack", 500 * GIB)
     world.collector.run_once()
-    assert world.evicted == [150]
+    assert world.evicted == [150 * GIB]
     assert world.value("gc_runs_total", action="evict_packs") == 1
-    world.total = 2000
-    world.free = 1999
+    world.total = 2000 * GIB
+    world.free = 1999 * GIB
     world.collector.run_once()
-    assert world.evicted == [150]
+    assert world.evicted == [150 * GIB]
 
 
 def test_derived_packs_go_first_under_pressure(world):
     world.free, world.freed = 150 * GIB, 0
     world.collector.run_once()
-    assert world.evicted == [50 * GIB]
+    assert world.evicted == [50 * GIB + FILL_RESERVE_BYTES]
     assert world.value("gc_runs_total", action="evict_packs") is None
+
+
+def test_cached_packs_make_room_for_a_fill(world):
+    packs = world.store.data_dir / "packs/root/g1"
+    packs.mkdir(parents=True)
+    cached = [sparse(packs / f"{n}.pack", 100 * MIB) for n in range(51)]
+
+    def evict(size):
+        freed = 0
+        while freed < size:
+            cached.pop().unlink()
+            freed += 100 * MIB
+        world.free += freed
+        return freed
+
+    world.collector.evict_packs = evict
+    world.total, world.free = 50 * GIB, 10 * GIB + 100 * MIB
+    with pytest.raises(DiskPressureError), world.budget.reserve(FILL_RESERVE_BYTES):
+        pass
+    world.collector.run_once()
+    with world.budget.reserve(FILL_RESERVE_BYTES):
+        pass
+    assert len(cached) == 49
+
+
+def test_pins_go_when_a_fill_has_no_room(world):
+    pins = []
+    for _ in range(2):
+        world.now += 1
+        pins.append(world.fill("root"))
+    world.free = 200 * GIB + FILL_RESERVE_BYTES
+    world.collector.run_once()
+    assert set(world.state.repos["root"].pins) == set(pins)
+    world.free -= 1
+    world.collector.run_once()
+    assert set(world.state.repos["root"].pins) == {pins[1]}
 
 
 def test_only_expired_unread_views_are_dropped(world):
@@ -272,6 +314,41 @@ def test_no_repack_when_it_does_not_fit(world):
     world.collector.run_once()
     assert len(world.state.repos["root"].pins) == 1
     assert world.value("gc_runs_total", action="repack") is None
+
+
+def test_each_repack_must_still_fit_when_its_turn_comes(world, monkeypatch, caplog):
+    for repo_id in ("dep-a", "root", "root", "dep-a", "dep-a"):
+        world.now += 1
+        world.fill(repo_id)
+    world.pressure()
+    compact = world.store.compact
+
+    def filling_the_volume(repo, *, full):
+        compact(repo, full=full)
+        world.free = 10
+
+    monkeypatch.setattr(world.store, "compact", filling_the_volume)
+    world.collector.run_once()
+    assert len(world.state.repos["dep-a"].packs) == 1
+    assert len(world.state.repos["root"].packs) == 2
+    assert world.value("gc_runs_total", action="repack") == 1
+    assert "no room to repack acme/root" in caplog.text
+
+
+def test_packs_are_not_rolled_up_when_that_does_not_fit(tmp_path, caplog):
+    world = World(tmp_path, max_packs_per_repo=3)
+    for _ in range(4):
+        world.fill("root")
+    repo, packs = world.state.repos["root"], pack_dir(world.store.store_dir("root"))
+    before = repo.packs
+    sizes = [sum((packs / f"{name}{suffix}").stat().st_size for suffix in PACK_SUFFIXES) for name in before]
+    world.free = sum(sizes) - max(sizes)
+    world.collector.run_once()
+    assert repo.packs == before
+    assert "no room to compact acme/root" in caplog.text
+    world.free += 1
+    world.collector.run_once()
+    assert len(repo.packs) == 2
 
 
 def test_many_packs_are_compacted_and_the_current_view_moves_to_them(tmp_path):

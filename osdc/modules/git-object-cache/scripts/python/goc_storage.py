@@ -30,6 +30,7 @@ from goc_barerepo import (
     link_packs,
     pack_dir,
     pack_names,
+    pack_sizes,
     sync_tree,
     verify,
 )
@@ -132,6 +133,7 @@ class RepoStore:
             wanted = current if refs is None else refs
             _check_names(pins, wanted)
             added = sorted(pack_names(quarantine) - set(repo.packs)) if quarantine else []
+            packs = repo.packs + added
             handle = f"g{uuid.uuid4().hex}"
             view = self.view_dir(repo.repo_id, handle).parent
             building = view.with_name(f"{handle}.tmp")
@@ -155,10 +157,10 @@ class RepoStore:
                 fsync_dir(view.parent.parent)
                 now = self.clock()
                 generation = Generation(
-                    handle, now, now + self.limits.generation_ttl_s, repo.epoch, served.refs.get(MAIN_REF)
+                    handle, now, now + self.limits.generation_ttl_s, repo.epoch, served.refs.get(MAIN_REF), packs
                 )
                 with self._transaction(repo):
-                    repo.packs = repo.packs + added
+                    repo.packs = packs
                     repo.head = served.head
                     repo.generations[handle] = generation
                     repo.current = handle
@@ -195,7 +197,8 @@ class RepoStore:
             # A fetch must never negotiate with an evicted pin whose objects this drops.
             self._write_store_refs(repo)
             tips = self._tips(repo)
-            largest = max(replaced, key=lambda name: (pack_dir(store) / f"{name}.pack").stat().st_size)
+            sizes = pack_sizes(store, replaced)
+            largest = max(sizes, key=sizes.__getitem__)
         if full:
             kept, mode, wanted = [], "--revs", sorted(tips)
         else:
@@ -265,9 +268,9 @@ class RepoStore:
 
     def _restore(self, repo: RepoState) -> None:
         """Drop what an interrupted change left of `repo`. Raises when something committed is gone."""
-        for handle in list(repo.generations):
+        for handle, generation in list(repo.generations.items()):
             view = self.view_dir(repo.repo_id, handle)
-            if not view.is_dir() or not all(is_whole(view, name) for name in pack_names(view)):
+            if not view.is_dir() or not all(is_whole(view, name) for name in generation.packs):
                 _forget_generation(repo, handle)
         store = self.store_dir(repo.repo_id)
         lost = [name for name in repo.packs if not is_whole(store, name)]

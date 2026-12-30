@@ -148,6 +148,8 @@ def test_publish_records_the_generation_and_its_pins(published):
     assert generation.main_oid == published.main
     assert (generation.created_at, generation.expires_at) == (Clock.now, Clock.now + 3600)
     assert repo.current == generation.handle
+    assert generation.packs == repo.packs
+    assert len(repo.packs) == 1
     assert repo.pins == {published.main: Pin(Clock.now, generation.handle)}
     assert ReplicaState.load(published.state.path) == published.state
     view = published.store.view_dir("root", generation.handle)
@@ -896,6 +898,26 @@ def test_reconcile_drops_only_the_old_view_whose_replaced_pack_was_cut_short(pub
     restarted = recover(published.data, up)
     assert set(restarted.repo().generations) == {current}
     assert restarted.repo().packs == repo.packs
+
+
+@pytest.mark.parametrize("older", [False, True], ids=["current", "older"])
+@pytest.mark.parametrize(
+    ("pattern", "count"), [("*.idx", 1), ("*.pack", 1), ("*", None)], ids=["no-idx", "no-pack", "empty"]
+)
+def test_reconcile_drops_a_view_that_lost_packs(published, up, pattern, count, older):
+    published.fill(pull(up, 1, published.main))
+    lossy = published.repo().current
+    if older:
+        published.store.mint(published.repo())
+    assert len(published.repo().generations[lossy].packs) == 2
+    for path in sorted(pack_dir(published.store.view_dir("root", lossy)).glob(pattern))[:count]:
+        path.unlink()
+    restarted = recover(published.data, up)
+    if older:
+        assert set(restarted.repo().generations) == set(published.repo().generations) - {lossy}
+        assert restarted.repo().packs == published.repo().packs
+    else:
+        assert restarted.state.repos == {}
 
 
 def test_a_store_half_created_by_a_crash_is_made_again(replica, up):

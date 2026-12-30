@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from typing import TYPE_CHECKING
 
-from goc_barerepo import pack_dir
+from goc_barerepo import pack_sizes
 from goc_config import PACK_STAGING
 from goc_metrics import DEPENDENCY_LABEL, repo_label
 
@@ -138,7 +138,9 @@ class Collector:
     def _evict_packs(self) -> None:
         total, _ = self.budget.usage()
         cached = area_bytes(self.store.data_dir)["packs"]
-        excess = max(cached - int(self.limits.pack_cache_max_ratio * total), -self.budget.available())
+        excess = max(
+            cached - int(self.limits.pack_cache_max_ratio * total), FILL_RESERVE_BYTES - self.budget.available()
+        )
         if excess > 0 and self.evict_packs(excess):
             self.metrics.gc_runs.labels("evict_packs").inc()
 
@@ -162,7 +164,7 @@ class Collector:
             repos = self._repos()
             dropped = {repo.repo_id for repo in repos if self._cap_pins(repo)}
             paying = set()
-            if self.budget.available() < 0:
+            if self.budget.available() < FILL_RESERVE_BYTES:
                 for repo in repos:
                     with _logged(f"sizing {repo.name}"):
                         if self._repack_pays(repo, now):
@@ -194,12 +196,18 @@ class Collector:
         last = self._repacked_at.get(repo.repo_id)
         if last is not None and now <= last + self.limits.generation_ttl_s + EXPIRY_GRACE_S:
             return False
-        packs = pack_dir(self.store.store_dir(repo.repo_id))
+        return self._rewrite_fits(repo, full=True)
+
+    def _rewrite_fits(self, repo: RepoState, full: bool) -> bool:
+        sizes = pack_sizes(self.store.store_dir(repo.repo_id), repo.packs).values()
         _, free = self.budget.usage()
-        return sum((packs / f"{name}.pack").stat().st_size for name in repo.packs) < free
+        return sum(sizes) - (0 if full else max(sizes)) < free
 
     def _compact(self, repo: RepoState, now: float, full: bool) -> None:
         if not full and len(repo.packs) <= self.limits.max_packs_per_repo:
+            return
+        if not self._rewrite_fits(repo, full):
+            log.warning("collector: no room to %s %s", "repack" if full else "compact", repo.name)
             return
         if full:
             self._repacked_at[repo.repo_id] = now

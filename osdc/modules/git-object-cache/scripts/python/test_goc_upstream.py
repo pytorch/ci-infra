@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import random
 import socket
 import ssl
 import threading
@@ -434,6 +435,34 @@ def test_a_timed_out_git_leaves_no_relay_and_no_socket(repo, github, connect, qu
     (call,) = calls
     assert (call.running, call.sockets) == (0, set())
     assert upstream._observer._calls == {}
+
+
+@pytest.mark.parametrize("framing", ["chunked", "length", "close"])
+def test_a_fetch_with_no_room_left_is_cut_midway(repo, github, upstream, quarantine, metrics, calls, framing):
+    github.framing = framing
+    size = 8 * 1024**2
+    main = repo.commit({"big": random.Random(0).randbytes(size)})  # noqa: S311
+    room = iter([True] * 3)
+
+    def has_room():
+        return not github.count(NAME, "upload-pack") or next(room, False)
+
+    with pytest.raises(UpstreamError) as caught:
+        upstream.fetch("pt", NAME, quarantine, [main], has_room)
+
+    assert (caught.value.kind, caught.value.retry_at) == ("transient", None)
+    assert packs(quarantine) == []
+    (call,) = calls
+    assert (call.running, call.sockets) == (0, set())
+    assert upstream._observer._calls == {}
+    assert outcomes(metrics, OP_FETCH, "transient") == 1
+    *whole, cut = github.requests
+    whole = [r for r in whole if r.op == "ls-refs"]
+    assert outcomes(metrics, OP_FETCH, "ok") == len(whole)
+    assert upstream_bytes(metrics, OP_FETCH, "sent") == sum(r.bytes_in for r in [*whole, cut])
+    received = upstream_bytes(metrics, OP_FETCH, "received") - sum(r.bytes_out for r in whole)
+    assert received == call.exchanges[-1].received
+    assert 4 <= received <= 4 * goc_observer.CHUNK < size
 
 
 def test_close_fails_the_calls_in_progress(repo, github, quarantine, connect, calls):
