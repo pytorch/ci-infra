@@ -66,10 +66,16 @@ def gauge(metrics, name):
     return metrics.registry.get_sample_value(f"git_object_cache_{name}")
 
 
+def occupied(jobs):
+    """Have a fill hold the only thread for all jobs, and a refresh the one for refreshes."""
+    for name, priority in (("first", ON_DEMAND), ("refreshing", REFRESH)):
+        jobs.submit(name, priority, hold=True)
+        jobs.started(name)
+    return jobs
+
+
 def test_the_best_priority_runs_first_and_equals_in_order(make):
-    jobs = make(max_concurrent_fills=1)
-    jobs.submit("first", ON_DEMAND, hold=True)
-    jobs.started("first")
+    jobs = occupied(make(max_concurrent_fills=1))
     for name, priority in [
         ("b1", BACKGROUND),
         ("r1", REFRESH),
@@ -79,23 +85,23 @@ def test_the_best_priority_runs_first_and_equals_in_order(make):
     ]:
         assert jobs.submit(name, priority) == STARTED
     assert gauge(jobs.metrics, "fills_queued") == 5
-    assert gauge(jobs.metrics, "fills_running") == 1
+    assert gauge(jobs.metrics, "fills_running") == 2
     jobs.finish("first")
     jobs.started("b2")
-    assert jobs.order == ["first", "p1", "p2", "r1", "b1", "b2"]
+    assert jobs.order == ["first", "refreshing", "p1", "p2", "r1", "b1", "b2"]
+    jobs.finish("refreshing")
 
 
 def test_a_queued_job_joined_at_a_better_priority_moves_up_and_never_down(make):
-    jobs = make(max_concurrent_fills=1)
-    jobs.submit("first", ON_DEMAND, hold=True)
-    jobs.started("first")
+    jobs = occupied(make(max_concurrent_fills=1))
     jobs.submit("refresh", REFRESH)
     jobs.submit("warm", BACKGROUND)
     assert jobs.submit("warm", ON_DEMAND) == JOINED
     assert jobs.submit("warm", BACKGROUND) == JOINED
     jobs.finish("first")
     jobs.started("refresh")
-    assert jobs.order == ["first", "warm", "refresh"]
+    assert jobs.order == ["first", "refreshing", "warm", "refresh"]
+    jobs.finish("refreshing")
 
 
 def test_one_job_per_key_at_a_time_and_again_after_it_ended(make):
@@ -143,6 +149,23 @@ def test_a_background_job_someone_waits_for_starts_despite_the_background_bound(
     jobs.submit("b2", BACKGROUND)
     assert jobs.submit("b2", ON_DEMAND) == JOINED
     jobs.started("b2")
+
+
+def test_refreshes_run_while_fills_hold_every_thread_and_nothing_else_does(make):
+    jobs = make(max_concurrent_fills=2)
+    for name in ("a", "b"):
+        jobs.submit(name, ON_DEMAND, hold=True)
+        jobs.started(name)
+    jobs.submit("waits", ON_DEMAND)
+    jobs.submit("later", BACKGROUND)
+    for name in ("first", "second"):
+        jobs.submit(name, REFRESH)
+        jobs.started(name)
+    assert jobs.order == ["a", "b", "first", "second"]
+    jobs.finish("a")
+    jobs.started("waits")
+    jobs.started("later")
+    jobs.finish("b")
 
 
 def test_a_failing_job_is_logged_and_its_thread_goes_on(make, caplog):

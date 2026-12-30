@@ -8,6 +8,7 @@ import random
 import socket
 import ssl
 import threading
+import time
 from email.message import Message
 from email.utils import formatdate
 
@@ -406,6 +407,18 @@ def test_a_short_body_is_cut_even_when_tls_ends_cleanly(github, connect, tmp_pat
         thread.join(10)
     assert outcomes(metrics, OP_DISCOVERY, "transient") == 1
     assert upstream_bytes(metrics, OP_DISCOVERY, "received") == 4
+
+
+def test_a_silent_upstream_is_a_failure_before_the_last_main_counts_as_late(repo, github, connect, monkeypatch):
+    limits = Limits()
+    assert limits.min_refresh_interval_s + goc_upstream.LS_REFS_TIMEOUT_S < limits.fresh_window_s
+    monkeypatch.setattr(goc_upstream, "LS_REFS_TIMEOUT_S", 1.2)
+    repo.commit({"a": b"1"})
+    github.fail(NAME, hang_s=30)
+    upstream = connect()
+    began = time.monotonic()
+    assert failure(lambda: upstream.ls_refs("pt", NAME, ["HEAD"])) == ("transient", None)
+    assert time.monotonic() - began < 10
 
 
 def test_a_response_past_the_size_limit_is_cut_and_no_failure_of_upstream(repo, connect, quarantine, metrics):

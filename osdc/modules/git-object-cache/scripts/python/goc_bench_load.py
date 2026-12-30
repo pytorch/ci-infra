@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import goc_disk
 from goc_config import GENERATION_HEADER, NAMESPACE, PROFILE_MAIN, PROFILE_PIN, Root, ServiceConfig, replica_name
+from goc_fixtures import LoopbackServer, loopback
 from goc_kube import KubeClient
 from goc_metrics import PREFIX, Metrics
 from goc_server import KUBE_TIMEOUT_S, VISIBILITY_CONFIGMAP, Service
@@ -40,17 +41,11 @@ SAMPLE_RE = re.compile(rf"^{PREFIX}(\w+)(?:\{{(.*)\}})? (\S+)$", re.MULTILINE)
 REPLAYED_HEADERS = ("Git-Protocol", "Content-Type", "Content-Encoding")
 
 
-class KubeStandIn(http.server.ThreadingHTTPServer):
+class KubeStandIn(LoopbackServer):
     """The one ConfigMap of the visibility record, with the API's optimistic locking."""
 
-    daemon_threads = True
-    request_queue_size = 128
-
     def __init__(self, tls: ServerTls, latency_s: float):
-        super().__init__(("127.0.0.1", 0), _KubeHandler)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(tls.cert_file, tls.key_file)
-        self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+        super().__init__(_KubeHandler, tls)
         self.latency_s = latency_s
         self.lock = threading.Lock()
         self.configmap = {"metadata": {"name": VISIBILITY_CONFIGMAP, "uid": "bench", "resourceVersion": "1"}}
@@ -103,6 +98,12 @@ class ReplicaSpec:
     cpus: frozenset[int]
 
 
+@functools.lru_cache(maxsize=1)
+def _used_bytes(data: Path, _second: int) -> int:
+    """What the data takes up, walked once a second at most: a fetch asks about every piece it receives."""
+    return goc_disk.area_bytes(data)["total"]
+
+
 def replica(spec: ReplicaSpec, pipe) -> None:
     """One replica in this process: sends its ports, takes its peers' origins, and serves until told to stop."""
     if spec.cpus:
@@ -110,7 +111,7 @@ def replica(spec: ReplicaSpec, pipe) -> None:
     spec.directory.mkdir(exist_ok=True)
     logging.basicConfig(filename=spec.directory / "log", level=logging.INFO)
     # The volume is the replica's own, of the size it has in the cluster.
-    goc_disk._statvfs = lambda data: (spec.volume_bytes, spec.volume_bytes - goc_disk.area_bytes(data)["total"])
+    goc_disk._statvfs = lambda data: (spec.volume_bytes, spec.volume_bytes - _used_bytes(data, int(time.monotonic())))
     (spec.directory / "token").write_text("bench")
     metrics = Metrics()
     kube = KubeClient(spec.kube, spec.directory / "token", spec.tls_dir / "ca.crt", KUBE_TIMEOUT_S)
@@ -125,7 +126,7 @@ def replica(spec: ReplicaSpec, pipe) -> None:
         metrics=metrics,
         upstream_origin=spec.github,
         upstream_ca=spec.tls_dir / "ca.crt",
-        host="127.0.0.1",
+        host=loopback(),
         ports=(0, 0, 0),
     )
     pipe.send((service.client_port, service.peer_port, service.ops_port))
@@ -137,7 +138,7 @@ def replica(spec: ReplicaSpec, pipe) -> None:
 
 def scrape(port: int) -> Counter:
     """A replica's metrics: (name, labels) -> value."""
-    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port)) as ops:
+    with contextlib.closing(http.client.HTTPConnection("localhost", port)) as ops:
         ops.request("GET", "/metrics")
         text = ops.getresponse().read().decode()
     return Counter({(found[1], found[2] or ""): float(found[3]) for found in SAMPLE_RE.finditer(text)})

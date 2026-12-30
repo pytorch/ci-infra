@@ -37,9 +37,10 @@ class FillScheduler:
         self._queued: dict[Key, _Queued] = {}
         self._running: dict[Key, int] = {}
         self._closing = False
+        # One more takes refreshes alone: slow fills would else make main late, and every lookup that needs it a miss.
         self._threads = [
-            threading.Thread(target=self._work, name=f"fill-{i}", daemon=True)
-            for i in range(limits.max_concurrent_fills)
+            threading.Thread(target=self._work, args=(i == limits.max_concurrent_fills,), name=f"fill-{i}", daemon=True)
+            for i in range(limits.max_concurrent_fills + 1)
         ]
 
     def start(self) -> None:
@@ -69,7 +70,7 @@ class FillScheduler:
                 return BUSY
             else:
                 self._queued[key] = _Queued(priority, job)
-            self._changed.notify()
+            self._changed.notify_all()
             self._gauge()
             return JOINED if queued else STARTED
 
@@ -77,17 +78,20 @@ class FillScheduler:
         self._metrics.fills_queued.set(len(self._queued))
         self._metrics.fills_running.set(len(self._running))
 
-    def _next(self) -> Key | None:
+    def _next(self, only_refreshes: bool) -> Key | None:
         """The oldest job of the best priority that may start now."""
-        background = sum(priority == BACKGROUND for priority in self._running.values())
-        lowest = BACKGROUND if background < self._limits.max_background_fills else REFRESH
-        ready = [key for key, queued in self._queued.items() if queued.priority <= lowest]
+        if only_refreshes:
+            ready = [key for key, queued in self._queued.items() if queued.priority == REFRESH]
+        else:
+            background = sum(priority == BACKGROUND for priority in self._running.values())
+            lowest = BACKGROUND if background < self._limits.max_background_fills else REFRESH
+            ready = [key for key, queued in self._queued.items() if queued.priority <= lowest]
         return min(ready, key=lambda key: self._queued[key].priority, default=None)
 
-    def _work(self) -> None:
+    def _work(self, only_refreshes: bool) -> None:
         while True:
             with self._changed:
-                while (key := self._next()) is None:
+                while (key := self._next(only_refreshes)) is None:
                     if self._closing:
                         return
                     self._changed.wait()

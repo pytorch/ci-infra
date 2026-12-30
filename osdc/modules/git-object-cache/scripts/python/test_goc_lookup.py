@@ -147,6 +147,21 @@ def test_no_stale_main_is_served_when_the_window_is_zero(world):
     empty(a.lookup(world.oid, "pin-main"), "miss")
 
 
+def test_slow_fills_do_not_make_main_late(world):
+    a = world.replica(scheduler=FillScheduler, max_concurrent_fills=2)
+    a.publisher.refresh_due()
+    until(lambda: a.state.repos.get("root") and a.repo().main and a.gauge("fills_running") == 0)
+    gate = world.github.gate(ROOT)
+    for n in range(3):
+        empty(a.lookup(world.pull(n)), "pending")
+    until(lambda: a.gauge("fills_running") == 2)
+    for _ in range(3):
+        a.tick(30)
+        until(lambda: a.repo().main.observed_at == world.clock.now and a.gauge("fills_running") == 2)
+    assert a.lookup(world.main, "pin-main")["main"]["refresh"] == "fresh"
+    gate.set()
+
+
 def test_a_refresh_that_is_only_late_is_no_reason_to_serve_a_stale_main(world):
     a = pinned(world)
     a.scheduler.busy = True

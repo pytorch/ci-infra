@@ -19,7 +19,8 @@ if TYPE_CHECKING:
     from goc_metrics import Metrics
 
 NOT_FOUND = "not_found"
-LS_REFS_TIMEOUT_S = 60
+# With the refresh interval, less than the time main counts as fresh.
+LS_REFS_TIMEOUT_S = 25
 LS_REFS_MAX_BYTES = 64 * 1024**2
 FETCH_CONFIG = {
     "core.hooksPath": "/dev/null",

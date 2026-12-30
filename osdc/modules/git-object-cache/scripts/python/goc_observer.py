@@ -222,7 +222,7 @@ class Observer:
             conn.connect()
             sock = conn.sock
             call.adopt(sock)
-            sock.settimeout(READ_TIMEOUT_S)
+            sock.settimeout(max(1.0, min(READ_TIMEOUT_S, call.deadline - time.monotonic())))
             sock.suppress_ragged_eofs = False
             chunked = "Transfer-Encoding" in headers
             conn.request(method, path, counted() if method == "POST" else None, headers, encode_chunked=chunked)

@@ -84,6 +84,14 @@ def test_report(arguments, in_threads, monkeypatch, capsys):
     assert "cross-AZ traffic of 1,000 job starts" in report
 
 
+def test_the_volume_is_walked_once_a_second_however_often_a_fetch_asks(tmp_path, monkeypatch):
+    walks = []
+    monkeypatch.setattr(goc_disk, "area_bytes", lambda data: walks.append(data) or {"total": len(walks)})
+    load._used_bytes.cache_clear()
+    assert {load._used_bytes(tmp_path, 7) for _ in range(1000)} == {1}
+    assert load._used_bytes(tmp_path, 8) == 2
+
+
 def test_a_failed_job_is_reported(tmp_path):
     tls = make_tls(tmp_path)
     plan = load.Plan(tls.ca_file, HEAD, load.Checkout("pt", HEAD.oid, ()), ())
