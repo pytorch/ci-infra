@@ -345,10 +345,13 @@ def generate_workflow(
     ecr_pull_sha: str = "",
     region: str = "",
     network_policy: bool = False,
+    actions_cache_release_branch: str = "",
 ) -> str:
     """Generate the integration test workflow from template."""
-    template_path = upstream_dir / "integration-tests" / "workflows" / "integration-test.yaml.tpl"
-    content = template_path.read_text()
+    modules_set = normalize_modules(cluster_modules)
+    if not actions_cache_release_branch and modules_set.issuperset(TAG_REQUIREMENTS["ACTIONS_CACHE"]):
+        raise ValueError("test-actions-cache needs actions_cache_release_branch")
+    content = (upstream_dir / "integration-tests" / "workflows" / "integration-test.yaml.tpl").read_text()
 
     content = content.replace("{{PREFIX}}", prefix)
     content = content.replace("{{RUNNER_GROUP}}", runner_group)
@@ -357,6 +360,7 @@ def generate_workflow(
     content = content.replace("{{CLUSTER_NAME}}", cluster_name)
     content = content.replace("{{ECR_PULL_RESOLVED_TAG}}", ecr_pull_resolved_tag)
     content = content.replace("{{ECR_PULL_SHA}}", ecr_pull_sha)
+    content = content.replace("{{ACTIONS_CACHE_RELEASE_BRANCH}}", actions_cache_release_branch)
 
     for placeholder, value in resource_placeholders(upstream_dir, cluster_modules).items():
         content = content.replace(placeholder, value)
@@ -371,7 +375,6 @@ def generate_workflow(
         for tag in PROD_EXCLUDED_BLOCKS:
             content = strip_conditional_block(content, tag, keep=False)
 
-    modules_set = normalize_modules(cluster_modules)
     for tag, required in TAG_REQUIREMENTS.items():
         keep = all(m in modules_set for m in required)
         content = strip_conditional_block(content, tag, keep=keep)
@@ -390,10 +393,7 @@ def generate_workflow(
     if leftover_res:
         raise RuntimeError(f"Unresolved resource placeholders: {sorted(set(leftover_res))}")
 
-    if not _has_any_job(content):
-        content = _replace_jobs_with_noop(content)
-
-    return content
+    return content if _has_any_job(content) else _replace_jobs_with_noop(content)
 
 
 def prepare_pr(

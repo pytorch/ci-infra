@@ -6,44 +6,73 @@ from unittest.mock import MagicMock
 
 import pytest
 from actions_cache_check import (
+    CANARY_ACTIONS,
     COPY_FAILURE,
     JOB_NAME,
     JOBS_PAGE_SIZE,
     KUBECTL_ATTEMPTS,
+    RELEASE_PLACEHOLDER,
     STEP_NAME,
     ActionsCacheObserver,
     JobPodsObserver,
+    archive_lookups,
+    cached_items,
+    canary_items,
     collect_result,
     downloaded_from_codeload,
     evaluate_diag_log,
-    expected_repo_keys,
     find_job,
     hit_marker,
     list_run_jobs,
     start_observer,
     step_status,
 )
+from fetcher_specs import default_repos
 
 REPO = "pytorch/pytorch-canary"
 PR_AT = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
 SHA_A = "a" * 40
 SHA_B = "b" * 40
-CACHED = ("pytorch_pytorch", "pytorch_test-infra")
+SHA_C = "c" * 40
+RELEASE = "release/2.16"
+CHECKOUT_SHA = "11bd71901bbe5b1630ceea73d27597364c9af683"
+MAIN, REL, INFRA, CI_INFRA, CHECKOUT = ITEMS = canary_items(RELEASE)
+CACHED = (MAIN, REL, INFRA, CHECKOUT)
 
-HIT_PYTORCH = (
-    f"[WORKER] Found action archive '/opt/actions-cache-view/pytorch_pytorch/{SHA_A}.tar.gz' "
-    "in cache directory '/opt/actions-cache-view'\n"
-)
-HIT_TEST_INFRA = (
-    f"[WORKER] Found action archive '/opt/actions-cache-view/pytorch_test-infra/{SHA_B}.tar.gz' "
-    "in cache directory '/opt/actions-cache-view'\n"
-)
-LOOKUP_PYTORCH = (
-    f"[WORKER] Check if action archive 'pytorch/pytorch@{SHA_A}' already exists in cache directory "
-    "'/opt/actions-cache-view'\n"
-)
-SAVE_CI_INFRA = f"[WORKER] Save archive 'https://codeload.github.com/pytorch/ci-infra/tar.gz/{SHA_B}' into /home/runner/x.tar.gz.\n"
-SAVE_TEST_INFRA = f"[WORKER] Save archive 'https://codeload.github.com/pytorch/test-infra/tar.gz/{SHA_B}' into /home/runner/x.tar.gz.\n"
+
+def _lookup(repo, sha):
+    return (
+        f"[2026-12-22 12:00:00Z INFO ActionManager] Check if action archive '{repo}@{sha}' already exists in cache "
+        "directory '/opt/actions-cache-view'\n"
+    )
+
+
+def _hit(repo, sha):
+    path = f"/opt/actions-cache-view/{repo.replace('/', '_')}/{sha}.tar.gz"
+    return (
+        _lookup(repo, sha)
+        + f"[2026-12-22 12:00:00Z INFO ActionManager] Found action archive '{path}' in cache directory '/opt/actions-cache-view'\n"
+    )
+
+
+def _codeload(repo, sha):
+    url = f"https://codeload.github.com/{repo}/tar.gz/{sha}"
+    return _lookup(repo, sha) + f"[2026-12-22 12:00:00Z INFO ActionManager] Save archive '{url}' into /x.tar.gz.\n"
+
+
+def _trace(**changed):
+    """The trace of a canary job where all is as expected, but for the downloads in *changed*."""
+    parts = {
+        "main": _hit("pytorch/pytorch", SHA_A),
+        "release": _hit("pytorch/pytorch", SHA_B),
+        "infra": _hit("pytorch/test-infra", SHA_C),
+        "ci_infra": _codeload("pytorch/ci-infra", SHA_A),
+        "checkout": _hit("actions/checkout", CHECKOUT_SHA),
+    }
+    return "".join((parts | changed).values())
+
+
+GOOD = _trace()
 
 
 def _job(status="in_progress", step="in_progress", runner="runner-abc", conclusion=None, name=JOB_NAME):
@@ -88,7 +117,8 @@ def _observer(runs=None, jobs_pages=None, run_results=None, timeout_s=60, **kwar
         run=run,
         sleep=clock.sleep,
         clock=clock,
-        repo_keys=CACHED,
+        items=ITEMS,
+        cached=CACHED,
         **kwargs,
     )
     return obs, gh, run, fetch_runs, clock
@@ -98,60 +128,96 @@ def _observer(runs=None, jobs_pages=None, run_results=None, timeout_s=60, **kwar
 
 
 class TestEvaluateDiagLog:
-    def test_both_hits_pass(self):
-        passed, reason = evaluate_diag_log(LOOKUP_PYTORCH + HIT_PYTORCH + HIT_TEST_INFRA, CACHED)
+    def test_every_item_as_expected_passes(self):
+        passed, reason = evaluate_diag_log(GOOD, ITEMS, CACHED)
         assert passed is True
-        assert "pytorch_pytorch" in reason
-        assert "pytorch_test-infra" in reason
+        assert reason == (
+            f"action archives served from the cache for pytorch/pytorch@main, pytorch/pytorch@{RELEASE}, "
+            f"pytorch/test-infra@main, actions/checkout@{CHECKOUT_SHA} "
+            "and downloaded from codeload for pytorch/ci-infra@main"
+        )
 
-    def test_missing_one_hit_fails_and_lists_lookups(self):
-        passed, reason = evaluate_diag_log(LOOKUP_PYTORCH + HIT_TEST_INFRA, CACHED)
+    @pytest.mark.parametrize(
+        ("changed", "name"),
+        [
+            ({"main": _codeload("pytorch/pytorch", SHA_A)}, "pytorch/pytorch@main"),
+            ({"release": _codeload("pytorch/pytorch", SHA_B)}, f"pytorch/pytorch@{RELEASE}"),
+            ({"infra": _codeload("pytorch/test-infra", SHA_C)}, "pytorch/test-infra@main"),
+            ({"checkout": _codeload("actions/checkout", CHECKOUT_SHA)}, f"actions/checkout@{CHECKOUT_SHA}"),
+        ],
+    )
+    def test_each_cached_item_is_judged_by_its_own_download(self, changed, name):
+        passed, reason = evaluate_diag_log(_trace(**changed), ITEMS, CACHED)
         assert passed is False
-        assert "no cache hit for pytorch_pytorch" in reason
-        assert "pytorch_test-infra" not in reason.split(";")[0]
-        assert f"pytorch/pytorch@{SHA_A}" in reason
+        assert reason.split("; ")[0] == f"no cache hit for {name}"
+        assert f"archives the runner looked up: actions/checkout@{CHECKOUT_SHA}, " in reason
+
+    def test_refs_on_the_same_commit_each_need_their_hit(self):
+        same = _trace(release=_hit("pytorch/pytorch", SHA_A))
+        assert evaluate_diag_log(same, ITEMS, CACHED)[0] is True
+        passed, reason = evaluate_diag_log(_trace(release=_codeload("pytorch/pytorch", SHA_A)), ITEMS, CACHED)
+        assert passed is False
+        assert reason.startswith(f"no cache hit for pytorch/pytorch@{RELEASE};")
+
+    def test_a_download_that_never_happened_fails(self):
+        passed, reason = evaluate_diag_log(_trace(release="", ci_infra=""), ITEMS, CACHED)
+        assert passed is False
+        assert reason.startswith(f"no archive lookup for pytorch/pytorch@{RELEASE}, pytorch/ci-infra@main;")
+
+    def test_a_pin_must_resolve_to_itself(self):
+        passed, reason = evaluate_diag_log(_trace(checkout=_hit("actions/checkout", SHA_A)), ITEMS, CACHED)
+        assert passed is False
+        assert reason.startswith(f"another commit looked up for actions/checkout@{CHECKOUT_SHA};")
+
+    def test_nested_actions_come_after_the_items(self):
+        assert evaluate_diag_log(GOOD + _codeload("pytorch/pytorch", SHA_C), ITEMS, CACHED)[0] is True
+
+    def test_a_hit_of_another_commit_does_not_count(self):
+        text = _trace(main=_lookup("pytorch/pytorch", SHA_A) + _hit("pytorch/pytorch", SHA_B).splitlines()[1] + "\n")
+        assert evaluate_diag_log(text, ITEMS, CACHED)[1].startswith("no cache hit for pytorch/pytorch@main;")
 
     def test_copy_failure_fails_even_with_hits(self):
-        text = HIT_PYTORCH + HIT_TEST_INFRA + f"[WORKER] {COPY_FAILURE} 'x' to 'y'. Error: boom\n"
-        passed, reason = evaluate_diag_log(text, CACHED)
+        passed, reason = evaluate_diag_log(GOOD + f"{COPY_FAILURE} 'x' to 'y'. Error: boom\n", ITEMS, CACHED)
         assert passed is False
         assert "fell back to codeload" in reason
         assert "no cache hit" not in reason
 
     def test_no_cache_lookup_at_all(self):
-        passed, reason = evaluate_diag_log("[WORKER] Download action repository 'pytorch/pytorch@main'\n", CACHED)
+        passed, reason = evaluate_diag_log("Save archive 'https://codeload.github.com/a/b/c' into x.", ITEMS, CACHED)
         assert passed is False
-        assert "no cache hit for pytorch_pytorch, pytorch_test-infra" in reason
+        assert "no archive lookup for pytorch/pytorch@main, " in reason
         assert "never looked in a cache dir" in reason
 
     def test_hit_outside_view_dir_does_not_count(self):
-        text = HIT_PYTORCH.replace("/opt/actions-cache-view/", "/elsewhere/") + HIT_TEST_INFRA
-        assert evaluate_diag_log(text, CACHED)[0] is False
+        text = _trace(main=_hit("pytorch/pytorch", SHA_A).replace("'/opt/actions-cache-view/", "'/elsewhere/"))
+        assert evaluate_diag_log(text, ITEMS, CACHED)[0] is False
 
     def test_hit_marker(self):
         assert hit_marker("pytorch_pytorch") == "Found action archive '/opt/actions-cache-view/pytorch_pytorch/"
 
-    def test_only_the_expected_repos_must_hit(self):
-        passed, reason = evaluate_diag_log(HIT_PYTORCH, ("pytorch_pytorch",))
-        assert passed is True
-        assert "pytorch_test-infra" not in reason
-
-    def test_uncached_repo_must_come_from_codeload(self):
-        passed, reason = evaluate_diag_log(HIT_PYTORCH + HIT_TEST_INFRA + SAVE_CI_INFRA, CACHED, ("pytorch_ci-infra",))
-        assert passed is True
-        assert "served from the cache for pytorch_pytorch, pytorch_test-infra" in reason
-        assert "downloaded from codeload for pytorch_ci-infra" in reason
-
-    def test_uncached_repo_without_a_download_fails(self):
-        passed, reason = evaluate_diag_log(HIT_PYTORCH, ("pytorch_pytorch",), ("pytorch_test-infra",))
+    def test_uncached_item_without_a_download_fails(self):
+        passed, reason = evaluate_diag_log(_trace(ci_infra=_lookup("pytorch/ci-infra", SHA_A)), ITEMS, CACHED)
         assert passed is False
-        assert "no codeload download for pytorch_test-infra" in reason
+        assert reason.startswith("no codeload download for pytorch/ci-infra@main;")
 
-    def test_uncached_repo_served_from_the_cache_fails(self):
-        text = HIT_PYTORCH + SAVE_TEST_INFRA + HIT_TEST_INFRA
-        passed, reason = evaluate_diag_log(text, ("pytorch_pytorch",), ("pytorch_test-infra",))
+    def test_uncached_item_served_from_the_cache_fails(self):
+        passed, reason = evaluate_diag_log(GOOD, ITEMS, (MAIN, INFRA, CHECKOUT))
         assert passed is False
-        assert "unexpected cache hit for pytorch_test-infra" in reason
+        assert f"unexpected cache hit for pytorch/pytorch@{RELEASE}" in reason
+        assert f"no codeload download for pytorch/pytorch@{RELEASE}" in reason
+
+    def test_uncached_release_and_pin_must_come_from_codeload(self):
+        text = _trace(release=_codeload("pytorch/pytorch", SHA_B), checkout=_codeload("actions/checkout", CHECKOUT_SHA))
+        passed, reason = evaluate_diag_log(text, ITEMS, (MAIN, INFRA))
+        assert passed is True
+        assert f"downloaded from codeload for pytorch/pytorch@{RELEASE}, pytorch/ci-infra@main, actions/" in reason
+
+    def test_archive_lookups_split_the_trace_and_ignore_repo_case(self):
+        text = "noise\n" + _hit("PyTorch/pytorch", SHA_A) + _codeload("pytorch/pytorch", SHA_B)
+        found = archive_lookups(text)["pytorch/pytorch"]
+        assert [sha for sha, _ in found] == [SHA_A, SHA_B]
+        assert ["Found action" in trace for _, trace in found] == [True, False]
+        assert archive_lookups("nothing") == {}
 
     @pytest.mark.parametrize(
         ("url", "expected"),
@@ -166,21 +232,41 @@ class TestEvaluateDiagLog:
         assert downloaded_from_codeload(f"Save archive '{url}' into /x.", "pytorch_test-infra") is expected
 
 
-class TestExpectedRepoKeys:
+class TestCanaryItems:
+    def test_the_release_branch_is_filled_in(self):
+        assert RELEASE_PLACEHOLDER in [ref for _, ref in CANARY_ACTIONS]
+        assert REL == ("pytorch/pytorch", RELEASE)
+        assert not any("{{" in ref for _, ref in ITEMS)
+
     @pytest.mark.parametrize(
-        ("repos", "keys"),
+        ("repos", "cached"),
         [
-            (None, CACHED),
-            ("", CACHED),
-            ("pytorch/pytorch:main", ("pytorch_pytorch",)),
-            ("pytorch/test-infra:main, pytorch/pytorch", CACHED),
+            ("pytorch/pytorch:main", (MAIN,)),
+            ("pytorch/test-infra:main, pytorch/pytorch", (MAIN, INFRA)),
+            (["pytorch/pytorch:main", "pytorch/pytorch:release/*"], (MAIN, REL)),
+            ("pytorch/pytorch:release/*:3", (REL,)),
+            (f"pytorch/pytorch:{RELEASE},pytorch/test-infra:main", (REL, INFRA)),
+            ("pytorch/pytorch:release/2.15", ()),
+            ("pytorch/test-infra:release/*", ()),
+            (f"actions/checkout@{CHECKOUT_SHA}", (CHECKOUT,)),
+            (f"actions/checkout@{SHA_A}", ()),
             ("pytorch/vision:main", ()),
-            ("pytorch/ci-infra:main", ("pytorch_ci-infra",)),
-            ("pytorch/pytorch:release/2.16,pytorch/test-infra:main", ("pytorch_test-infra",)),
+            ("pytorch/ci-infra:main", (CI_INFRA,)),
         ],
     )
-    def test_from_actions_cache_repos(self, repos, keys):
-        assert expected_repo_keys(repos) == keys
+    def test_cached_items_follow_actions_cache_repos(self, repos, cached):
+        assert cached_items(ITEMS, repos) == cached
+
+    @pytest.mark.parametrize("repos", [None, ""])
+    def test_unset_repos_mean_the_module_default(self, repos):
+        assert cached_items(ITEMS, repos) == cached_items(ITEMS, default_repos())
+
+    def test_the_default_leaves_ci_infra_to_codeload(self):
+        assert CI_INFRA not in cached_items(ITEMS, None)
+
+    def test_a_malformed_entry_is_an_error(self):
+        with pytest.raises(ValueError, match="bad repo entry"):
+            cached_items(ITEMS, "pytorch/pytorch@main")
 
 
 class TestJobHelpers:
@@ -229,7 +315,7 @@ class TestObserver:
     def test_pass_end_to_end(self):
         obs, _, run, fetch_runs, _ = _observer(
             jobs_pages=[{"total_count": 1, "jobs": [_job()]}],
-            run_results=[_proc(stdout=HIT_PYTORCH + HIT_TEST_INFRA)],
+            run_results=[_proc(stdout=GOOD)],
         )
         obs.run()
         assert obs.result["status"] == "passed"
@@ -244,11 +330,11 @@ class TestObserver:
     def test_missing_hit_fails(self):
         obs, *_ = _observer(
             jobs_pages=[{"total_count": 1, "jobs": [_job()]}],
-            run_results=[_proc(stdout=HIT_TEST_INFRA)],
+            run_results=[_proc(stdout=_trace(main=_codeload("pytorch/pytorch", SHA_A)))],
         )
         obs.run()
         assert obs.result["status"] == "failed"
-        assert "no cache hit for pytorch_pytorch" in obs.result["reason"]
+        assert "no cache hit for pytorch/pytorch@main" in obs.result["reason"]
 
     def test_waits_through_no_run_queued_job_and_missing_job(self):
         clock_runs = [
@@ -265,7 +351,7 @@ class TestObserver:
                 {"total_count": 1, "jobs": [_job(step="in_progress", runner="")]},
                 {"total_count": 1, "jobs": [_job()]},
             ],
-            run_results=[_proc(stdout=HIT_PYTORCH + HIT_TEST_INFRA)],
+            run_results=[_proc(stdout=GOOD)],
             timeout_s=600,
         )
         fetch_runs.side_effect = clock_runs
@@ -280,7 +366,7 @@ class TestObserver:
         obs, gh, *_ = _observer(
             runs=runs,
             jobs_pages=[{"total_count": 1, "jobs": [_job()]}],
-            run_results=[_proc(stdout=HIT_PYTORCH + HIT_TEST_INFRA)],
+            run_results=[_proc(stdout=GOOD)],
         )
         obs.run()
         assert "/runs/3/" in gh.call_args_list[0].args[0]
@@ -314,7 +400,7 @@ class TestObserver:
             run_results=[
                 _proc(returncode=1, stderr="error: unable to upgrade connection"),
                 subprocess.TimeoutExpired(cmd="kubectl", timeout=60),
-                _proc(stdout=HIT_PYTORCH + HIT_TEST_INFRA),
+                _proc(stdout=GOOD),
             ],
         )
         obs.run()
@@ -361,26 +447,27 @@ class TestStartObserver:
     def test_not_started_without_both_modules(self, modules, monkeypatch):
         started = MagicMock()
         monkeypatch.setattr(ActionsCacheObserver, "start", started)
-        assert start_observer(modules, "b", PR_AT, REPO) is None
+        assert start_observer(modules, "b", PR_AT, REPO, RELEASE) is None
         started.assert_not_called()
 
     def test_started_with_both_modules(self, monkeypatch):
         started = MagicMock()
         monkeypatch.setattr(ActionsCacheObserver, "start", started)
-        obs = start_observer({"arc-runners", "actions-cache", "eks"}, "b", PR_AT, REPO)
-        assert (obs._repo_keys, obs._codeload_keys) == (CACHED, ("pytorch_ci-infra",))
+        obs = start_observer({"arc-runners", "actions-cache", "eks"}, "b", PR_AT, REPO, RELEASE)
+        assert (obs._items, obs._cached) == (ITEMS, cached_items(ITEMS, None))
         started.assert_called_once()
 
     def test_expects_only_the_configured_repos(self, monkeypatch):
         monkeypatch.setattr(ActionsCacheObserver, "start", MagicMock())
-        obs = start_observer({"arc-runners", "actions-cache"}, "b", PR_AT, REPO, "pytorch/pytorch:main")
-        assert obs._repo_keys == ("pytorch_pytorch",)
-        assert obs._codeload_keys == ("pytorch_test-infra", "pytorch_ci-infra")
+        repos = "pytorch/pytorch:release/*"
+        obs = start_observer({"arc-runners", "actions-cache"}, "b", PR_AT, REPO, RELEASE, repos)
+        assert (obs._items, obs._cached) == (ITEMS, (REL,))
 
     def test_not_started_when_no_job_repo_is_cached(self, monkeypatch):
         started = MagicMock()
         monkeypatch.setattr(ActionsCacheObserver, "start", started)
-        assert start_observer({"arc-runners", "actions-cache"}, "b", PR_AT, REPO, "pytorch/vision:main") is None
+        modules = {"arc-runners", "actions-cache"}
+        assert start_observer(modules, "b", PR_AT, REPO, RELEASE, "pytorch/vision:main") is None
         started.assert_not_called()
 
 
@@ -388,7 +475,7 @@ class TestCollectResult:
     def test_returns_finished_result(self):
         obs, *_ = _observer(
             jobs_pages=[{"total_count": 1, "jobs": [_job()]}],
-            run_results=[_proc(stdout=HIT_PYTORCH + HIT_TEST_INFRA)],
+            run_results=[_proc(stdout=GOOD)],
         )
         obs.start()
         assert collect_result(obs, timeout=10)["status"] == "passed"

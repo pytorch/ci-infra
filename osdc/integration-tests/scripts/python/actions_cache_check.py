@@ -1,6 +1,6 @@
 """Live check of where the canary job's action archives came from.
 
-Every repo the cluster caches must be an actions-cache hit, and every other one a codeload
+Every action the cluster caches must be an actions-cache hit, and every other one a codeload
 download. The runner logs both only in its _diag trace, inside the runner pod, and the
 ephemeral pod is deleted as soon as its job ends. So while the integration-test
 workflow runs, an observer thread waits for job JOB_NAME to reach STEP_NAME (a step
@@ -10,13 +10,27 @@ that keeps the pod alive), then reads the trace with kubectl exec.
 import logging
 import re
 import subprocess
+import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import datetime
+from pathlib import Path
 
 from phases_validation import _fetch_latest_runs
 from run import format_duration, gh_api, run_cmd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "modules" / "actions-cache" / "scripts" / "python"))
+from fetcher_specs import (
+    PIN,
+    RELEASE_RE,
+    RELEASES,
+    SHA_RE,
+    EntrySpec,
+    default_repos,
+    parse_entries,
+    repo_key,
+)
 
 log = logging.getLogger("osdc-integration-test")
 
@@ -26,8 +40,17 @@ STEP_NAME = "Verify actions-cache job running"
 RUNNER_NAMESPACE = "arc-runners"
 RUNNER_CONTAINER = "runner"
 VIEW_DIR = "/opt/actions-cache-view"
-# The repos whose @main actions the canary job references: those in actions_cache.repos must hit, the others use codeload.
-JOB_REPO_KEYS = ("pytorch_pytorch", "pytorch_test-infra", "pytorch_ci-infra")
+Item = tuple[str, str]
+RELEASE_REPO = "pytorch/pytorch"
+RELEASE_PLACEHOLDER = "{{ACTIONS_CACHE_RELEASE_BRANCH}}"
+# The (repo, ref) of the canary job's actions, in the order of its steps. The cluster's actions_cache.repos says which must hit.
+CANARY_ACTIONS: tuple[Item, ...] = (
+    (RELEASE_REPO, "main"),
+    (RELEASE_REPO, RELEASE_PLACEHOLDER),
+    ("pytorch/test-infra", "main"),
+    ("pytorch/ci-infra", "main"),
+    ("actions/checkout", "11bd71901bbe5b1630ceea73d27597364c9af683"),
+)
 COPY_FAILURE = "Failed to copy action archive"
 DIAG_LOG_COMMAND = "cat /home/runner/_diag/Worker_*.log"
 
@@ -39,7 +62,7 @@ KUBECTL_RETRY_DELAY_SECONDS = 10
 KUBECTL_TIMEOUT_SECONDS = 60
 JOIN_TIMEOUT_SECONDS = 300
 
-_LOOKUP_RE = re.compile(r"Check if action archive '([^']+)' already exists")
+_LOOKUP_RE = re.compile(r"Check if action archive '(?P<repo>[^'@]+)@(?P<sha>[^']+)' already exists")
 
 
 # ── Pure logic ──────────────────────────────────────────────────────────
@@ -50,16 +73,23 @@ def hit_marker(repo_key: str) -> str:
     return f"Found action archive '{VIEW_DIR}/{repo_key}/"
 
 
-def expected_repo_keys(repos: str | None) -> tuple[str, ...]:
-    """JOB_REPO_KEYS the cluster caches, from actions_cache.repos (owner/repo[:branch],...)."""
-    if not repos:
-        # Importing run puts generate_runners' directory on sys.path.
-        from generate_runners import DEFAULT_ACTIONS_CACHE_REPOS
+def canary_items(release_branch: str) -> tuple[Item, ...]:
+    """CANARY_ACTIONS with the release branch filled in."""
+    return tuple((repo, ref.replace(RELEASE_PLACEHOLDER, release_branch)) for repo, ref in CANARY_ACTIONS)
 
-        repos = DEFAULT_ACTIONS_CACHE_REPOS
-    entries = [item.strip().partition(":") for item in repos.split(",")]
-    configured = {repo.replace("/", "_") for repo, sep, branch in entries if not sep or branch == "main"}
-    return tuple(key for key in JOB_REPO_KEYS if key in configured)
+
+def cached_items(items: Iterable[Item], repos: str | list[str] | None) -> tuple[Item, ...]:
+    """The *items* the cluster caches, from actions_cache.repos (the module's default when unset)."""
+    entries = parse_entries(repos or default_repos(), bare_branch="main")
+
+    def covers(entry: EntrySpec, repo: str, ref: str) -> bool:
+        if entry.repo != repo:
+            return False
+        if entry.kind == RELEASES:
+            return RELEASE_RE.fullmatch(ref) is not None
+        return ref == (entry.sha if entry.kind == PIN else entry.branch)
+
+    return tuple(item for item in items if any(covers(entry, *item) for entry in entries))
 
 
 def downloaded_from_codeload(text: str, repo_key: str) -> bool:
@@ -68,34 +98,64 @@ def downloaded_from_codeload(text: str, repo_key: str) -> bool:
     return re.search(rf"Save archive '[^']*/{repo}/", text, re.IGNORECASE) is not None
 
 
-def evaluate_diag_log(text: str, repo_keys: Iterable[str], codeload_keys: Iterable[str] = ()) -> tuple[bool, str]:
-    """Pass only when *repo_keys* were cache hits, *codeload_keys* codeload downloads, and no copy failed."""
-    repo_keys = tuple(repo_keys)
-    codeload_keys = tuple(codeload_keys)
-    missing = [key for key in repo_keys if hit_marker(key) not in text]
-    not_downloaded = [key for key in codeload_keys if not downloaded_from_codeload(text, key)]
-    unexpected_hits = [key for key in codeload_keys if hit_marker(key) in text]
-    copy_failed = COPY_FAILURE in text
-    if not (missing or not_downloaded or unexpected_hits or copy_failed):
-        served = [f"served from the cache for {', '.join(repo_keys)}"] if repo_keys else []
-        fallback = [f"downloaded from codeload for {', '.join(codeload_keys)}"] if codeload_keys else []
-        return True, f"action archives {' and '.join(served + fallback)}"
+def archive_lookups(text: str) -> dict[str, list[tuple[str, str]]]:
+    """Per lower-case repo, the (sha, trace) of each of its action downloads, oldest first.
 
-    problems = []
-    if not_downloaded:
-        problems.append(f"no codeload download for {', '.join(not_downloaded)}")
-    if unexpected_hits:
-        problems.append(f"unexpected cache hit for {', '.join(unexpected_hits)}")
-    if missing:
-        problems.append(f"no cache hit for {', '.join(missing)}")
-    if copy_failed:
-        problems.append(f"runner logged '{COPY_FAILURE}' and fell back to codeload")
-    looked_up = sorted(set(_LOOKUP_RE.findall(text)))
+    The runner looks in its archive cache once per download and downloads one action at a time,
+    so the trace of a download runs until the next lookup (ActionManager.cs).
+    """
+    lookups: dict[str, list[tuple[str, str]]] = {}
+    found = list(_LOOKUP_RE.finditer(text))
+    ends = [match.start() for match in found[1:]] + [len(text)]
+    for match, end in zip(found, ends, strict=False):
+        lookups.setdefault(match["repo"].lower(), []).append((match["sha"], text[match.start() : end]))
+    return lookups
+
+
+def evaluate_diag_log(text: str, items: Iterable[Item], cached: Collection[Item]) -> tuple[bool, str]:
+    """Pass only when each of *items* in *cached* was a cache hit, each other one a codeload download, and no copy failed.
+
+    The trace gives a download's sha but not its ref. The runner downloads a job's actions in step
+    order, and those nested in them afterwards, so the nth lookup of a repo is its nth item.
+    """
+    lookups = archive_lookups(text)
+    looked_up = sorted({f"{repo}@{sha}" for repo, found in lookups.items() for sha, _ in found})
+    hits, downloads = [], []
+    problems: dict[str, list[str]] = {}
+    for item in items:
+        repo, ref = item
+        name = f"{repo}@{ref}"
+        found = lookups.get(repo.lower())
+        if not found:
+            problems.setdefault("no archive lookup for", []).append(name)
+            continue
+        sha, trace = found.pop(0)
+        key = repo_key(repo)
+        hit = f"{hit_marker(key)}{sha}.tar.gz'" in trace
+        if SHA_RE.fullmatch(ref) and sha != ref:
+            problems.setdefault("another commit looked up for", []).append(name)
+        elif item in cached:
+            hits.append(name)
+            if not hit:
+                problems.setdefault("no cache hit for", []).append(name)
+        else:
+            downloads.append(name)
+            if hit:
+                problems.setdefault("unexpected cache hit for", []).append(name)
+            if not downloaded_from_codeload(trace, key):
+                problems.setdefault("no codeload download for", []).append(name)
+    reasons = [f"{problem} {', '.join(names)}" for problem, names in problems.items()]
+    if COPY_FAILURE in text:
+        reasons.append(f"runner logged '{COPY_FAILURE}' and fell back to codeload")
+    if not reasons:
+        served = [f"served from the cache for {', '.join(hits)}"] if hits else []
+        fallback = [f"downloaded from codeload for {', '.join(downloads)}"] if downloads else []
+        return True, f"action archives {' and '.join(served + fallback)}"
     if looked_up:
-        problems.append(f"archives the runner looked up: {', '.join(looked_up)}")
+        reasons.append(f"archives the runner looked up: {', '.join(looked_up)}")
     else:
-        problems.append("the runner never looked in a cache dir (ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE unset or missing)")
-    return False, "; ".join(problems)
+        reasons.append("the runner never looked in a cache dir (ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE unset or missing)")
+    return False, "; ".join(reasons)
 
 
 def find_job(jobs: Iterable[dict], name: str = JOB_NAME) -> dict | None:
@@ -131,12 +191,17 @@ class KubectlError(Exception):
     """kubectl kept failing."""
 
 
-def run_kubectl(args: list[str], run: Callable = run_cmd, sleep: Callable[[float], None] = time.sleep) -> str:
-    """The output of a kubectl command in RUNNER_NAMESPACE, retried; no output counts as a failure."""
+def run_kubectl(
+    args: list[str],
+    run: Callable = run_cmd,
+    sleep: Callable[[float], None] = time.sleep,
+    namespace: str = RUNNER_NAMESPACE,
+) -> str:
+    """The output of a kubectl command in *namespace*, retried; no output counts as a failure."""
     error = ""
     for attempt in range(1, KUBECTL_ATTEMPTS + 1):
         try:
-            proc = run(["kubectl", "-n", RUNNER_NAMESPACE, *args], check=False, timeout=KUBECTL_TIMEOUT_SECONDS)
+            proc = run(["kubectl", "-n", namespace, *args], check=False, timeout=KUBECTL_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as exc:
             log.warning("actions-cache check: kubectl %s timed out", args[0], exc_info=True)
             error = f"kubectl {args[0]} timed out after {exc.timeout}s"
@@ -280,20 +345,20 @@ class ActionsCacheObserver(JobPodsObserver):
         pr_created_at: datetime,
         canary_repo: str,
         *,
-        repo_keys: Iterable[str],
-        codeload_keys: Iterable[str] = (),
+        items: Iterable[Item],
+        cached: Collection[Item],
         **kwargs,
     ):
         super().__init__(branch, pr_created_at, canary_repo, job_names=(JOB_NAME,), step_name=STEP_NAME, **kwargs)
-        self._repo_keys = tuple(repo_keys)
-        self._codeload_keys = tuple(codeload_keys)
+        self._items = tuple(items)
+        self._cached = cached
 
     def capture(self, runner_name: str) -> str:
         return read_diag_log(runner_name, self._run, self._sleep)
 
     def judge(self, captured: dict[str, str]) -> tuple[bool, str]:
         ((runner_name, text),) = captured.items()
-        passed, reason = evaluate_diag_log(text, self._repo_keys, self._codeload_keys)
+        passed, reason = evaluate_diag_log(text, self._items, self._cached)
         return passed, f"runner {runner_name}: {reason}"
 
 
@@ -301,22 +366,25 @@ class ActionsCacheObserver(JobPodsObserver):
 
 
 def start_observer(
-    modules: set[str], branch: str, pr_created_at: datetime, canary_repo: str, repos: str | None = None
+    modules: set[str],
+    branch: str,
+    pr_created_at: datetime,
+    canary_repo: str,
+    release_branch: str,
+    repos: str | list[str] | None = None,
 ) -> ActionsCacheObserver | None:
     """Start the observer on clusters with every REQUIRED_MODULES entry; None elsewhere.
 
-    *repos* is the cluster's actions_cache.repos: the job's repos it lists must hit, the others must use codeload.
+    *repos* is the cluster's actions_cache.repos: the job's actions it covers must hit, the others must use codeload.
     """
     if not all(m in modules for m in REQUIRED_MODULES):
         return None
-    repo_keys = expected_repo_keys(repos)
-    if not repo_keys:
-        log.warning("actions-cache check: skipped, actions_cache.repos (%s) caches none of %s", repos, JOB_REPO_KEYS)
+    items = canary_items(release_branch)
+    cached = cached_items(items, repos)
+    if not cached:
+        log.warning("actions-cache check: skipped, actions_cache.repos (%s) caches none of %s", repos, items)
         return None
-    codeload_keys = [key for key in JOB_REPO_KEYS if key not in repo_keys]
-    observer = ActionsCacheObserver(
-        branch, pr_created_at, canary_repo, repo_keys=repo_keys, codeload_keys=codeload_keys
-    )
+    observer = ActionsCacheObserver(branch, pr_created_at, canary_repo, items=items, cached=cached)
     observer.start()
     log.info("actions-cache check: observer started (waits for job %s)", JOB_NAME)
     return observer
