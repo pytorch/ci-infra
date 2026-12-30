@@ -42,7 +42,7 @@ osdc/
 │   └── python/
 │       └── configure_harbor_projects.py  # Harbor proxy cache project setup
 ├── base/                   # Deployed to EVERY cluster
-│   ├── kubernetes/         # StorageClass, NVIDIA plugin, Harbor NS, perf tuning, image-cache-janitor, nodelocaldns, node-taint-remover, registry-mirror config, git-cache, algif-mitigation (CVE-2026-31431, temporary), dirtyfrag-mitigation (CVE-2026-43284 + CVE-2026-43500, temporary), nfsd-mitigation (CVE-2026-99362, temporary), tls-mitigation (CVE-2026-145930, temporary)
+│   ├── kubernetes/         # StorageClass, NVIDIA plugin, Harbor NS, perf tuning, image-cache-janitor, nodelocaldns, node-taint-remover, registry-mirror config, algif-mitigation (CVE-2026-31431, temporary), dirtyfrag-mitigation (CVE-2026-43284 + CVE-2026-43500, temporary), nfsd-mitigation (CVE-2026-99362, temporary), tls-mitigation (CVE-2026-145930, temporary)
 │   │   ├── eniconfigs/     # AZ-named ENIConfig CRs (one per AZ from private_subnets_by_az terraform output); inert until VPC CNI Custom Networking is enabled. Not used under IPv6-only mode (Custom Networking is IPv4-only); retained as IPv4 rollback safety net
 │   │   ├── harbor/         # PDB template (sed-substituted, applied by _deploy-harbor)
 │   │   ├── image-cache-janitor/ # Cleans up unused cached container images on nodes
@@ -67,6 +67,7 @@ osdc/
 │   ├── arc-runners-h100/   # H100 GPU runner scale sets
 │   ├── arc-runners-dev/    # Small runner set for the dev cluster
 │   ├── buildkit/           # BuildKit build service (arm64 + amd64, HAProxy LB)
+│   ├── git-object-cache/   # Per-cluster cache of public Git objects for the checkouts of standard job pods
 │   ├── harbor-cache-recovery/ # Recovers Harbor cache state after pod restarts/failures
 │   ├── logging/            # Centralized log collection (Alloy DaemonSet for logs + Deployment for events -> Grafana Cloud Loki)
 │   ├── monitoring/         # Metrics pipeline: kube-prometheus-stack CRDs/exporters + Alloy -> Grafana Cloud

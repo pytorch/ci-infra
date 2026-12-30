@@ -37,6 +37,7 @@ GAUGES = {
     "tls_expiry_timestamp": (),
     "disk_bytes": ("area",),
     "disk_free_bytes": (),
+    "disk_available_bytes": (),
     "generations": ("repo",),
     "pins": ("repo",),
 }

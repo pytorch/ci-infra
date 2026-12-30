@@ -157,8 +157,8 @@ their behavior is unchanged. This is what makes per-def gating safe.
 - The pod created the channel in-container (`mknod`), compiled a driver-API probe
   (`nvcc ... -L/usr/local/cuda/lib64/stubs -lcuda`), and ran it → `FABRIC_PROBE: PASS`.
 - Isolation / scheduling facts: the `p5-48xlarge` pool is `consolidationPolicy: WhenEmpty`,
-  `consolidateAfter: 1h`; fresh p5 nodes carry a `git-cache-not-ready:NoSchedule` startup
-  taint (must be tolerated); a pod holding a non-DaemonSet workload pins its node against
+  `consolidateAfter: 1h`; fresh p5 nodes carry the `node-init.osdc.io/*:NoSchedule` startup
+  taints until their DaemonSets clear them; a pod holding a non-DaemonSet workload pins its node against
   consolidation.
 
 ### Production injection path — verified (2026-07-24)

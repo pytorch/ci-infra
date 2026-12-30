@@ -307,6 +307,7 @@ def parse_args() -> argparse.Namespace:
 
 def main():
     from actions_cache_checks import ActionsCacheChecks, canary_release_branch
+    from git_object_cache_checks import GitObjectCacheChecks
     from phases import (
         cleanup_stale_prs,
         clear_staging_pools,
@@ -361,6 +362,7 @@ def main():
     validation_results = {}
     workflow_results = []
     cache_checks = ActionsCacheChecks()
+    git_cache_checks = GitObjectCacheChecks()
     try:
         # Resolve ECR tag FIRST — failing fast avoids leaving the cluster drained.
         # Skip without arc-runners: test-ecr-pull is gated on ARC_RUNNERS and stripped, so the tag is unused.
@@ -421,6 +423,7 @@ def main():
             sys.exit(0)
 
         cache_checks.start(cfg, args.cluster_id, args.upstream_dir, branch, pr_created_at, canary_repo, release_branch)
+        git_cache_checks.start(cfg, args.upstream_dir)
 
         # Phase 3: Parallel validation
         validation_results = run_parallel_validation(
@@ -435,6 +438,7 @@ def main():
         # Phase 4: Collect workflow results
         workflow_results = wait_for_workflows(branch, pr_created_at, canary_repo=canary_repo)
         validation_results.update(cache_checks.results())
+        validation_results.update(git_cache_checks.results(workflow_results, canary_repo))
 
         # Phase 5: Report
         overall_pass = print_report(
@@ -480,6 +484,7 @@ def main():
         elif pr_number is not None and args.keep_pr:
             log.info("Keeping PR #%d open (--keep-pr).", pr_number)
         cache_checks.stop()
+        git_cache_checks.stop()
 
         elapsed = time.monotonic() - start_time
         log.info("Total integration test time: %s", format_duration(elapsed))

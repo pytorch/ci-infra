@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 VALVE = 2
 PULL = "refs/pull/1/head"
 # More than the sockets between a replica and a stalled client hold.
-LARGE = 8_000_000
+LARGE = 32_000_000
 
 
 class Valve(socketserver.ThreadingTCPServer):

@@ -10,6 +10,7 @@ resources:
   - servicemonitors/arc-controller.yaml
   - servicemonitors/buildkit.yaml
   - servicemonitors/buildkit-haproxy.yaml
+  - servicemonitors/git-object-cache.yaml
   - servicemonitors/harbor.yaml
   - servicemonitors/karpenter.yaml
   - servicemonitors/keda.yaml

@@ -451,7 +451,7 @@ def calls(monkeypatch):
 def test_a_timed_out_git_leaves_no_relay_and_no_socket(repo, github, connect, quarantine, calls, fault):
     main = repo.commit({"a": b"1"})
     github.fail(NAME, op="upload-pack", **fault)
-    upstream = connect(fill_timeout_s=1)
+    upstream = connect(fill_timeout_s=3)
     assert failure(lambda: upstream.fetch("pt", NAME, quarantine, [main])) == ("transient", None)
     (call,) = calls
     assert (call.running, call.sockets) == (0, set())

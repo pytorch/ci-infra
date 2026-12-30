@@ -88,6 +88,9 @@ class Metrics:
         self.tls_expiry_timestamp = gauge("tls_expiry_timestamp", "When the serving certificate expires, in Unix time")
         self.disk_bytes = gauge("disk_bytes", "Disk space used", "area")
         self.disk_free_bytes = gauge("disk_free_bytes", "Free space on the data volume")
+        self.disk_available_bytes = gauge(
+            "disk_available_bytes", "Space fills may still take, negative once the headroom is in use"
+        )
         self.generations = gauge("generations", "Views retained", "repo")
         self.pins = gauge("pins", "Commits retained", "repo")
 

@@ -272,6 +272,8 @@ def test_a_changed_volume_size_is_refused_before_anything_changes(deploy):
 def test_bad_settings_are_refused(deploy):
     deploy.settings = {"replicas": 0}
     assert "replicas" in deploy.refused()
+    deploy.settings = {"resources": {"requests": {"cpu": "9"}}}
+    assert "over the limit" in deploy.refused()
     assert not deploy.called("kubectl apply")
 
 
@@ -388,6 +390,18 @@ def test_the_servers_run_the_configured_cluster_settings(deploy):
     }
     assert services == {origin: f"git-object-cache-{i}" for i, origin in enumerate(replica_origins(3))}
     assert set(config.replicas) == set(services)
+
+
+def test_the_server_gets_the_configured_resources(deploy):
+    def resources() -> dict:
+        [server] = deploy.objects()["StatefulSet", "git-object-cache"]["spec"]["template"]["spec"]["containers"]
+        return server["resources"]
+
+    deploy.ok()
+    assert resources() == {"requests": {"cpu": "2", "memory": "4Gi"}, "limits": {"cpu": "8", "memory": "12Gi"}}
+    deploy.settings = {"resources": {"requests": {"cpu": "500m", "memory": "1Gi"}, "limits": {"cpu": 4}}}
+    deploy.ok()
+    assert resources() == {"requests": {"cpu": "500m", "memory": "1Gi"}, "limits": {"cpu": "4", "memory": "12Gi"}}
 
 
 def test_service_ports_name_container_ports(deploy):

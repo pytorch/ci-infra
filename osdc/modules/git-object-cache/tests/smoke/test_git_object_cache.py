@@ -3,7 +3,8 @@
 Validates the deployed state: the namespace, the locked-down StatefulSet and its Services, the
 public configuration client pods mount, the NetworkPolicies and their PolicyEndpoints, and, from
 inside the cache pods, that every replica is ready, serves each root over verified TLS and
-reaches the other replicas.
+reaches the other replicas. Of the ARC runners it validates that standard job pods, and only those,
+are set up as clients.
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ import json
 import re
 
 import pytest
-from goc_config import NAMESPACE, OID_RE, ServiceConfig
+import yaml
+from goc_config import NAMESPACE, OID_RE, ServiceConfig, cpu_millis, memory_bytes
 from helpers import filter_services, retry_with_backoff, run_kubectl
 
 pytestmark = [pytest.mark.live]
@@ -25,6 +27,11 @@ SERVER_LABELS = {"app.kubernetes.io/name": "git-object-cache"}
 IMAGE_RE = re.compile(r"harbor:30002/osdc/git-object-cache:[0-9a-f]{12}@sha256:[0-9a-f]{64}")
 API_POLICY = "kubernetes-api-egress"
 MIN_CERT_DAYS = 10
+HOOK_PREFIX = "arc-runner-hook-"
+RUNNER_CLASS_KEY = "osdc.io/runner-class"
+WORKFLOW_CLASS_LABEL = "osdc.io/workflow-class"
+CLIENT_LABEL = "osdc.io/git-object-cache"
+CLIENT_MOUNT = "/etc/osdc-git-cache/v1"
 
 READY_SCRIPT = """
 import urllib.error, urllib.request
@@ -103,6 +110,20 @@ class TestGitObjectCacheWorkload:
         assert context["capabilities"]["drop"] == ["ALL"]
         secrets = {v["secret"]["secretName"] for v in pod["volumes"] if "secret" in v}
         assert secrets == {"git-object-cache-tls", "git-object-cache-peer"}, "the CA key must not reach the servers"
+
+    def test_resources_are_the_clusters(self, goc_settings) -> None:
+        sts = run_kubectl(["get", "statefulset", STATEFULSET], namespace=NAMESPACE)
+        [container] = sts["spec"]["template"]["spec"]["containers"]
+        want = goc_settings.resources
+        for kind, cpu, memory in (
+            ("requests", want.cpu_request, want.memory_request),
+            ("limits", want.cpu_limit, want.memory_limit),
+        ):
+            live = container["resources"][kind]
+            # As amounts: the API server rewrites quantities, such as 1000m to 1.
+            assert (cpu_millis(live["cpu"]), memory_bytes(live["memory"])) == (cpu_millis(cpu), memory_bytes(memory)), (
+                f"{kind}: {live}"
+            )
 
     def test_services(self, all_services: dict, replicas: dict[str, str]) -> None:
         services = {s["metadata"]["name"]: s["spec"] for s in filter_services(all_services, namespace=NAMESPACE)}
@@ -194,3 +215,81 @@ class TestGitObjectCacheServing:
             for other, host in replicas.items():
                 if other != pod:
                     assert _in_pod(pod, PEER_SCRIPT, host).startswith("TLSv1."), f"{pod} -> {host}:8444"
+
+
+def _runner_class(job: dict) -> str:
+    """The runner class whose nodes the job pod must run on. The labels under test do not decide it."""
+    affinity = job["spec"].get("affinity", {}).get("nodeAffinity", {})
+    terms = affinity.get("requiredDuringSchedulingIgnoredDuringExecution", {}).get("nodeSelectorTerms", [])
+    classes = {
+        value
+        for term in terms
+        for expression in term.get("matchExpressions", [])
+        if expression["key"] == RUNNER_CLASS_KEY and expression["operator"] == "In"
+        for value in expression["values"]
+    }
+    assert len(classes) <= 1, f"more than one runner class: {classes}"
+    return classes.pop() if classes else "standard"
+
+
+def _client_setup(pod: dict) -> list[str]:
+    """What of a cache client the pod template has."""
+    spec = pod["spec"]
+    found = [CLIENT_LABEL] if CLIENT_LABEL in (pod.get("metadata", {}).get("labels") or {}) else []
+    found += [v["name"] for v in spec.get("volumes") or [] if v.get("configMap", {}).get("name") == PUBLIC_CONFIGMAP]
+    containers = [*spec.get("containers", []), *(spec.get("initContainers") or [])]
+    mounts = [mount for container in containers for mount in container.get("volumeMounts") or []]
+    return found + [m["mountPath"] for m in mounts if m["mountPath"].startswith(CLIENT_MOUNT)]
+
+
+class TestGitObjectCacheRunnerWiring:
+    @pytest.fixture(scope="class")
+    def jobs(self, enabled_modules: list[str]) -> dict[str, dict]:
+        """Job pod template of every runner of the enabled arc-runners* modules, by hook ConfigMap."""
+        modules = {module for module in enabled_modules if module.startswith("arc-runners")}
+        items = run_kubectl(["get", "configmaps", "-l", "osdc.io/module"], namespace=RUNNER_NAMESPACE)["items"]
+        hooks = [
+            item
+            for item in items
+            if item["metadata"]["name"].startswith(HOOK_PREFIX)
+            and item["metadata"]["labels"]["osdc.io/module"] in modules
+        ]
+        without = modules - {hook["metadata"]["labels"]["osdc.io/module"] for hook in hooks}
+        assert not without, f"no runner hook ConfigMap of {sorted(without)}"
+        return {hook["metadata"]["name"]: yaml.safe_load(hook["data"]["job-pod.yaml"]) for hook in hooks}
+
+    def test_every_job_pod_says_its_class(self, jobs: dict[str, dict]) -> None:
+        wrong = {}
+        for name, job in jobs.items():
+            label = (job["metadata"].get("labels") or {}).get(WORKFLOW_CLASS_LABEL)
+            if label != _runner_class(job):
+                wrong[name] = f"{label!r} on a {_runner_class(job)} runner"
+        assert not wrong, f"wrong {WORKFLOW_CLASS_LABEL}: {wrong}"
+
+    def test_standard_job_pods_are_clients(self, jobs: dict[str, dict]) -> None:
+        standard = {name: job for name, job in jobs.items() if _runner_class(job) == "standard"}
+        assert standard, "no standard runner found"
+        for name, job in standard.items():
+            assert (job["metadata"].get("labels") or {}).get(CLIENT_LABEL) == "client", name
+            volumes = [v for v in job["spec"]["volumes"] if v.get("configMap", {}).get("name") == PUBLIC_CONFIGMAP]
+            assert len(volumes) == 1, f"{name}: {len(volumes)} volumes of ConfigMap {PUBLIC_CONFIGMAP}"
+            [volume] = volumes
+            assert volume["configMap"]["optional"] is True, name
+            assert {(i["key"], i["path"]) for i in volume["configMap"]["items"]} == {
+                ("config.json", "config.json"),
+                ("ca.pem", "ca.pem"),
+            }, name
+            [container] = [c for c in job["spec"]["containers"] if c["name"] == "$job"]
+            mounts = [m for m in container["volumeMounts"] if m["name"] == volume["name"]]
+            # A subPath mount would never get a renewed ca.pem.
+            assert mounts == [{"name": volume["name"], "mountPath": CLIENT_MOUNT, "readOnly": True}], name
+
+    def test_other_job_pods_are_not_clients(self, jobs: dict[str, dict]) -> None:
+        found = {name: _client_setup(job) for name, job in jobs.items() if _runner_class(job) != "standard"}
+        assert not any(found.values()), f"job pods of a runner class are cache clients: {found}"
+
+    def test_runner_pods_are_not_clients(self) -> None:
+        sets = run_kubectl(["get", "autoscalingrunnersets.actions.github.com"], namespace=RUNNER_NAMESPACE)["items"]
+        assert sets, f"no AutoscalingRunnerSet in {RUNNER_NAMESPACE}"
+        found = {item["metadata"]["name"]: _client_setup(item["spec"]["template"]) for item in sets}
+        assert not any(found.values()), f"runner pods are cache clients: {found}"

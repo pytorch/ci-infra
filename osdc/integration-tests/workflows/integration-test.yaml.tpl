@@ -884,6 +884,83 @@ jobs:
           sleep 300
   # END_ACTIONS_CACHE_LIVE
 
+  # BEGIN_GIT_OBJECT_CACHE
+  # ── Git Object Cache ───────────────────────────────────────────────────
+  # One commit, checked out three times with the same inputs: from GitHub, with only the
+  # submodules from the cache, and all from the cache. The orchestrator
+  # (git_object_cache_check.py) reads from the job log where each one got its objects.
+  test-git-object-cache:
+    name: test-git-object-cache-${{ matrix.name }}
+    runs-on: { group: "{{RUNNER_GROUP}}", labels: ["{{PREFIX}}l-x86iamx-8-32"] }
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: pytorch, repository: pytorch/pytorch, filter: "tree:0" }
+          - { name: executorch, repository: pytorch/executorch, filter: "" }
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    env:
+      REPOSITORY: ${{ matrix.repository }}
+    steps:
+      - name: Write the canary scripts
+        run: |
+          cat > "$RUNNER_TEMP/git_object_cache_probe.py" <<'END_OF_SCRIPT'
+          {{GIT_OBJECT_CACHE_PROBE}}
+          END_OF_SCRIPT
+          cat > "$RUNNER_TEMP/git_object_cache_canary.py" <<'END_OF_SCRIPT'
+          {{GIT_OBJECT_CACHE_CANARY}}
+          END_OF_SCRIPT
+      - name: Verify mount and resolve pin
+        id: pin
+        run: python3 "$RUNNER_TEMP/git_object_cache_canary.py" pin
+      - name: Checkout direct
+        uses: pytorch/test-infra/.github/actions/checkout@main
+        env:
+          OSDC_GIT_CACHE_CONTROL: direct
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: canary-direct
+          single-branch: true
+          fetch-depth: 1
+          filter: ${{ matrix.filter }}
+          submodules: recursive
+          submodules-filter: ${{ matrix.filter }}
+          persist-credentials: false
+      - name: Wait for cache warm and build dependency inventory
+        run: python3 "$RUNNER_TEMP/git_object_cache_canary.py" warm canary-direct
+      - name: Checkout mixed
+        uses: pytorch/test-infra/.github/actions/checkout@main
+        env:
+          OSDC_GIT_CACHE_CONTROL: mixed
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: canary-mixed
+          single-branch: true
+          fetch-depth: 1
+          filter: ${{ matrix.filter }}
+          submodules: recursive
+          submodules-filter: ${{ matrix.filter }}
+          persist-credentials: false
+      - name: Checkout cached
+        uses: pytorch/test-infra/.github/actions/checkout@main
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ steps.pin.outputs.sha }}
+          path: canary-cached
+          single-branch: true
+          fetch-depth: 1
+          filter: ${{ matrix.filter }}
+          submodules: recursive
+          submodules-filter: ${{ matrix.filter }}
+          persist-credentials: false
+      - name: Verify identical outputs and clean git config
+        run: python3 "$RUNNER_TEMP/git_object_cache_canary.py" compare canary-direct canary-mixed canary-cached
+  # END_GIT_OBJECT_CACHE
+
 
   # BEGIN_RELEASE
   # ── Release Runner Tests ───────────────────────────────────────────────
@@ -958,6 +1035,14 @@ jobs:
             exit 1
           fi
           echo "PASS: CPU count matches"
+      # BEGIN_GIT_OBJECT_CACHE
+      - name: Verify the Git object cache is out of reach
+        run: |
+          cat > "$RUNNER_TEMP/git_object_cache_probe.py" <<'END_OF_SCRIPT'
+          {{GIT_OBJECT_CACHE_PROBE}}
+          END_OF_SCRIPT
+          /opt/python/cp312-cp312/bin/python "$RUNNER_TEMP/git_object_cache_probe.py" denied
+      # END_GIT_OBJECT_CACHE
       - name: Build PyTorch CPU wheel from source
         run: |
           # The image's toolchain (git, cmake, ninja, GCC 13) is already in place; use its

@@ -311,6 +311,16 @@ class TestPrintReport:
         assert self.print_report("x", "x", [], validation) is False
         assert "Actions cache cold \u2717 FAILED\n    2 syncs downloaded it" in capsys.readouterr().out
 
+    def test_git_object_cache_results_get_rows_and_count(self, capsys):
+        validation = {
+            "smoke": {"status": "skipped"},
+            "compactor": {"status": "skipped"},
+            "git_object_cache_pytorch": {"status": "failed", "reason": "normal: path.root is 'direct'\n    a table"},
+        }
+        assert self.print_report("x", "x", [], validation) is False
+        out = capsys.readouterr().out
+        assert "Git object cache pytorch \u2717 FAILED\n    normal: path.root is 'direct'\n    a table" in out
+
 
 class TestRunParallelValidationInterrupt:
     """Test that run_parallel_validation handles KeyboardInterrupt."""

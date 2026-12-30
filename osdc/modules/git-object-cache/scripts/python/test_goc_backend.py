@@ -46,12 +46,12 @@ def wait_until(condition, timeout_s: float = 30.0) -> None:
 
 
 def children() -> set[str]:
-    """The live processes below this one."""
+    """The live processes below this one, but for the tracker that multiprocessing keeps once a test used it."""
     parents: dict[str, str] = {}
     for stat in Path("/proc").glob("[0-9]*/stat"):
         with contextlib.suppress(OSError):
             state, parent = stat.read_text().rpartition(")")[2].split()[:2]
-            if state != "Z":
+            if state != "Z" and b"multiprocessing.resource_tracker" not in (stat.parent / "cmdline").read_bytes():
                 parents[stat.parent.name] = parent
     below: set[str] = set()
     level = {str(os.getpid())}

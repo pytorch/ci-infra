@@ -80,6 +80,7 @@ just deploy-base meta-staging-aws-ue1
 just deploy-module meta-staging-aws-ue1 karpenter
 just deploy-module meta-staging-aws-ue1 arc
 just deploy-module meta-staging-aws-ue1 actions-cache   # after arc, before arc-runners
+just deploy-module meta-staging-aws-ue1 git-object-cache   # after arc, before arc-runners
 just deploy-module meta-staging-aws-ue1 nodepools
 just deploy-module meta-staging-aws-ue1 arc-runners
 just deploy-module meta-staging-aws-ue1 buildkit
@@ -365,20 +366,15 @@ Two modules need definitions: `nodepools` (compute) and `arc-runners` (ARC scale
 
 ## Adding a cached git repository
 
-The git cache uses a two-tier architecture: a central StatefulSet clones repos from GitHub and serves them via rsync, while a DaemonSet on each node syncs locally.
+`git-object-cache` serves public Git repositories to the checkouts of standard job pods. PyTorch, ExecuTorch and all their public submodules are cached already: submodules are discovered by themselves, never listed. A new root needs:
 
-1. Edit the appropriate list in the `central.py` script inside `base/kubernetes/git-cache/central-configmap.yaml`. There are **two** lists — pick the right one:
-   - `REPOS_FULL` — repos with submodules. Cloned non-bare with `--recurse-submodules` so `.git/modules/<name>/objects/` is available for `actions/checkout` submodule alternates. Currently: `pytorch/pytorch`.
-   - `REPOS_BARE` — repos without submodules. Cloned bare (lightweight). Currently: `pytorch/test-infra`.
-
-   Adding a submodule-bearing repo to `REPOS_BARE` will break checkout — when in doubt, use `REPOS_FULL`.
-
-2. Redeploy:
+1. An entry in `modules/git-object-cache/roots.yaml` for every cluster, or in `git_object_cache.roots` in `clusters.yaml` for one (that list replaces the whole default). Another name of the same repository goes in the root's `aliases`.
+2. A redeploy, which restarts the replicas one at a time:
    ```bash
-   just deploy-base meta-staging-aws-ue1
+   just deploy-module meta-staging-aws-ue1 git-object-cache
    ```
 
-Note: Runner pods use `CHECKOUT_GIT_CACHE_DIR` (not `GIT_ALTERNATE_OBJECT_DIRECTORIES`) to find the cache. The `actions/checkout` action uses `reference-repository` to leverage the cache. No runner template changes are needed when adding a new repository.
+Runner templates and workflows do not change: `pytorch/test-infra/.github/actions/checkout` finds the roots in the configuration mounted into the job pod. The module's [README](../modules/git-object-cache/README.md) covers certificate rotation, alerts and troubleshooting, cost, recovery, and turning the cache off (job pods first, then the service).
 
 ## Terraform state management
 

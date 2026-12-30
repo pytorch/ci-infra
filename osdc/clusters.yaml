@@ -139,6 +139,15 @@ defaults:
     poll_interval_seconds: 30
     retention_hours: 24
     wait_timeout_seconds: 110
+  git_object_cache:
+    # Cache of public Git repositories (modules/git-object-cache), enabled per cluster via the modules list.
+    # Sized for m7i.12xlarge base nodes. pvc_size holds from the first deploy on: a deploy never resizes volumes.
+    replicas: 2
+    pvc_size: "100Gi"
+    max_stale_main_seconds: 43200
+    resources:
+      requests: {cpu: "2", memory: "4Gi"}
+      limits: {cpu: "8", memory: "12Gi"}
 
 clusters:
   meta-staging-aws-ue1:
@@ -226,10 +235,22 @@ clusters:
       # still advertises ON_DEMAND is refused as provider-legacy. Haiku 5.5 is
       # the cheapest current model.
       default_model_id: "us.anthropic.claude-haiku-5-5"
+    git_object_cache:
+      # 16-vCPU base nodes. With 4 fills at once, 2 stay free for the commits jobs wait for.
+      pvc_size: "50Gi"
+      resources:
+        requests: {cpu: "1", memory: "2Gi"}
+        limits: {cpu: "4", memory: "6Gi"}
+      limits:
+        max_concurrent_pack_builds: 2
+        max_concurrent_fills: 4
+        max_background_fills: 2
+        max_concurrent_git: 32
     modules:
       - karpenter
       - arc
       - actions-cache
+      - git-object-cache
       - hf-cache
       - nodepools
       - nodepools-agent-sandbox
@@ -335,10 +356,22 @@ clusters:
       # us-east-2 as well, and the IRSA policy's region wildcard on foundation models
       # already covers wherever it lands.
       default_model_id: "us.anthropic.claude-haiku-5-5"
+    git_object_cache:
+      # 16-vCPU base nodes. With 4 fills at once, 2 stay free for the commits jobs wait for.
+      pvc_size: "50Gi"
+      resources:
+        requests: {cpu: "1", memory: "2Gi"}
+        limits: {cpu: "4", memory: "6Gi"}
+      limits:
+        max_concurrent_pack_builds: 2
+        max_concurrent_fills: 4
+        max_background_fills: 2
+        max_concurrent_git: 32
     modules:
       - karpenter
       - arc
       - actions-cache
+      - git-object-cache
       - hf-cache
       - nodepools
       # The gVisor fleet. Its AMI is REGIONAL and must exist in us-east-2 before the
@@ -403,6 +436,7 @@ clusters:
       - karpenter
       - arc
       - actions-cache
+      - git-object-cache
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
       - nodepools-agent-sandbox
@@ -490,6 +524,7 @@ clusters:
       - karpenter
       - arc
       - actions-cache
+      - git-object-cache
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
       - nodepools-agent-sandbox
@@ -559,6 +594,7 @@ clusters:
       - karpenter
       - arc
       - actions-cache
+      - git-object-cache
       - hf-cache              # before nodepools: mount must be up before the node-init gate taint
       - nodepools
       - nodepools-agent-sandbox
@@ -600,10 +636,22 @@ clusters:
       runner_group: lf-prod-aws-ue1
       scheduler_name: bin-pack-scheduler
       capacity_aware_fresh_multiplier: 0.8
+    git_object_cache:
+      # 16-vCPU base nodes. With 4 fills at once, 2 stay free for the commits jobs wait for.
+      pvc_size: "80Gi"
+      resources:
+        requests: {cpu: "1", memory: "2Gi"}
+        limits: {cpu: "4", memory: "8Gi"}
+      limits:
+        max_concurrent_pack_builds: 2
+        max_concurrent_fills: 4
+        max_background_fills: 2
+        max_concurrent_git: 32
     modules:
       - karpenter
       - arc
       - actions-cache
+      - git-object-cache
       - nodepools
       - bin-pack-scheduler
       - arc-runners

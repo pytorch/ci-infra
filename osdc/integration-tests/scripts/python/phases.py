@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "modules" / "arc-ru
 
 from conditional_blocks import strip_conditional_block
 from generate_runners import parse_memory_bytes
+from git_object_cache_checks import REQUIRED_MODULES, embed_scripts
 from nodepool_defs import is_excluded_for_region
 from run import (
     CANARY_REPO,
@@ -47,6 +48,7 @@ TAG_REQUIREMENTS: dict[str, list[str]] = {
     "AGENT_SANDBOX": ["arc-runners", "agent-sandbox"],
     "ACTIONS_CACHE": ["arc-runners", "actions-cache"],
     "ACTIONS_CACHE_LIVE": ["arc-runners", "actions-cache", "arc-runners-cache-test"],
+    "GIT_OBJECT_CACHE": list(REQUIRED_MODULES),
 }
 
 # Blocks stripped on prod clusters. Prod release runner groups are restricted to
@@ -352,6 +354,7 @@ def generate_workflow(
     if not actions_cache_release_branch and modules_set.issuperset(TAG_REQUIREMENTS["ACTIONS_CACHE"]):
         raise ValueError("test-actions-cache needs actions_cache_release_branch")
     content = (upstream_dir / "integration-tests" / "workflows" / "integration-test.yaml.tpl").read_text()
+    content = embed_scripts(content)
 
     content = content.replace("{{PREFIX}}", prefix)
     content = content.replace("{{RUNNER_GROUP}}", runner_group)

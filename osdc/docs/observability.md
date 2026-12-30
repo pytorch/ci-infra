@@ -84,6 +84,7 @@ The chart (v82.10.3) is used **only as a CRD + exporter bundle**:
 | ServiceMonitor | dcgm-exporter | monitoring | NVIDIA GPU metrics (DCGM) |
 | ServiceMonitor | buildkit | buildkit | BuildKit daemon metrics |
 | ServiceMonitor | buildkit-haproxy | buildkit | BuildKit HAProxy LB metrics |
+| ServiceMonitor | git-object-cache | git-object-cache | Git object cache: lookups, fills, packs, upstream requests, disk, certificate (`git_object_cache_*`, histogram buckets included) |
 | ServiceMonitor | pushgateway | monitoring | Prometheus Pushgateway (push-based metrics from short-lived jobs) |
 | PodMonitor | coredns | kube-system | CoreDNS request rate, latency, cache hit/miss, errors |
 | PodMonitor | nodelocaldns | kube-system | NodeLocal DNSCache — two endpoints: `:9253` (CoreDNS plugin metrics, `coredns_*`) and `:9353` (binary-emitted `coredns_nodecache_*` setup/error counters) |
@@ -149,7 +150,7 @@ Final drops applied to anything that escapes layers 1–2:
 | Rule | What it does |
 |------|----|
 | KSM low-value drop | Drops `kube_.*_created`, `kube_.*_metadata_resource_version`, `kube_secret_.*`, `kube_configmap_.*`, `kube_endpoint_.*`, `kube_lease_.*` |
-| Control-plane scoping (load-bearing) | Two-step replace+drop: `kube_pod_container_status_restarts_total`, `container_memory_working_set_bytes`, `container_memory_rss` are KEPT only for namespaces `arc-systems\|karpenter\|harbor-system\|monitoring\|logging\|buildkit` and DROPPED for all others. RE2 has no lookahead so the rule tags survivors with `__keep_cp__="true"` then drops anything matching but not tagged. The `arc-runners` exclusion is intentional cost control — alerting (e.g. `ControlPlaneCrashLoop`) only fires on these namespaces. |
+| Control-plane scoping (load-bearing) | Two-step replace+drop: `kube_pod_container_status_restarts_total`, `container_memory_working_set_bytes`, `container_memory_rss` are KEPT only for namespaces `arc-systems\|karpenter\|harbor-system\|monitoring\|logging\|buildkit\|git-object-cache` and DROPPED for all others. RE2 has no lookahead so the rule tags survivors with `__keep_cp__="true"` then drops anything matching but not tagged. The `arc-runners` exclusion is intentional cost control — alerting (e.g. `ControlPlaneCrashLoop`) only fires on these namespaces. |
 | Misc high-cardinality drop | Drops `kubernetes_feature_enabled` |
 | ARC histogram buckets | Drops `gha_job_(execution\|startup)_duration_seconds_bucket` (sum/count kept) |
 | Runtime/operator internals | Drops `go_.*`, `process_.*`, `promhttp_.*`, `prometheus_operator_.*` from any source |
@@ -158,7 +159,7 @@ Final drops applied to anything that escapes layers 1–2:
 
 ### Alerting
 
-PrometheusRule CRDs are defined locally and synced to Grafana Cloud Mimir via Alloy's `mimir.rules.kubernetes` component for remote evaluation. Eight alert groups across eight PrometheusRule files in `kubernetes/alerts/`:
+PrometheusRule CRDs are defined locally and synced to Grafana Cloud Mimir via Alloy's `mimir.rules.kubernetes` component for remote evaluation. Nine alert groups across nine PrometheusRule files in `kubernetes/alerts/`:
 
 | Group | Alert | Condition |
 |-------|-------|-----------|
@@ -182,6 +183,17 @@ PrometheusRule CRDs are defined locally and synced to Grafana Cloud Mimir via Al
 | ipv6-network-pressure | `NodeConntrackHighWarn` | `node_nf_conntrack_entries / node_nf_conntrack_entries_limit > 0.80` for 5m — pod-to-IPv4 egress on IPv6-only EKS goes via VPC CNI's IPv4 SNAT, which is conntrack-heavy |
 | ipv6-network-pressure | `NodeConntrackHighCritical` | Same ratio > 0.95 for 2m — new connections will start failing imminently; raise `nf_conntrack_max` or drain the node |
 | ipv6-network-pressure | `NodeConntrackMetricMissing` | `absent(node_nf_conntrack_entries)` for 10m — catches silent loss of node-exporter scraping (e.g. IPv6 endpoint regression); without it the conntrack alerts above would be inert |
+| git-object-cache | `GitObjectCacheDown` | No replica answers a scrape for 5m |
+| git-object-cache | `GitObjectCacheReplicasDegraded` | Fewer ready replicas than configured for 10m |
+| git-object-cache | `GitObjectCacheUnavailable` | No ready replica for 5m; silent when scaled to zero |
+| git-object-cache | `GitObjectCacheDiskPressureWarning` | Under 256 MiB available for 10m: new fills are refused. A full volume with room for a fill is normal |
+| git-object-cache | `GitObjectCacheDiskHeadroomExhausted` | Nothing available for 5m |
+| git-object-cache | `GitObjectCacheMainStale` | `main` not confirmed with GitHub for 30m |
+| git-object-cache | `GitObjectCacheMainNearExpiry` | `main` not confirmed for 8h; it stops being served after 12h |
+| git-object-cache | `GitObjectCacheUpstreamThrottled` | GitHub throttling for 10m |
+| git-object-cache | `GitObjectCacheVisibilityUnverifiable` | Over 10% of a replica's visibility checks failing for 10m |
+| git-object-cache | `GitObjectCacheCertExpiringSoon` | Serving certificate expires in under 10 days |
+| git-object-cache | `GitObjectCacheCertRotatorFailing` | The last finished certificate Job failed |
 
 ### Adding a new ServiceMonitor/PodMonitor
 

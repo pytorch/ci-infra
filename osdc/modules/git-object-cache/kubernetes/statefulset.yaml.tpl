@@ -5,6 +5,7 @@
 # preference, so a cluster with a single base node can still run every replica.
 #
 # Placeholders (deploy.sh): __IMAGE__ __REPLICAS__ __PVC_SIZE__ __CONFIG_SHA256__
+# __CPU_REQUEST__ __MEMORY_REQUEST__ __CPU_LIMIT__ __MEMORY_LIMIT__
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -131,11 +132,11 @@ spec:
               type: RuntimeDefault
           resources:
             requests:
-              cpu: "2"
-              memory: 4Gi
+              cpu: "__CPU_REQUEST__"
+              memory: __MEMORY_REQUEST__
             limits:
-              cpu: "8"
-              memory: 12Gi
+              cpu: "__CPU_LIMIT__"
+              memory: __MEMORY_LIMIT__
           volumeMounts:
             - name: data
               mountPath: /data
