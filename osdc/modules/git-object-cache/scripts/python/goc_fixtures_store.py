@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from goc_state import atomic_write
 from goc_visibility import VisibilityRecord, VisibilityStore, decode_record, encode_record
 
-if TYPE_CHECKING:
+if TYPE_CHECKING:  # pragma: no cover (imports for annotations only)
     from pathlib import Path
 
     from goc_metrics import Metrics
