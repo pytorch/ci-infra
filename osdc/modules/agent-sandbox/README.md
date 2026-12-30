@@ -660,16 +660,22 @@ without them.
 
 A manual evaluation can pin selected files without changing the checkout under review.
 Set `allow_sha_override: true` on each eligible `sandbox.trusted_files` entry (default
-false). Only manifests with `workflow_dispatch` as their sole trigger may opt in.
+false). Overrides require a pinned manifest with `workflow_dispatch` as its sole trigger.
 Pass `trusted_files_sha` to the action or `/run` as a full lowercase commit SHA in the
 selected repository. Omit it to keep all files on the default branch. A supplied SHA
 requires an opted-in entry; all other files and `~/trusted` stay on the default branch.
 The task returns `trusted_files_sha` separately from the default branch `trusted_sha`.
 Deploy the dispatcher and agent before enabling this input.
 
-**The calling workflow must validate provenance.** Trust only revisions selected by
-repository writers, never a reviewed PR's input. A reachable SHA can belong to a fork.
-The dispatcher checks format and manifest permission, not branch membership.
+Each task checks `git ls-remote --heads` against the authorized repository before
+installation. A tag (including CIFlow), pull ref or historical commit alone cannot
+authorize a SHA. If no branch still points to it, replan. The installer never follows
+a moving branch or substitutes the default branch. A failed listing or more than 8 MiB
+of branch data fails the task.
+
+**Trust boundary:** only opt in where upstream branch writers and automation are
+trusted. A branch check does not identify a human or rule out bots mirroring fork code.
+Keep untrusted caller refs out of the delegation and never take the SHA from PR content.
 
 `sandbox.trusted_checkout: true` checks the **whole** default branch out at
 `~/trusted` (`/home/sandbox/trusted`), for an agent that

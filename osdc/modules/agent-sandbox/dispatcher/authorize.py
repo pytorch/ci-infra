@@ -255,6 +255,10 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     files_sha = request.get("trusted_files_sha", "")
     if not isinstance(files_sha, str) or (files_sha and not _SHA_RE.fullmatch(files_sha)):
         raise Denied("trusted_files_sha must be a full lowercase commit SHA")
+    if files_sha and not sha:
+        # Only _pinned sets the authenticated workflow commit. A static manifest
+        # does not delegate trust to writers of the calling repository.
+        raise Denied("trusted_files_sha requires a pinned manifest")
     if files_sha and not any(f.allow_sha_override for f in manifest.trusted_files):
         raise Denied("manifest does not allow trusted_files_sha")
     harness_args = tuple(request.get("harness_args", ()))

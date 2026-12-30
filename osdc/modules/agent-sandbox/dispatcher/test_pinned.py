@@ -104,6 +104,17 @@ def with_pinned(**changes):
     return Repo({("pytorch/ciforge", SHA, ".github/agent-sandbox/pr-review-eval.yaml"): document})
 
 
+def test_pinned_file_override_is_independent_of_the_workflow_and_target():
+    candidate = "b" * 40
+    with pytest.raises(Denied, match="does not allow trusted_files_sha"):
+        run(trusted_files_sha=candidate)
+    files = [{"path": "skill", "to": "skill", "allow_sha_override": True}]
+    repo = with_pinned(sandbox={**PINNED["sandbox"], "trusted_files": files})
+    pinned._CACHE.clear()
+    grant = run(repo, ref="c" * 40, trusted_files_sha=candidate)
+    assert (grant.manifest_sha, grant.ref, grant.trusted_files_sha) == (SHA, "c" * 40, candidate)
+
+
 # --- the delegating schema -------------------------------------------------------------
 
 

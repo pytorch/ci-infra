@@ -106,6 +106,30 @@ class TestTrustedFiles:
         installed, _ = sandbox.install_trusted_files("org/repo", str(dest), entries, str(home))
         return installed, dest, home
 
+    def test_only_a_current_branch_tip_authorizes_the_commit(self, origin, tmp_path, monkeypatch):
+        git = ["git", "-C", str(origin)]
+        sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        for ref in ("refs/tags/ciflow/trunk/123", "refs/pull/123/head"):
+            subprocess.run([*git, "update-ref", ref, sha], check=True)
+        dest, home = tmp_path / "checkout", tmp_path / "home"
+        sandbox.clone_repo("org/repo", "pr", str(dest))
+        entries = [{"path": "tool.txt", "to": "tool", "sha": sha}]
+
+        def install():
+            sandbox.install_trusted_files("org/repo", str(dest), entries, str(home))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sandbox, "MAX_HEADS_BYTES", 1)
+            with pytest.raises(ValueError, match="listing too large"):
+                install()
+        _commit(origin, "tool.txt", "moved")
+        with pytest.raises(ValueError, match="current upstream branch head"):
+            install()
+        assert not home.exists()
+        subprocess.run([*git, "branch", "candidate", sha], check=True)
+        install()
+        assert (home / "tool").read_text() == "tool\n"
+
     def test_only_selected_files_use_the_candidate(self, origin, tmp_path):
         skill = ".agents/skills/pr-review/SKILL.md"
         subprocess.run(["git", "-C", str(origin), "checkout", "-qb", "candidate"], check=True)
