@@ -1,9 +1,9 @@
 """Smoke tests for the actions-cache module.
 
 Validates the deployed state: namespace, IRSA-annotated fetcher ServiceAccount, the sync
-script ConfigMap in arc-runners, the digest-pinned fetcher Deployment, its Service and
+scripts ConfigMap in arc-runners, the digest-pinned fetcher Deployment, its Service and
 NetworkPolicy, that the fetcher has published a verified archive of every configured
-repo, and that the runner pods of every AutoscalingRunnerSet carry the cache wiring.
+entry, and that the runner pods of every AutoscalingRunnerSet carry the cache wiring.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 import pytest
+from fetcher_specs import BRANCH, PIN, RELEASES, SHA_RE, EntrySpec, newest_releases
 from helpers import assert_deployment_ready, filter_deployments, filter_services, run_kubectl
 
 pytestmark = [pytest.mark.live]
@@ -27,7 +28,6 @@ SYNC_CONFIGMAP = "actions-cache-sync-script"
 MODULE_LABEL = ("osdc.io/module", "actions-cache")
 PORT = 8080
 IMAGE_RE = re.compile(r"^harbor:30002/osdc/actions-cache-fetcher:[0-9a-f]{12}@sha256:[0-9a-f]{64}$")
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 INIT_CONTAINER = "actions-cache-sync"
@@ -73,11 +73,12 @@ class TestActionsCacheServiceAccount:
 
 
 class TestActionsCacheSyncConfigMap:
-    def test_sync_script_configmap(self) -> None:
+    def test_sync_scripts_configmap(self) -> None:
         cm = run_kubectl(["get", "configmap", SYNC_CONFIGMAP], namespace=RUNNER_NAMESPACE)
-        assert cm.get("data", {}).get("sync.py", "").strip(), (
-            f"ConfigMap {RUNNER_NAMESPACE}/{SYNC_CONFIGMAP} has no sync.py — re-run deploy-module actions-cache."
-        )
+        for script in ("sync.py", "fetcher_specs.py"):
+            assert cm.get("data", {}).get(script, "").strip(), (
+                f"ConfigMap {RUNNER_NAMESPACE}/{SYNC_CONFIGMAP} has no {script} — re-run deploy-module actions-cache."
+            )
         labels = cm["metadata"].get("labels", {})
         assert labels.get(MODULE_LABEL[0]) == MODULE_LABEL[1], (
             f"{SYNC_CONFIGMAP} must carry {MODULE_LABEL[0]}={MODULE_LABEL[1]} so remove-module deletes it."
@@ -155,12 +156,29 @@ def _probe(pod: str) -> dict:
     return json.loads(out)
 
 
-def _check_repo(name: str, entry: dict, bucket: str, region: str) -> None:
-    key = name.replace("/", "_")
-    assert entry.get("repo") == name
+def _published_specs(entry: EntrySpec, state: dict) -> list[EntrySpec]:
+    """What `/v1/state` must hold for *entry*: itself, or the release branches its glob selects."""
+    if entry.kind != RELEASES:
+        return [entry]
+    branches = [e.get("branch") or "" for e in state.values() if e.get("repo") == entry.repo]
+    releases = newest_releases(branches, entry.limit)
+    assert releases, f"{entry.id}: no release branch in /v1/state (has {sorted(state)})"
+    return [EntrySpec(entry.repo, BRANCH, branch=branch) for branch in releases]
+
+
+def _check_entry(spec: EntrySpec, state: dict, bucket: str, region: str) -> None:
+    name, key = spec.id, spec.repo_key
+    assert name in state, f"{name} missing from /v1/state (has {sorted(state)})"
+    entry = state[name]
+    assert entry.get("id") == name
+    assert entry.get("kind") == spec.kind
+    assert entry.get("repo") == spec.repo
     assert entry.get("repo_key") == key
-    assert SHA_RE.match(entry.get("sha") or ""), f"{name}: sha {entry.get('sha')!r} is not 40 hex"
-    assert SHA_RE.match(entry.get("published_sha") or ""), f"{name}: published_sha is not 40 hex"
+    assert entry.get("branch") == (spec.branch or None)
+    assert SHA_RE.fullmatch(entry.get("sha") or ""), f"{name}: sha {entry.get('sha')!r} is not 40 hex"
+    assert SHA_RE.fullmatch(entry.get("published_sha") or ""), f"{name}: published_sha is not 40 hex"
+    if spec.kind == PIN:
+        assert entry["sha"] == spec.sha, f"{name}: sha {entry['sha']} is not the pinned one"
     assert SHA256_RE.match(entry.get("sha256") or ""), f"{name}: sha256 is not 64 hex"
     assert entry.get("ready") is True, (
         f"{name}: not ready (sha {entry.get('sha')}, published {entry.get('published_sha')})"
@@ -176,10 +194,10 @@ def _check_repo(name: str, entry: dict, bucket: str, region: str) -> None:
 
 
 class TestActionsCacheFetcherState:
-    def test_every_repo_has_a_verified_archive(
-        self, actions_cache_bucket: str, actions_cache_region: str, actions_cache_repos: list[str]
+    def test_every_entry_has_a_verified_archive(
+        self, actions_cache_bucket: str, actions_cache_region: str, actions_cache_entries: tuple[EntrySpec, ...]
     ) -> None:
-        """Poll the fetcher's own endpoints until each configured repo's main is published."""
+        """Poll the fetcher's own endpoints until each configured entry is published, and nothing else."""
         pod = _fetcher_pod()
         deadline = time.monotonic() + STATE_TIMEOUT_SECONDS
         while True:
@@ -191,10 +209,11 @@ class TestActionsCacheFetcherState:
                 state = json.loads(result["/v1/state"][1])
                 assert state.get("bucket") == actions_cache_bucket
                 assert state.get("region") == actions_cache_region
-                repos = state.get("repos", {})
-                for name in actions_cache_repos:
-                    assert name in repos, f"{name} missing from /v1/state (has {sorted(repos)})"
-                    _check_repo(name, repos[name], actions_cache_bucket, actions_cache_region)
+                entries = state.get("entries", {})
+                specs = {spec for entry in actions_cache_entries for spec in _published_specs(entry, entries)}
+                for spec in specs:
+                    _check_entry(spec, entries, actions_cache_bucket, actions_cache_region)
+                assert entries.keys() == {spec.id for spec in specs}, "/v1/state holds entries nothing selects"
                 return
             except AssertionError:
                 if time.monotonic() >= deadline:

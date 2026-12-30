@@ -1,102 +1,62 @@
 #!/usr/bin/env python3
-"""actions-cache fetcher: keeps an S3 copy of each configured repo's branch-tip archive.
+"""actions-cache fetcher: keeps an S3 copy of the archive of every configured commit.
 
-Per repo, a poll thread watches the branch with `git ls-remote` and a worker thread
-publishes the newest SHA: a shallow fetch into a bare mirror, `git archive | pigz`,
-validation, then an upload to `<repo_key>/<sha>.tar.gz` with the archive's SHA-256 as
-metadata. Runner pods read the state over HTTP (fetcher_http.py) and download through
-presigned URLs, so the archive SHA-256 they verify always comes from the object in S3.
+ACTIONS_CACHE_REPOS names the commits: branch tips, the newest release branches' tips and
+pinned SHAs (fetcher_specs.py). Per repo, a poll thread watches the branches with one
+`git ls-remote` and a worker thread publishes what S3 lacks: a shallow fetch into a bare
+mirror, `git archive | pigz`, validation, then an upload to `<repo_key>/<sha>.tar.gz` with
+the archive's SHA-256 as metadata. Runner pods read the state over HTTP (fetcher_http.py)
+and download through presigned URLs, so the archive SHA-256 they verify always comes from
+the object in S3.
 """
 
 from __future__ import annotations
 
-import datetime
 import itertools
 import logging
-import os
-import re
 import signal
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
-from pathlib import Path
 
 import fetcher_http
+from fetcher_http import Config, load_config
+from fetcher_specs import RepoSpec, branch_id, group_by_repo, newest_releases, pin_id
 from fetcher_storage import (
+    ARCHIVE_TIMEOUT_S,
+    GC_TIMEOUT_S,
+    HEADS,
     LS_REMOTE_TIMEOUT_S,
+    PIN_FETCH_TIMEOUT_S,
+    PIN_REFS,
     GitError,
     Mirror,
-    Repo,
     Store,
+    TargetState,
+    archive_key,
     file_sha256,
     ls_remote,
     make_s3_client,
-    parse_repos,
+    prune,
 )
 
 log = logging.getLogger("fetcher")
 
-BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
-REGION_RE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
 REFRESH_MIN_INTERVAL_S = 30.0
 REFRESH_WAIT_S = LS_REMOTE_TIMEOUT_S + 5
 VERIFY_INTERVAL_S = 60
 GC_INTERVAL_S = 24 * 3600
 PRUNE_INTERVAL_S = 900
-KEEP_NEWEST = 3
 GIT_FAILURES_BEFORE_RESET = 3
 HEALTHY_POLL_AGE_S = 600
-
-
-@dataclass(frozen=True)
-class Config:
-    repos: tuple[Repo, ...]
-    bucket: str
-    region: str
-    poll_interval: int
-    retention_hours: int
-    data_dir: Path
-    port: int
-
-
-def _int_env(env, name: str, default: int, low: int, high: int) -> int:
-    raw = env.get(name, "") or str(default)
-    if not raw.isdigit() or not low <= int(raw) <= high:
-        raise ValueError(f"{name}={raw!r}: want an integer from {low} to {high}")
-    return int(raw)
-
-
-def load_config(env=os.environ) -> Config:
-    """The fetcher's config from its environment. Raises ValueError on anything missing or malformed."""
-    bucket = env.get("ACTIONS_CACHE_BUCKET", "")
-    if not BUCKET_RE.fullmatch(bucket) or ".." in bucket:
-        raise ValueError(f"ACTIONS_CACHE_BUCKET={bucket!r} is not an S3 bucket name")
-    region = env.get("AWS_REGION") or env.get("AWS_DEFAULT_REGION") or ""
-    if not REGION_RE.fullmatch(region):
-        raise ValueError(f"AWS_REGION={region!r} is not an AWS region")
-    data_dir = env.get("DATA_DIR") or "/data"
-    if not data_dir.startswith("/"):
-        raise ValueError(f"DATA_DIR={data_dir!r} must be an absolute path")
-    return Config(
-        repos=tuple(parse_repos(env.get("ACTIONS_CACHE_REPOS", ""))),
-        bucket=bucket,
-        region=region,
-        poll_interval=_int_env(env, "POLL_INTERVAL_SECONDS", 30, 1, 3600),
-        retention_hours=_int_env(env, "RETENTION_HOURS", 24, 1, 24 * 365),
-        data_dir=Path(data_dir),
-        port=_int_env(env, "PORT", 8080, 1, 65535),
-    )
-
-
-def _utcnow() -> str:
-    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+# The longest step of a repo without branches, plus 600 s for its S3 calls, checksums and local git commands.
+HEALTHY_STEP_AGE_S = GC_TIMEOUT_S + PIN_FETCH_TIMEOUT_S + ARCHIVE_TIMEOUT_S + 600
 
 
 class RepoWorker:
     def __init__(
-        self, repo: Repo, cfg: Config, store: Store, mirror: Mirror, runner=subprocess.run, clock=time.monotonic
+        self, repo: RepoSpec, cfg: Config, store: Store, mirror: Mirror, runner=subprocess.run, clock=time.monotonic
     ):
         self.repo = repo
         self.cfg = cfg
@@ -107,13 +67,13 @@ class RepoWorker:
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self._seq = itertools.count(1)
-        self.applied_seq = 0
-        self.sha: str | None = None
-        self.published_sha: str | None = None
-        self.sha256: str | None = None
-        self.size_bytes: int | None = None
-        self.updated_at: str | None = None
+        self.pins = {pin_id(repo.full, sha): TargetState(repo, sha=sha) for sha in repo.pins}
+        # In the order they get published: explicit branches, release branches from the newest on, pins.
+        self.targets = {branch_id(repo.full, b): TargetState(repo, b) for b in repo.branches} | self.pins
+        # Whether `targets` holds the release branches, which only ls-remote can tell.
+        self.reconciled = not repo.polled
         self.last_poll_attempt: float | None = None
+        self.last_step: float | None = None
         self.git_failures = 0
         self.refresh_cond = threading.Condition()
         self.refreshing = False
@@ -124,30 +84,38 @@ class RepoWorker:
         self.threads: list[threading.Thread] = []
 
     def key(self, sha: str) -> str:
-        return f"{self.repo.key}/{sha}.tar.gz"
+        return archive_key(self.repo, sha)
 
     def next_seq(self) -> int:
         with self.lock:
             return next(self._seq)
 
-    def observe(self, sha: str, seq: int) -> None:
-        """Apply a branch-tip observation that started at `seq`, unless a later-started one is already applied."""
+    def observe(self, target: TargetState, sha: str, seq: int) -> None:
         with self.lock:
-            if seq <= self.applied_seq:
-                return
-            self.applied_seq = seq
-            changed = sha != self.sha
-            if changed:
-                self.sha = sha
-                self.updated_at = _utcnow()
+            changed = target.observe(sha, seq)
         if changed:
-            log.info("%s: %s is now %s", self.repo.full, self.repo.branch, sha)
+            self.wake.set()
+
+    def reconcile(self, tips: dict[str, str], seq: int) -> None:
+        """Apply an ls-remote answer: follow the newest release branches, forget older ones, move every tip."""
+        followed = dict.fromkeys([*self.repo.branches, *newest_releases(tips, self.repo.release_limit)])
+        with self.lock:
+            targets = {}
+            for branch in followed:
+                id_ = branch_id(self.repo.full, branch)
+                targets[id_] = self.targets.get(id_) or TargetState(self.repo, branch)
+            for id_ in self.targets.keys() - targets.keys() - self.pins.keys():
+                log.info("%s is no longer among the newest release branches", id_)
+            self.targets = targets | self.pins
+            changed = [targets[branch_id(self.repo.full, b)].observe(tips[b], seq) for b in followed if b in tips]
+            self.reconciled = True
+        if any(changed):
             self.wake.set()
 
     def _ls_remote(self) -> None:
         seq = self.next_seq()
         try:
-            self.observe(ls_remote(self.repo, self.runner), seq)
+            self.reconcile(ls_remote(self.repo, self.runner), seq)
         except Exception:
             log.exception("%s: ls-remote failed", self.repo.full)
         finally:
@@ -155,13 +123,15 @@ class RepoWorker:
                 self.last_ls_remote_done = self.clock()
 
     def needs_refresh(self) -> bool:
-        """False while the last ls-remote finished under REFRESH_MIN_INTERVAL_S ago."""
+        """False for pins alone, and while the last ls-remote finished under REFRESH_MIN_INTERVAL_S ago."""
+        if not self.repo.polled:
+            return False
         with self.refresh_cond:
             done = self.last_ls_remote_done
             return done is None or self.clock() - done >= REFRESH_MIN_INTERVAL_S
 
     def refresh(self) -> None:
-        """Refresh `sha` with ls-remote, sharing a call in flight; a no-op until needs_refresh()."""
+        """Refresh the branch tips with ls-remote, sharing a call in flight; a no-op until needs_refresh()."""
         with self.refresh_cond:
             if not self.needs_refresh():
                 return
@@ -191,25 +161,45 @@ class RepoWorker:
                 if self.step():
                     continue
             except Exception:
-                log.exception("%s: publish step failed", self.repo.full)
+                log.exception("%s: work step failed", self.repo.full)
                 stop.wait(self.cfg.poll_interval)
                 continue
             self.wake.wait(self.cfg.poll_interval)
 
     def step(self) -> bool:
-        """One unit of work. True when it changed something and should run again at once."""
-        with self.lock:
-            target, published = self.sha, self.published_sha
-        if target is not None and target != published:
-            return self.publish(target)
-        now = self.clock()
-        if published is not None and now >= self.next_verify:
+        """The checks that are due, then at most one publish attempt. True when it should run again at once."""
+        now = self.last_step = self.clock()
+        if now >= self.next_verify:
             self.next_verify = now + VERIFY_INTERVAL_S
-            return self.verify(published)
-        if now >= self.next_gc:
+            if self.verify_all():
+                return True
+        if self.reconciled and now >= self.next_gc:
             self.next_gc = now + GC_INTERVAL_S
-            self._mirror_op(self.mirror.gc)
-        return False
+            self._mirror_op(self.mirror.gc, self.active_refs())
+        return self.publish_next()
+
+    def publish_next(self) -> bool:
+        now = self.clock()
+        with self.lock:
+            # The longest-waiting retry comes first, so targets that keep failing slowly cannot starve the rest.
+            target = min(
+                (t for t in self.targets.values() if t.sha != t.published_sha and now >= t.next_retry_at),
+                key=lambda t: t.next_retry_at,
+                default=None,
+            )
+            sha = target.sha if target else None
+        if target is None:
+            return False
+        try:
+            return self.publish(target, sha)
+        except Exception:
+            log.exception("%s: publishing %s of %s failed", self.repo.full, sha, target.branch or "a pin")
+            self._retry_later(target)
+            return True
+
+    def _retry_later(self, target: TargetState) -> None:
+        with self.lock:
+            target.next_retry_at = self.clock() + self.cfg.poll_interval
 
     def _mirror_op(self, fn, *args):
         try:
@@ -224,27 +214,40 @@ class RepoWorker:
         self.git_failures = 0
         return result
 
-    def _fast_path(self, sha: str) -> bool:
+    def _fetch(self, target: TargetState, sha: str) -> str:
+        """Bring the target's commit into the mirror and return its SHA, which for a branch may be newer than `sha`."""
+        if target.branch is None:
+            if self.repo.polled:
+                # Uncounted: a pin GitHub does not have must not cost the branches their mirror again and again.
+                return self.mirror.fetch_pin(sha)
+            return self._mirror_op(self.mirror.fetch_pin, sha)
+        seq = self.next_seq()
+        fetched = self._mirror_op(self.mirror.fetch_branch, target.branch)
+        self.observe(target, fetched, seq)
+        return fetched
+
+    def _fast_path(self, target: TargetState, sha: str) -> bool:
         head = self.store.head(self.key(sha))
         if head is None:
             return False
         log.info("%s: s3 already holds %s", self.repo.full, self.key(sha))
-        self.mark_published(sha, *head)
+        self.mark_published(target, sha, *head)
         return True
 
-    def publish(self, target: str) -> bool:
-        """Publish the branch tip; True when what got published is `target`."""
-        if self._fast_path(target):
+    def publish(self, target: TargetState, sha: str) -> bool:
+        """Publish the target's commit. False when it moved on from `sha`, which also sets `wake`."""
+        if self._fast_path(target, sha):
             return True
-        seq = self.next_seq()
-        fetched = self._mirror_op(self.mirror.fetch)
-        self.observe(fetched, seq)
+        fetched = self._fetch(target, sha)
         with self.lock:
-            newest = self.sha
+            newest = target.sha
         if newest != fetched:
-            log.info("%s: fetched %s, but %s is already at %s", self.repo.full, fetched, self.repo.branch, newest)
-            return False
-        if fetched != target and self._fast_path(fetched):
+            log.info("%s: fetched %s, but %s is already at %s", self.repo.full, fetched, target.branch, newest)
+            if newest != sha:
+                return False
+            self._retry_later(target)
+            return True
+        if fetched != sha and self._fast_path(target, fetched):
             return False
         key = self.key(fetched)
         tmp = self._mirror_op(self.mirror.build_archive, fetched)
@@ -257,82 +260,75 @@ class RepoWorker:
         if head is None:
             raise RuntimeError(f"s3://{self.store.bucket}/{key} has no archive-sha256 after upload")
         log.info("%s: uploaded %s (%d bytes, sha256 %s, built %s)", self.repo.full, key, head[1], head[0], digest)
-        self.mark_published(fetched, *head)
-        return fetched == target
+        self.mark_published(target, fetched, *head)
+        return fetched == sha
 
-    def mark_published(self, sha: str, digest: str, size: int) -> None:
+    def mark_published(self, target: TargetState, sha: str, digest: str, size: int) -> None:
         with self.lock:
-            self.published_sha, self.sha256, self.size_bytes = sha, digest, size
-            self.updated_at = _utcnow()
-        self.next_verify = self.clock() + VERIFY_INTERVAL_S
+            target.record(sha, digest, size)
+            target.next_retry_at = 0.0
 
-    def verify(self, published: str) -> bool:
+    def verify_all(self) -> bool:
+        """Verify every published target. True when one must be published again."""
+        with self.lock:
+            published = [(t, t.published_sha) for t in self.targets.values() if t.published_sha]
+        gone = False
+        for target, sha in published:
+            try:
+                gone |= self.verify(target, sha)
+            except Exception:
+                log.exception("%s: verifying %s failed", self.repo.full, self.key(sha))
+        return gone
+
+    def verify(self, target: TargetState, published: str) -> bool:
         """Reconcile with the object in S3. True when it is gone and must be published again."""
         head = self.store.head(self.key(published))
         if head is not None:
             with self.lock:
-                drifted = self.published_sha == published and (self.sha256, self.size_bytes) != head
+                drifted = target.published_sha == published and (target.sha256, target.size_bytes) != head
                 if drifted:
-                    self.sha256, self.size_bytes = head
-                    self.updated_at = _utcnow()
+                    target.record(published, *head)
             if drifted:
                 log.warning("%s: %s changed in s3, now sha256 %s (%d bytes)", self.repo.full, published, *head)
             return False
         log.warning("%s: %s is gone from s3, publishing again", self.repo.full, self.key(published))
         with self.lock:
-            if self.published_sha == published:
-                self.published_sha = self.sha256 = self.size_bytes = None
-                self.updated_at = _utcnow()
+            if target.published_sha == published:
+                target.record(None, None, None)
         return True
 
     def active_keys(self) -> set[str]:
         with self.lock:
-            return {self.key(sha) for sha in (self.sha, self.published_sha) if sha}
+            return {self.key(sha) for t in self.targets.values() for sha in (t.sha, t.published_sha) if sha}
 
-    def snapshot(self) -> dict:
+    def published_keys(self) -> set[str]:
         with self.lock:
-            published = self.published_sha
-            return {
-                "repo": self.repo.full,
-                "repo_key": self.repo.key,
-                "branch": self.repo.branch,
-                "sha": self.sha,
-                "published_sha": published,
-                "ready": self.sha is not None and published == self.sha,
-                "sha256": self.sha256,
-                "size_bytes": self.size_bytes,
-                "s3_key": self.key(published) if published else None,
-                "url": None,
-                "updated_at": self.updated_at,
-            }
+            return {self.key(t.published_sha) for t in self.targets.values() if t.published_sha}
+
+    def active_refs(self) -> set[str]:
+        with self.lock:
+            return {HEADS + t.branch if t.branch else PIN_REFS + t.sha for t in self.targets.values()}
+
+    def snapshots(self) -> list[dict]:
+        with self.lock:
+            return [target.snapshot() for target in self.targets.values()]
 
     def healthy(self) -> bool:
-        last = self.last_poll_attempt
+        if self.repo.polled:
+            last, limit = self.last_poll_attempt, HEALTHY_POLL_AGE_S
+        else:
+            last, limit = self.last_step, HEALTHY_STEP_AGE_S
         alive = bool(self.threads) and all(t.is_alive() for t in self.threads)
-        return alive and last is not None and self.clock() - last < HEALTHY_POLL_AGE_S
+        return alive and last is not None and self.clock() - last < limit
 
     def start(self, stop: threading.Event) -> None:
+        loops = {"work": self.work_loop} | ({"poll": self.poll_loop} if self.repo.polled else {})
         self.threads = [
-            threading.Thread(target=self.poll_loop, args=(stop,), name=f"poll-{self.repo.key}", daemon=True),
-            threading.Thread(target=self.work_loop, args=(stop,), name=f"work-{self.repo.key}", daemon=True),
+            threading.Thread(target=loop, args=(stop,), name=f"{name}-{self.repo.key}", daemon=True)
+            for name, loop in loops.items()
         ]
         for thread in self.threads:
             thread.start()
-
-
-def prune(store: Store, workers: list[RepoWorker], retention_hours: int, now=time.time) -> None:
-    """Delete archives older than the retention, keeping each repo's newest few and its active ones."""
-    cutoff = now() - retention_hours * 3600
-    for worker in workers:
-        try:
-            objects = sorted(store.list(f"{worker.repo.key}/"), key=lambda obj: obj[1], reverse=True)
-            keep = {key for key, _ in objects[:KEEP_NEWEST]} | worker.active_keys()
-            for key, modified in objects:
-                if key not in keep and modified.timestamp() < cutoff:
-                    store.delete(key)
-                    log.info("pruned s3://%s/%s", store.bucket, key)
-        except Exception:
-            log.exception("%s: prune failed", worker.repo.full)
 
 
 def prune_loop(store: Store, workers: list[RepoWorker], retention_hours: int, stop: threading.Event) -> None:
@@ -347,7 +343,8 @@ def serve(cfg: Config, store: Store, stop: threading.Event, host="::", runner=su
         sub.mkdir(parents=True, exist_ok=True)
     for stale in tmp_dir.glob("*.tmp"):
         stale.unlink(missing_ok=True)
-    workers = [RepoWorker(r, cfg, store, Mirror(r, cfg.data_dir, runner, popen), runner) for r in cfg.repos]
+    repos = group_by_repo(cfg.entries)
+    workers = [RepoWorker(r, cfg, store, Mirror(r, cfg.data_dir, runner, popen), runner) for r in repos]
     server = fetcher_http.StateServer((host, cfg.port), workers, store, cfg.bucket, cfg.region)
     for worker in workers:
         worker.start(stop)
@@ -365,7 +362,7 @@ def serve(cfg: Config, store: Store, stop: threading.Event, host="::", runner=su
         server.server_address[1],
         cfg.bucket,
         cfg.region,
-        ", ".join(f"{r.full}:{r.branch}" for r in cfg.repos),
+        ", ".join(entry.id for entry in cfg.entries),
     )
     stop.wait()
     log.info("stopping")

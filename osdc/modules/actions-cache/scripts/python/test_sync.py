@@ -5,8 +5,12 @@ import email.message
 import hashlib
 import json
 import logging
+import shutil
+import subprocess
+import sys
 import urllib.error
 
+import fetcher_specs
 import pytest
 import sync
 
@@ -15,9 +19,12 @@ BUCKET = "pytorch-actions-cache-test"
 REGION = "us-east-1"
 HOST = f"{BUCKET}.s3.{REGION}.amazonaws.com"
 REPO = "pytorch/pytorch"
+MAIN = "pytorch/pytorch:main"
+TEST_INFRA_MAIN = "pytorch/test-infra:main"
 KEY = "pytorch_pytorch"
 SHA = "a" * 40
 SHA2 = "b" * 40
+SPEC = fetcher_specs.parse_entry(MAIN)
 DATA = b"archive-bytes-" * 1000
 
 
@@ -89,9 +96,10 @@ class FakeNet:
         self.calls.append((url, timeout))
         if url.startswith(FETCHER):
             item = self._next(self.states)
+            item = item() if callable(item) else item
             if isinstance(item, FakeResponse):
                 return item
-            return FakeResponse(json.dumps({"bucket": BUCKET, "region": REGION, "repos": item}).encode())
+            return FakeResponse(json.dumps({"bucket": BUCKET, "region": REGION, "entries": item}).encode())
         item = self._next(self.archives)
         return item() if callable(item) else item
 
@@ -121,10 +129,10 @@ def entry(sha=SHA, published=None, body=DATA, repo=REPO, **overrides):
     return raw
 
 
-def make_cfg(tmp_path, repos=(REPO,), wait=110):
+def make_cfg(tmp_path, entries=(MAIN,), wait=110):
     return sync.Config(
         fetcher_url=FETCHER,
-        repos=tuple(repos),
+        entries=fetcher_specs.parse_entries(list(entries)),
         bucket=BUCKET,
         region=REGION,
         wait_timeout=wait,
@@ -177,7 +185,7 @@ VALID_ENV = {
 class TestLoadConfig:
     def test_defaults(self):
         cfg = sync.load_config(dict(VALID_ENV))
-        assert cfg.repos == ("pytorch/pytorch", "pytorch/test-infra")
+        assert [spec.id for spec in cfg.entries] == [MAIN, TEST_INFRA_MAIN]
         assert cfg.wait_timeout == 110
         assert str(cfg.cache_dir) == "/mnt/actions-cache"
         assert str(cfg.view_dir) == "/opt/actions-cache-view"
@@ -185,14 +193,19 @@ class TestLoadConfig:
     def test_custom_values(self):
         env = dict(
             VALID_ENV,
-            ACTIONS_CACHE_REPOS=" pytorch/pytorch , pytorch/pytorch:release/2.9,a-b/c.d_e",
+            ACTIONS_CACHE_REPOS=f" pytorch/pytorch , pytorch/pytorch:release/2.9,a-b/c.d_e@{SHA},a-b/c.d_e:release/*:2",
             ACTIONS_CACHE_WAIT_TIMEOUT="30",
             ACTIONS_CACHE_DIR="/tmp/c",
             ACTIONS_CACHE_VIEW_DIR="/tmp/v",
             ACTIONS_CACHE_REGION="us-gov-west-1",
         )
         cfg = sync.load_config(env)
-        assert cfg.repos == ("pytorch/pytorch", "a-b/c.d_e")
+        assert [spec.id for spec in cfg.entries] == [
+            MAIN,
+            "pytorch/pytorch:release/2.9",
+            f"a-b/c.d_e@{SHA}",
+            "a-b/c.d_e:release/*:2",
+        ]
         assert cfg.wait_timeout == 30
         assert str(cfg.cache_dir) == "/tmp/c"
         assert str(cfg.view_dir) == "/tmp/v"
@@ -223,6 +236,9 @@ class TestLoadConfig:
             ("ACTIONS_CACHE_REPOS", "py_torch/pytorch"),
             ("ACTIONS_CACHE_REPOS", "pytorch/pytorch:main;rm"),
             ("ACTIONS_CACHE_REPOS", "pytorch/py/torch"),
+            ("ACTIONS_CACHE_REPOS", "pytorch/pytorch@v4"),
+            ("ACTIONS_CACHE_REPOS", "pytorch/pytorch:release/*:0"),
+            ("ACTIONS_CACHE_REPOS", "pytorch/pytorch,pytorch/pytorch:main"),
             ("ACTIONS_CACHE_DIR", "relative/cache"),
             ("ACTIONS_CACHE_VIEW_DIR", "relative/view"),
         ],
@@ -259,7 +275,7 @@ class TestMain:
             ACTIONS_CACHE_VIEW_DIR=str(tmp_path / "v"),
         )
         monkeypatch.setattr(sync.os, "environ", env)
-        net.states = [{REPO: entry()}]
+        net.states = [{MAIN: entry()}]
         net.archives = [archive_response()]
         assert sync.main() == 0
         assert (tmp_path / "v" / KEY / f"{SHA}.tar.gz").read_bytes() == DATA
@@ -283,14 +299,28 @@ class TestFetchState:
         [
             (FakeResponse(b"{}", status=204), "HTTP 204"),
             (FakeResponse(b" " * (sync.MAX_STATE_BYTES + 1)), "too large"),
-            (FakeResponse(b"[]"), "no repos"),
-            (FakeResponse(b'{"repos": []}'), "no repos"),
+            (FakeResponse(b"[]"), "no entries and no repos"),
+            (FakeResponse(b"{}"), "no entries and no repos"),
+            (FakeResponse(b'{"repos": []}'), "no entries and no repos"),
+            (FakeResponse(b'{"entries": null, "repos": {}}'), "no entries and no repos"),
         ],
     )
     def test_bad_responses(self, cfg, net, response, message):
         net.states = [response]
         with pytest.raises(ValueError, match=message):
             sync.fetch_state(cfg, False, 1.0)
+
+    def test_entries_win_over_repos(self, cfg, net):
+        net.states = [FakeResponse(json.dumps({"repos": {REPO: entry(sha=SHA2)}, "entries": {MAIN: entry()}}).encode())]
+        assert sync.fetch_state(cfg, False, 1.0) == {MAIN: entry()}
+
+    def test_a_fetcher_without_entries_has_one_branch_per_repo(self, cfg, net):
+        release = entry(repo="pytorch/test-infra", branch="release/2.16")
+        repos = {REPO: entry(), "pytorch/test-infra": release, "a/b": None, "a/c": [], "a/d": {}}
+        net.states = [FakeResponse(json.dumps({"repos": repos}).encode())]
+        state = sync.fetch_state(cfg, False, 1.0)
+        assert state.pop("a/d:None") == {}
+        assert state == {MAIN: entry(), "pytorch/test-infra:release/2.16": release}
 
 
 class TestInitialState:
@@ -317,9 +347,9 @@ class TestInitialState:
                 raise TimeoutError("ls-remote is slow")
             return net(url, timeout)
 
-        net.states = [{REPO: entry()}]
+        net.states = [{MAIN: entry()}]
         monkeypatch.setattr(sync, "_urlopen", slow_refresh)
-        assert sync.initial_state(cfg, clock.now + 110) == {REPO: entry()}
+        assert sync.initial_state(cfg, clock.now + 110) == {MAIN: entry()}
         assert [(url.endswith("?refresh=1"), timeout) for url, timeout in net.calls] == [(True, 3.0), (False, 1.0)]
 
     def test_retries_stop_at_the_deadline(self, cfg, clock, monkeypatch):
@@ -332,14 +362,14 @@ class TestInitialState:
         assert clock.now - 1000.0 == pytest.approx(1.0)
 
     def test_retry_then_success(self, cfg, clock, net):
-        net.states = [urllib.error.URLError("refused"), {REPO: entry()}]
-        assert sync.initial_state(cfg, clock.now + 110) == {REPO: entry()}
+        net.states = [urllib.error.URLError("refused"), {MAIN: entry()}]
+        assert sync.initial_state(cfg, clock.now + 110) == {MAIN: entry()}
         assert clock.sleeps == [0.5]
 
 
 class TestParseEntry:
     def test_valid(self, cfg):
-        parsed = sync.parse_entry(cfg, REPO, entry())
+        parsed = sync.parse_entry(cfg, SPEC, entry())
         assert parsed == sync.Entry(KEY, SHA, hashlib.sha256(DATA).hexdigest(), len(DATA), entry()["url"])
 
     @pytest.mark.parametrize(
@@ -347,7 +377,7 @@ class TestParseEntry:
         [None, [], {}, entry(sha=None), entry(published_sha=None), entry(sha=SHA2, published=SHA)],
     )
     def test_not_ready(self, cfg, raw):
-        assert sync.parse_entry(cfg, REPO, raw) is None
+        assert sync.parse_entry(cfg, SPEC, raw) is None
 
     @pytest.mark.parametrize(
         "overrides",
@@ -383,7 +413,33 @@ class TestParseEntry:
     )
     def test_invalid(self, cfg, overrides):
         with pytest.raises(sync.ArchiveError):
-            sync.parse_entry(cfg, REPO, entry(**overrides))
+            sync.parse_entry(cfg, SPEC, entry(**overrides))
+
+
+class TestParsePin:
+    PIN = fetcher_specs.parse_entry(f"{REPO}@{SHA}")
+
+    def test_valid(self, cfg):
+        assert sync.parse_entry(cfg, self.PIN, entry(branch=None)).sha == SHA
+
+    def test_not_published(self, cfg):
+        assert sync.parse_entry(cfg, self.PIN, entry(published_sha=None)) is None
+
+    @pytest.mark.parametrize("raw", [entry(sha=SHA2), entry(sha=SHA, published=SHA2), entry(sha=SHA2, published=SHA)])
+    def test_another_commit_is_refused(self, cfg, raw):
+        with pytest.raises(sync.ArchiveError, match="not the pinned one"):
+            sync.parse_entry(cfg, self.PIN, raw)
+
+
+@pytest.mark.parametrize("fetcher_specs_source", [None, "def broken(:\n", "raise RuntimeError('boom')\n"])
+def test_an_unusable_fetcher_specs_exits_zero(tmp_path, fetcher_specs_source):
+    script = shutil.copy(sync.__file__, tmp_path / "sync.py")
+    if fetcher_specs_source is not None:
+        (tmp_path / "fetcher_specs.py").write_text(fetcher_specs_source)
+    done = subprocess.run([sys.executable, script], env={}, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0
+    assert "cannot import fetcher_specs" in done.stderr
+    assert "Traceback" in done.stderr
 
 
 def test_net_timeout_clamps(clock):

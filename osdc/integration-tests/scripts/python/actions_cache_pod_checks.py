@@ -20,7 +20,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "modules" / "arc-runners" / "scripts" / "python"))
 
 from actions_cache_overrides import DEFAULT_FETCHER_URL  # noqa: E402
-from actions_cache_sync_log import configured_repos, evaluate_single_download, evaluate_unreachable  # noqa: E402
+from actions_cache_sync_log import (  # noqa: E402
+    EntrySpec,
+    configured_entries,
+    evaluate_single_download,
+    evaluate_unreachable,
+    parse_sync_log,
+)
 from run import format_duration, run_cmd  # noqa: E402
 
 log = logging.getLogger("osdc-integration-test")
@@ -177,10 +183,10 @@ def _exit_problems(runs: list[dict]) -> list[str]:
     return [f"sync {i} exited {run['exit']}" for i, run in enumerate(runs) if run["exit"] != 0]
 
 
-def evaluate_unreachable_probe(runs: list[dict], repos: tuple[str, ...], seconds: float) -> tuple[bool, str]:
+def evaluate_unreachable_probe(runs: list[dict], entries: tuple[EntrySpec, ...], seconds: float) -> tuple[bool, str]:
     problems = _exit_problems(runs)
     for run in runs:
-        passed, reason = evaluate_unreachable(run["log"], repos)
+        passed, reason = evaluate_unreachable(run["log"], entries)
         if not passed:
             problems.append(reason)
         if run["links"]:
@@ -192,14 +198,13 @@ def evaluate_unreachable_probe(runs: list[dict], repos: tuple[str, ...], seconds
     return True, f"sync.py gave up on an unreachable fetcher in {seconds:.0f}s and linked nothing"
 
 
-def evaluate_cold_probe(runs: list[dict], repos: tuple[str, ...]) -> tuple[bool, str]:
+def evaluate_cold_probe(runs: list[dict], entries: tuple[EntrySpec, ...]) -> tuple[bool, str]:
     problems = _exit_problems(runs)
     for i, run in enumerate(runs):
-        for repo in repos:
-            sizes = [size for path, size in run["links"].items() if path.startswith(f"{repo.replace('/', '_')}/")]
-            if len(sizes) != 1 or sizes[0] <= 0:
-                problems.append(f"sync {i} has no readable archive linked for {repo}")
-    passed, reason = evaluate_single_download({f"sync {i}": run["log"] for i, run in enumerate(runs)}, repos)
+        for outcome in parse_sync_log(run["log"]):
+            if outcome.archive and run["links"].get(outcome.archive, 0) <= 0:
+                problems.append(f"sync {i} has no readable archive linked for {outcome.entry}")
+    passed, reason = evaluate_single_download({f"sync {i}": run["log"] for i, run in enumerate(runs)}, entries)
     if not passed:
         problems.append(reason)
     return (False, "; ".join(problems)) if problems else (True, reason)
@@ -219,13 +224,13 @@ class PodCheck(threading.Thread):
         *,
         fetcher_url: str,
         syncs: int,
-        evaluate: Callable[[list[dict], tuple[str, ...], float], tuple[bool, str]],
+        evaluate: Callable[[list[dict], tuple[EntrySpec, ...], float], tuple[bool, str]],
         run: Callable = run_cmd,
         wait: Callable[[float], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         super().__init__(name=name, daemon=True)
-        self._repos = configured_repos(settings.repos)
+        self._entries = configured_entries(settings.repos)
         self._pod_name = f"{name}-{run_id}"
         self._manifest = build_pod(settings, self._pod_name, run_id, fetcher_url, syncs)
         self._evaluate = evaluate
@@ -260,7 +265,7 @@ class PodCheck(threading.Thread):
                 raise PodCheckError(
                     f"probe exited {terminated.get('exitCode')} ({terminated.get('reason')}): {logs.strip()[-300:]}"
                 )
-            return self._evaluate(parse_probe(logs), self._repos, container_seconds(terminated))
+            return self._evaluate(parse_probe(logs), self._entries, container_seconds(terminated))
         finally:
             delete_pods(self._run, self._pod_name)
 
@@ -367,7 +372,7 @@ def start_pod_checks(settings: SyncSettings, run_id: str, run: Callable = run_cm
             run_id,
             fetcher_url=DEFAULT_FETCHER_URL,
             syncs=COLD_SYNCS,
-            evaluate=lambda runs, repos, _seconds: evaluate_cold_probe(runs, repos),
+            evaluate=lambda runs, entries, _seconds: evaluate_cold_probe(runs, entries),
             run=run,
         ),
     }

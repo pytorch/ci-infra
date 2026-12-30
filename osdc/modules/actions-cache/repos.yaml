@@ -1,0 +1,4 @@
+# The commits every cluster with the actions-cache holds, unless its actions_cache.repos in
+# clusters.yaml says otherwise. README.md, "Configuration", has the entry forms.
+- pytorch/pytorch:main
+- pytorch/test-infra:main

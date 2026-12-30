@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Runs after the bucket + fetcher role (deploy-module phase 1, terraform) and the
 # namespace, ServiceAccount and NetworkPolicy (phase 2, kustomize). Builds the fetcher
-# image into Harbor when its content tag is new, renders the sync script ConfigMap the
+# image into Harbor when its content tag is new, renders the sync scripts ConfigMap the
 # arc-runners pods mount, annotates the fetcher ServiceAccount with its IRSA role and
 # rolls out the fetcher Deployment.
 
@@ -34,6 +34,7 @@ SERVICE_ACCOUNT="actions-cache-fetcher"
 SYNC_CONFIGMAP="actions-cache-sync-script"
 IMAGE_NAME="osdc/actions-cache-fetcher"
 SYNC_SCRIPT="$MODULE_DIR/scripts/python/sync.py"
+SPECS_SCRIPT="$MODULE_DIR/scripts/python/fetcher_specs.py"
 
 log() { echo "[actions-cache] $*"; }
 die() {
@@ -59,16 +60,19 @@ trap cleanup EXIT
 if ! kubectl get namespace "$RUNNER_NAMESPACE" >/dev/null 2>&1; then
   die "namespace $RUNNER_NAMESPACE not found: deploy arc first (just deploy-module $CLUSTER arc)."
 fi
-[[ -f "$SYNC_SCRIPT" ]] || die "missing $SYNC_SCRIPT"
+for script in "$SYNC_SCRIPT" "$SPECS_SCRIPT"; do
+  [[ -f "$script" ]] || die "missing $script"
+done
 
 # --- Read actions_cache config ---
-REPOS=$(uv run "$CFG" "$CLUSTER" actions_cache.repos "pytorch/pytorch:main,pytorch/test-infra:main")
+DEFAULT_REPOS=$(python3 "$SPECS_SCRIPT" --default-repos "$MODULE_DIR/repos.yaml")
+REPOS=$(uv run "$CFG" "$CLUSTER" actions_cache.repos "$DEFAULT_REPOS")
 POLL_INTERVAL_SECONDS=$(uv run "$CFG" "$CLUSTER" actions_cache.poll_interval_seconds "30")
 RETENTION_HOURS=$(uv run "$CFG" "$CLUSTER" actions_cache.retention_hours "24")
-# The values are sed-substituted into a quoted YAML string, so only owner/repo:branch
-# characters and plain integers get through.
-[[ "$REPOS" =~ ^[A-Za-z0-9._/:,-]+$ ]] \
-  || die "actions_cache.repos must be comma-separated owner/repo:branch, got '$REPOS'"
+# The values are sed-substituted into a quoted YAML string, so only the characters
+# of repo entries and plain integers get through.
+[[ "$REPOS" =~ ^[A-Za-z0-9._/:,@*-]+$ ]] \
+  || die "actions_cache.repos must list owner/repo:branch, owner/repo:release/*[:N] or owner/repo@<sha>, got '$REPOS'"
 [[ "$POLL_INTERVAL_SECONDS" =~ ^[1-9][0-9]*$ ]] \
   || die "actions_cache.poll_interval_seconds must be a positive integer, got '$POLL_INTERVAL_SECONDS'"
 [[ "$RETENTION_HOURS" =~ ^[1-9][0-9]*$ ]] \
@@ -168,10 +172,11 @@ PF_PID=""
 IMAGE="harbor:30002/${IMAGE_NAME}:${TAG}@${DIGEST}"
 log "Using ${IMAGE}"
 
-# --- Sync script ConfigMap (mounted by the arc-runners init container) ---
+# --- Sync scripts ConfigMap (mounted by the arc-runners init container) ---
 log "Applying ConfigMap ${SYNC_CONFIGMAP} in ${RUNNER_NAMESPACE}..."
 kubectl create configmap "$SYNC_CONFIGMAP" \
   --from-file="sync.py=$SYNC_SCRIPT" \
+  --from-file="fetcher_specs.py=$SPECS_SCRIPT" \
   -n "$RUNNER_NAMESPACE" --dry-run=client -o yaml \
   | kubectl label --local -f - osdc.io/module=actions-cache -o yaml \
   | kubectl_apply_if_changed -f -
@@ -203,7 +208,7 @@ sed -e "s|__IMAGE__|${IMAGE}|g" \
   | kubectl_apply_if_changed -f -
 
 # The first clone of a large repo, then its first archive, can take several minutes.
-log "Waiting for the fetcher to publish every repo's archive (up to 15 min)..."
+log "Waiting for the fetcher to publish every plain branch's archive (up to 15 min)..."
 if ! kubectl rollout status "deployment/${DEPLOYMENT}" -n "$NAMESPACE" --timeout=900s; then
   log "Fetcher not ready. Runners keep downloading actions from GitHub meanwhile. Check:"
   log "  kubectl get pods -n $NAMESPACE -l app.kubernetes.io/name=${DEPLOYMENT}"

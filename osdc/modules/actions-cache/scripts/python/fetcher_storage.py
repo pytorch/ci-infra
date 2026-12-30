@@ -1,7 +1,8 @@
-"""Storage of the actions-cache fetcher: repo config, the bare shallow mirror, archive builds and the S3 bucket."""
+"""Storage of the actions-cache fetcher: what each target holds, the mirror, archive builds and the S3 bucket."""
 
 from __future__ import annotations
 
+import datetime
 import gzip
 import hashlib
 import logging
@@ -16,19 +17,20 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+from fetcher_specs import BRANCH, PIN, RELEASE_GLOB, RELEASE_RE, SHA_RE, RepoSpec, branch_id, pin_id
+
 if TYPE_CHECKING:
-    import datetime
+    from collections.abc import Collection
 
 log = logging.getLogger("fetcher")
 
-SHA_RE = re.compile(r"[0-9a-f]{40}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
-NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}")
-BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+HEADS = "refs/heads/"
+PIN_REFS = "refs/actions-cache/pins/"
 
 LS_REMOTE_TIMEOUT_S = 30
 FETCH_TIMEOUT_S = 900
+PIN_FETCH_TIMEOUT_S = 120
 ARCHIVE_TIMEOUT_S = 600
 GC_TIMEOUT_S = 900
 LOCAL_TIMEOUT_S = 60
@@ -36,63 +38,71 @@ COMPRESS_CMD = ("pigz", "-1", "-n")
 CHUNK = 1 << 20
 PRESIGN_EXPIRY_S = 600
 MISSING_CODES = {"404", "NoSuchKey", "NotFound"}
+KEEP_NEWEST = 3
+# Under half of the bucket's 30-day expiry (terraform/main.tf), which counts from the last write.
+RENEW_AFTER_S = 14 * 24 * 3600
 
 
 class GitError(RuntimeError):
     """A git or compressor command failed, timed out, or returned something unexpected."""
 
 
-@dataclass(frozen=True)
-class Repo:
-    owner: str
-    name: str
-    branch: str
-
-    @property
-    def full(self) -> str:
-        return f"{self.owner}/{self.name}"
-
-    @property
-    def key(self) -> str:
-        return f"{self.owner}_{self.name}"
-
-    @property
-    def url(self) -> str:
-        return f"https://github.com/{self.owner}/{self.name}.git"
-
-    @property
-    def ref(self) -> str:
-        return f"refs/heads/{self.branch}"
-
-    def top_dir(self, sha: str) -> str:
-        return f"{self.owner}-{self.name}-{sha}"
+def _utcnow() -> str:
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def parse_repos(value: str) -> list[Repo]:
-    """`owner/repo:branch,...` into Repos. Raises ValueError on anything malformed or repeated."""
-    repos: list[Repo] = []
-    for entry in value.split(","):
-        entry = entry.strip()
-        full, sep, branch = entry.partition(":")
-        owner, slash, name = full.partition("/")
-        if (
-            not sep
-            or not slash
-            or not OWNER_RE.fullmatch(owner)
-            or not NAME_RE.fullmatch(name)
-            or name in {".", ".."}
-            or name.endswith(".git")
-            or len(branch) > 200
-            or not BRANCH_RE.fullmatch(branch)
-            or ".." in branch
-            or branch.endswith((".", ".lock"))
-        ):
-            raise ValueError(f"bad repo entry {entry!r}: want owner/repo:branch")
-        repo = Repo(owner, name, branch)
-        if any(r.key.lower() == repo.key.lower() for r in repos):
-            raise ValueError(f"repo {repo.full} is listed twice")
-        repos.append(repo)
-    return repos
+@dataclass(eq=False)
+class TargetState:
+    """One commit to keep in S3: the tip of `branch`, or a pin when that is None. Its worker's lock guards it."""
+
+    repo: RepoSpec
+    branch: str | None = None
+    sha: str | None = None
+    published_sha: str | None = None
+    sha256: str | None = None
+    size_bytes: int | None = None
+    updated_at: str | None = None
+    applied_seq: int = 0
+    next_retry_at: float = 0.0
+
+    def observe(self, sha: str, seq: int) -> bool:
+        """Apply a tip seen by a command that started at `seq`, unless a later-started one is already applied."""
+        if seq <= self.applied_seq:
+            return False
+        self.applied_seq = seq
+        if sha == self.sha:
+            return False
+        self.sha = sha
+        self.updated_at = _utcnow()
+        log.info("%s: %s is now %s", self.repo.full, self.branch, sha)
+        return True
+
+    def record(self, published_sha: str | None, sha256: str | None, size_bytes: int | None) -> None:
+        """What S3 holds for this target; all None when nothing."""
+        self.published_sha, self.sha256, self.size_bytes = published_sha, sha256, size_bytes
+        self.updated_at = _utcnow()
+
+    def snapshot(self) -> dict:
+        published = self.published_sha
+        return {
+            "id": branch_id(self.repo.full, self.branch) if self.branch else pin_id(self.repo.full, self.sha),
+            "kind": BRANCH if self.branch else PIN,
+            "repo": self.repo.full,
+            "repo_key": self.repo.key,
+            "branch": self.branch,
+            "sha": self.sha,
+            "published_sha": published,
+            "ready": self.sha is not None and published == self.sha,
+            "sha256": self.sha256,
+            "size_bytes": self.size_bytes,
+            "s3_key": archive_key(self.repo, published) if published else None,
+            "url": None,
+            "updated_at": self.updated_at,
+        }
+
+
+def archive_key(repo: RepoSpec, sha: str) -> str:
+    return f"{repo.key}/{sha}.tar.gz"
 
 
 def _env() -> dict[str, str]:
@@ -115,19 +125,28 @@ def _valid_sha(value: str, what: str) -> str:
     return value
 
 
-def ls_remote(repo: Repo, runner=subprocess.run) -> str:
-    out = run_git(["ls-remote", repo.url, repo.ref], LS_REMOTE_TIMEOUT_S, runner)
-    for line in out.splitlines():
+def ls_remote(repo: RepoSpec, runner=subprocess.run) -> dict[str, str]:
+    """The tip of each configured branch that exists and, with a release glob, of each release branch."""
+    refs = [HEADS + branch for branch in repo.branches]
+    if repo.release_limit:
+        refs.append(HEADS + RELEASE_GLOB)
+    tips = {}
+    for line in run_git(["ls-remote", repo.url, *refs], LS_REMOTE_TIMEOUT_S, runner).splitlines():
         sha, _, ref = line.partition("\t")
-        if ref == repo.ref:
-            return _valid_sha(sha, f"ls-remote {repo.full} {repo.ref}")
-    raise GitError(f"ls-remote {repo.full}: {repo.ref} not found")
+        branch = ref.removeprefix(HEADS)
+        # A pattern also matches refs that only end in it, such as refs/x/refs/heads/main.
+        if HEADS + branch == ref and (branch in repo.branches or RELEASE_RE.fullmatch(branch)):
+            tips[branch] = _valid_sha(sha, f"ls-remote {repo.full} {ref}")
+    for branch in repo.branches:
+        if branch not in tips:
+            log.error("%s: ls-remote found no branch %s", repo.full, branch)
+    return tips
 
 
 class Mirror:
-    """A bare repo holding the branch tip at depth 1."""
+    """A bare repo holding each fetched commit of one repo at depth 1, under a ref of its own."""
 
-    def __init__(self, repo: Repo, data_dir: Path, runner=subprocess.run, popen=subprocess.Popen):
+    def __init__(self, repo: RepoSpec, data_dir: Path, runner=subprocess.run, popen=subprocess.Popen):
         self.repo = repo
         self.path = data_dir / "mirrors" / f"{repo.key}.git"
         self.tmp_dir = data_dir / "tmp"
@@ -143,23 +162,56 @@ class Mirror:
         self.remove()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         run_git(["init", "--quiet", "--bare", str(self.path)], LOCAL_TIMEOUT_S, self.runner)
-        self._git(["remote", "add", "origin", self.repo.url], LOCAL_TIMEOUT_S)
+        # `git remote add` would also map every fetched branch to a refs/remotes ref.
+        self._git(["config", "remote.origin.url", self.repo.url], LOCAL_TIMEOUT_S)
 
     def remove(self) -> None:
         if self.path.exists():
             shutil.rmtree(self.path)
 
-    def fetch(self) -> str:
-        """Fetch the branch tip and return its SHA."""
-        self.ensure()
-        refspec = f"+{self.repo.ref}:{self.repo.ref}"
-        self._git(["fetch", "--quiet", "--depth", "1", "--no-tags", "--force", "origin", refspec], FETCH_TIMEOUT_S)
-        sha = self._git(["rev-parse", "--verify", self.repo.ref], LOCAL_TIMEOUT_S).strip()
-        return _valid_sha(sha, f"rev-parse {self.repo.full} {self.repo.ref}")
+    def _fetch(self, source: str, ref: str, timeout: float) -> None:
+        args = ["fetch", "--quiet", "--depth", "1", "--no-tags", "--force", "--refmap=", "origin", f"+{source}:{ref}"]
+        self._git(args, timeout)
 
-    def gc(self) -> None:
-        if (self.path / "config").is_file():
-            self._git(["gc", "--quiet", "--prune=now"], GC_TIMEOUT_S)
+    def fetch_branch(self, branch: str) -> str:
+        """Fetch the branch's tip and return its SHA."""
+        self.ensure()
+        ref = HEADS + branch
+        self._fetch(ref, ref, FETCH_TIMEOUT_S)
+        sha = self._git(["rev-parse", "--verify", ref], LOCAL_TIMEOUT_S).strip()
+        return _valid_sha(sha, f"rev-parse {self.repo.full} {ref}")
+
+    def fetch_pin(self, sha: str) -> str:
+        """Fetch the commit `sha`, unless the mirror has it, and return `sha`."""
+        self.ensure()
+        ref = PIN_REFS + sha
+        if not self._keep_pin(sha):
+            self._fetch(sha, ref, PIN_FETCH_TIMEOUT_S)
+            commit = self._git(["rev-parse", "--verify", f"{ref}^{{commit}}"], LOCAL_TIMEOUT_S).strip()
+            if commit != sha:
+                raise GitError(f"{self.repo.full}@{sha} is not a commit but points to {commit[:100]!r}")
+        return sha
+
+    def _keep_pin(self, sha: str) -> bool:
+        """Put the commit under its pin ref. False when the mirror does not have it."""
+        found = self._git(["rev-list", "--no-walk", "--ignore-missing", sha], LOCAL_TIMEOUT_S).strip()
+        if found != sha:
+            return False
+        self._git(["update-ref", PIN_REFS + sha, sha], LOCAL_TIMEOUT_S)
+        return True
+
+    def gc(self, keep_refs: Collection[str]) -> None:
+        """Drop every ref that is not in `keep_refs`, then every object no ref reaches."""
+        if not (self.path / "config").is_file():
+            return
+        # A pin published straight from S3 has no ref yet, though a branch may have brought its commit.
+        for ref in keep_refs:
+            if ref.startswith(PIN_REFS):
+                self._keep_pin(ref.removeprefix(PIN_REFS))
+        for ref in self._git(["for-each-ref", "--format=%(refname)"], LOCAL_TIMEOUT_S).splitlines():
+            if ref not in keep_refs:
+                self._git(["update-ref", "-d", ref], LOCAL_TIMEOUT_S)
+        self._git(["gc", "--quiet", "--prune=now"], GC_TIMEOUT_S)
 
     def build_archive(self, sha: str) -> Path:
         """Write the validated .tar.gz of `sha` to a temp file and return its path. The caller deletes it."""
@@ -261,6 +313,19 @@ class Store:
         extra = {"ContentType": "application/gzip", "Metadata": {"archive-sha256": digest, "commit-sha": sha}}
         self.client.upload_file(str(path), self.bucket, key, ExtraArgs=extra)
 
+    def renew(self, key: str) -> None:
+        """Copy the object onto itself, which restarts its expiry."""
+        head = self.client.head_object(Bucket=self.bucket, Key=key)
+        self.client.copy_object(
+            Bucket=self.bucket,
+            Key=key,
+            CopySource={"Bucket": self.bucket, "Key": key},
+            CopySourceIfMatch=head["ETag"],
+            MetadataDirective="REPLACE",
+            Metadata=head["Metadata"],
+            ContentType=head["ContentType"],
+        )
+
     def presign(self, key: str) -> str:
         params = {"Bucket": self.bucket, "Key": key}
         return self.client.generate_presigned_url("get_object", Params=params, ExpiresIn=PRESIGN_EXPIRY_S)
@@ -275,3 +340,31 @@ class Store:
 
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=key)
+
+
+def prune(store: Store, workers: list, retention_hours: int, now=time.time) -> None:
+    """Per repo, renew the published archives before S3 expires them and delete the unused ones.
+
+    Those older than the retention go, but for the repo's newest few and its active ones.
+    """
+    for worker in workers:
+        try:
+            objects = sorted(store.list(f"{worker.repo.key}/"), key=lambda obj: obj[1], reverse=True)
+        except Exception:
+            log.exception("%s: prune failed", worker.repo.full)
+            continue
+        # Read before active_keys(): until the first ls-remote answer those lack the release branches.
+        reconciled = worker.reconciled
+        published = worker.published_keys()
+        keep = {key for key, _ in objects[:KEEP_NEWEST]} | worker.active_keys() | published
+        for key, modified in objects:
+            age = now() - modified.timestamp()
+            try:
+                if key in published and age >= RENEW_AFTER_S:
+                    store.renew(key)
+                    log.info("renewed s3://%s/%s", store.bucket, key)
+                elif reconciled and key not in keep and age > retention_hours * 3600:
+                    store.delete(key)
+                    log.info("pruned s3://%s/%s", store.bucket, key)
+            except Exception:
+                log.exception("%s: renewing or pruning %s failed", worker.repo.full, key)

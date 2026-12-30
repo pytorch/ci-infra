@@ -19,10 +19,11 @@ from actions_cache_live_checks import (
     most_at_once,
     start_live_checks,
 )
+from actions_cache_sync_log import configured_entries
 
 SHA = "a" * 40
-REPO = "pytorch/pytorch"
-REPOS = (REPO,)
+ENTRY = "pytorch/pytorch:main"
+ENTRIES = configured_entries(ENTRY)
 PR_AT = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
 SAVED = f"Save archive 'https://codeload.github.com/pytorch/test-infra/tar.gz/{SHA}' into /home/runner/x.tar.gz.\n"
 HIT = f"Found action archive '/opt/actions-cache-view/pytorch_pytorch/{SHA}.tar.gz' in cache directory '/opt'\n"
@@ -31,7 +32,7 @@ HIT = f"Found action archive '/opt/actions-cache-view/pytorch_pytorch/{SHA}.tar.
 def _sync(outcome="error: fetcher unreachable", start=0, end=5, node="n1"):
     return SyncRun(
         node=node,
-        log=f"actions-cache-sync: INFO repo={REPO} sha={SHA} outcome={outcome} seconds=1.0\n",
+        log=f"actions-cache-sync: INFO repo={ENTRY} sha={SHA} outcome={outcome} seconds=1.0\n",
         terminated={
             "exitCode": 0,
             "startedAt": f"2026-12-23T10:00:{start:02d}Z",
@@ -42,20 +43,20 @@ def _sync(outcome="error: fetcher unreachable", start=0, end=5, node="n1"):
 
 class TestEvaluateDown:
     def test_pass(self):
-        passed, reason = evaluate_down(_sync(), SAVED, REPOS)
+        passed, reason = evaluate_down(_sync(), SAVED, ENTRIES)
         assert (passed, reason) == (True, "the init container gave up in 5s and the runner downloaded from codeload")
 
     @pytest.mark.parametrize(
         ("sync", "diag", "problem"),
         [
-            (_sync("warm"), SAVED, "pytorch/pytorch: warm"),
+            (_sync("warm"), SAVED, f"{ENTRY}: warm"),
             (_sync(end=21), SAVED, "took 21s, more than 20s"),
             (_sync(), SAVED + HIT, "took an archive from the cache"),
             (_sync(), "", "did not download pytorch_test-infra from codeload"),
         ],
     )
     def test_failures(self, sync, diag, problem):
-        passed, reason = evaluate_down(sync, diag, REPOS)
+        passed, reason = evaluate_down(sync, diag, ENTRIES)
         assert passed is False
         assert problem in reason
 
@@ -63,18 +64,18 @@ class TestEvaluateDown:
 class TestEvaluateCold:
     def test_pass_reports_the_overlap(self):
         syncs = {"r1": _sync("downloaded", 0, 9), "r2": _sync("warm", 2, 10), "r3": _sync("warm", 30, 31)}
-        passed, reason = evaluate_cold(syncs, REPOS)
+        passed, reason = evaluate_cold(syncs, ENTRIES)
         assert passed is True
         assert reason == (
             "node n1: 3 syncs shared one download per archive (1 archive(s)); at most 2 syncs ran at once"
         )
 
     def test_split_nodes_fail(self):
-        passed, reason = evaluate_cold({"r1": _sync("downloaded"), "r2": _sync("warm", node="n2")}, REPOS)
+        passed, reason = evaluate_cold({"r1": _sync("downloaded"), "r2": _sync("warm", node="n2")}, ENTRIES)
         assert (passed, reason) == (False, "the runners were on 2 nodes, expected 1: n1, n2")
 
     def test_warm_cache_fails(self):
-        passed, reason = evaluate_cold({"r1": _sync("warm"), "r2": _sync("warm")}, REPOS)
+        passed, reason = evaluate_cold({"r1": _sync("warm"), "r2": _sync("warm")}, ENTRIES)
         assert passed is False
         assert "the cache was not cold" in reason
 
@@ -133,7 +134,7 @@ def _observe(cls, polls, kubectl):
         "branch",
         PR_AT,
         "org/canary",
-        repos="pytorch/pytorch:main",
+        repos=ENTRY,
         timeout_s=120,
         fetch_runs=MagicMock(return_value=[{"databaseId": 7, "createdAt": "t"}]),
         gh=lambda _endpoint: {"total_count": 1, "jobs": next(pages, polls[-1])},
@@ -185,9 +186,9 @@ def test_a_job_that_ends_before_it_was_read_fails():
 def test_started_only_with_the_test_runner_types(monkeypatch):
     started = []
     monkeypatch.setattr(JobPodsObserver, "start", lambda self: started.append(self))
-    args = ("branch", PR_AT, "org/canary", "pytorch/pytorch:main")
+    args = ("branch", PR_AT, "org/canary", ENTRY)
     assert start_live_checks({"arc-runners", "actions-cache"}, *args) == {}
     observers = start_live_checks({"arc-runners", "actions-cache", "arc-runners-cache-test"}, *args)
     assert list(observers) == ["actions_cache_job_down", "actions_cache_job_cold"]
     assert started == list(observers.values())
-    assert observers["actions_cache_job_down"]._repos == REPOS
+    assert observers["actions_cache_job_down"]._entries == ENTRIES

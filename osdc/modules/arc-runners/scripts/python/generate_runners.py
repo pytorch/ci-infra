@@ -31,7 +31,13 @@ _scripts_python = str(Path(__file__).resolve().parents[4] / "scripts" / "python"
 if _scripts_python not in sys.path:
     sys.path.insert(0, _scripts_python)
 
-from actions_cache_overrides import parse_overrides  # noqa: E402
+from actions_cache_overrides import (  # noqa: E402
+    ACTIONS_CACHE_KILL_GRACE_SECONDS,
+    DEFAULT_ACTIONS_CACHE_REPOS,
+    DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT,
+    actions_cache_settings,
+    parse_overrides,
+)
 from conditional_blocks import strip_conditional_block  # noqa: E402
 from fleet_naming import derive_fleet_name, derive_release_runner_group  # noqa: E402
 from nodepool_defs import load_excluded_instance_types  # noqa: E402
@@ -153,31 +159,6 @@ def listener_resources(cluster_config):
     if gomemlimit_mib < 1:
         raise ValueError(f"arc-runners.listener_memory={memory!r} is too small for a listener")
     return cpu, memory, f"{gomemlimit_mib}MiB"
-
-
-DEFAULT_ACTIONS_CACHE_REPOS = "pytorch/pytorch:main,pytorch/test-infra:main"
-DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT = 110
-# The init container's hard kill comes this many seconds after sync.py's own
-# deadline, so sync.py normally exits by itself and the kill only bounds a hang.
-ACTIONS_CACHE_KILL_GRACE_SECONDS = 10
-_ACTIONS_CACHE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(:[A-Za-z0-9_./-]+)?$")
-
-
-def actions_cache_settings(cluster_cfg, defaults):
-    """Return (repos, wait_timeout_seconds) for the actions-cache init container.
-
-    Raises ValueError when repos is not a comma-separated list of
-    ``owner/repo[:branch]`` or the wait timeout is not a positive integer.
-    """
-    repos = resolve_value(cluster_cfg, defaults, "actions_cache.repos") or DEFAULT_ACTIONS_CACHE_REPOS
-    if not isinstance(repos, str) or not all(_ACTIONS_CACHE_REPO_RE.match(r) for r in repos.split(",")):
-        raise ValueError(f"actions_cache.repos must be comma-separated owner/repo[:branch] entries, got {repos!r}")
-    wait = resolve_value(cluster_cfg, defaults, "actions_cache.wait_timeout_seconds")
-    if wait is None:
-        wait = DEFAULT_ACTIONS_CACHE_WAIT_TIMEOUT
-    if isinstance(wait, bool) or not isinstance(wait, int) or wait < 1:
-        raise ValueError(f"actions_cache.wait_timeout_seconds must be a positive integer, got {wait!r}")
-    return repos, wait
 
 
 def load_clusters_yaml(repo_root):

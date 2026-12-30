@@ -134,8 +134,8 @@ defaults:
     vfs_cache_max_size: "75%"
   actions_cache:
     # GitHub Actions archive cache (modules/actions-cache), enabled per cluster via the modules
-    # list; bucket pytorch-actions-cache-<cluster_id>. Every starting runner pod waits for all repos' current archives.
-    repos: "pytorch/pytorch:main,pytorch/test-infra:main"
+    # list; bucket pytorch-actions-cache-<cluster_id>. Every starting runner pod waits for the plain branch entries.
+    # modules/actions-cache/repos.yaml lists the default entries; a cluster's actions_cache.repos (string or list) replaces them.
     poll_interval_seconds: 30
     retention_hours: 24
     wait_timeout_seconds: 110

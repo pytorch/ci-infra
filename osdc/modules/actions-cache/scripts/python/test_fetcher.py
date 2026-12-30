@@ -13,13 +13,15 @@ from pathlib import Path
 
 import fetcher
 import pytest
-from fetcher_storage import GitError, Repo
+from fetcher_specs import group_by_repo, parse_entries
+from fetcher_storage import GitError
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
 DIGEST = "d" * 64
-REPO = Repo("pytorch", "pytorch", "main")
+MAIN = "pytorch/pytorch:main"
+REPO = group_by_repo(parse_entries(MAIN))[0]
 ENV = {
     "ACTIONS_CACHE_BUCKET": "pytorch-actions-cache-meta-prod-aws-ue1",
     "AWS_REGION": "us-east-1",
@@ -43,9 +45,15 @@ class FakeStore:
         self.calls = []
         self.upload_digest = None
         self.list_error = None
+        self.errors = {}
+
+    def _raise_for(self, key):
+        if key in self.errors:
+            raise self.errors[key]
 
     def head(self, key):
         self.calls.append(("head", key))
+        self._raise_for(key)
         obj = self.objects.get(key)
         return (obj["digest"], obj["size"]) if obj else None
 
@@ -62,23 +70,38 @@ class FakeStore:
             raise self.list_error
         return [(k, o["mtime"]) for k, o in self.objects.items() if k.startswith(prefix)]
 
+    def renew(self, key):
+        self.calls.append(("renew", key))
+        self._raise_for(key)
+
     def delete(self, key):
         self.calls.append(("delete", key))
+        self._raise_for(key)
         del self.objects[key]
 
 
 class FakeMirror:
+    """`tips` overrides `fetch_sha` per branch; `errors` fails the fetch of a branch or pin."""
+
     def __init__(self, tmp_path, fetch_sha=SHA_A):
         self.tmp_path = tmp_path
         self.fetch_sha = fetch_sha
-        self.fetch_error = None
+        self.tips = {}
+        self.errors = {}
         self.calls = []
 
-    def fetch(self):
-        self.calls.append("fetch")
-        if self.fetch_error:
-            raise self.fetch_error
-        return self.fetch_sha
+    def _fetch(self, what):
+        self.calls.append(("fetch", what))
+        if what in self.errors:
+            raise self.errors[what]
+
+    def fetch_branch(self, branch):
+        self._fetch(branch)
+        return self.tips.get(branch, self.fetch_sha)
+
+    def fetch_pin(self, sha):
+        self._fetch(sha)
+        return sha
 
     def build_archive(self, sha):
         self.calls.append(("build", sha))
@@ -86,8 +109,8 @@ class FakeMirror:
         path.write_bytes(b"archive-bytes")
         return path
 
-    def gc(self):
-        self.calls.append("gc")
+    def gc(self, keep_refs):
+        self.calls.append(("gc", frozenset(keep_refs)))
 
     def remove(self):
         self.calls.append("remove")
@@ -95,7 +118,7 @@ class FakeMirror:
 
 def make_config(tmp_path, **kw):
     values = {
-        "repos": (REPO,),
+        "entries": parse_entries(MAIN),
         "bucket": "bkt",
         "region": "us-east-1",
         "poll_interval": 10,
@@ -115,9 +138,20 @@ def ls_remote_runner(sha_holder, calls=None):
     return run
 
 
-def make_worker(tmp_path, store=None, mirror=None, runner=None, clock=None):
+def tips_runner(tips, calls=None):
+    """`git ls-remote` against a repo whose branches are the live dict `tips`."""
+
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "".join(f"{s}\trefs/heads/{b}\n" for b, s in tips.items()), "")
+
+    return run
+
+
+def make_worker(tmp_path, store=None, mirror=None, runner=None, clock=None, entries=MAIN):
     return fetcher.RepoWorker(
-        REPO,
+        group_by_repo(parse_entries(entries))[0],
         make_config(tmp_path),
         store or FakeStore(),
         mirror or FakeMirror(tmp_path),
@@ -126,9 +160,21 @@ def make_worker(tmp_path, store=None, mirror=None, runner=None, clock=None):
     )
 
 
+def main_of(worker):
+    return worker.targets[MAIN]
+
+
+def see(worker, sha):
+    worker.observe(main_of(worker), sha, worker.next_seq())
+
+
+def snap(worker, id_=MAIN):
+    return next(s for s in worker.snapshots() if s["id"] == id_)
+
+
 def test_config_defaults():
     cfg = fetcher.load_config(ENV)
-    assert [r.full for r in cfg.repos] == ["pytorch/pytorch", "pytorch/test-infra"]
+    assert [e.id for e in cfg.entries] == ["pytorch/pytorch:main", "pytorch/test-infra:main"]
     assert (cfg.bucket, cfg.region) == ("pytorch-actions-cache-meta-prod-aws-ue1", "us-east-1")
     assert (cfg.poll_interval, cfg.retention_hours, cfg.data_dir, cfg.port) == (30, 24, Path("/data"), 8080)
 
@@ -172,15 +218,15 @@ def test_config_refuses(name, value):
 def test_observations_only_move_forward(tmp_path):
     worker = make_worker(tmp_path)
     older, newer = worker.next_seq(), worker.next_seq()
-    worker.observe(SHA_B, newer)
+    worker.observe(main_of(worker), SHA_B, newer)
     assert worker.wake.is_set()
     worker.wake.clear()
-    worker.observe(SHA_A, older)
-    assert worker.sha == SHA_B
+    worker.observe(main_of(worker), SHA_A, older)
+    assert main_of(worker).sha == SHA_B
     assert not worker.wake.is_set()
-    worker.observe(SHA_B, worker.next_seq())
+    see(worker, SHA_B)
     assert not worker.wake.is_set()
-    assert worker.updated_at is not None
+    assert main_of(worker).updated_at is not None
 
 
 def test_refresh_reuses_the_answer_for_the_minimum_interval(tmp_path):
@@ -188,17 +234,17 @@ def test_refresh_reuses_the_answer_for_the_minimum_interval(tmp_path):
     worker = make_worker(tmp_path, runner=ls_remote_runner(holder, calls), clock=clock)
     assert worker.needs_refresh() is True
     worker.refresh()
-    assert worker.sha == SHA_A
+    assert main_of(worker).sha == SHA_A
     assert calls[0][:2] == ["git", "ls-remote"]
     holder[0] = SHA_B
     clock.t += fetcher.REFRESH_MIN_INTERVAL_S - 1
     assert worker.needs_refresh() is False
     worker.refresh()
-    assert (len(calls), worker.sha) == (1, SHA_A)
+    assert (len(calls), main_of(worker).sha) == (1, SHA_A)
     clock.t += 1
     assert worker.needs_refresh() is True
     worker.refresh()
-    assert (len(calls), worker.sha) == (2, SHA_B)
+    assert (len(calls), main_of(worker).sha) == (2, SHA_B)
 
 
 def test_refresh_failure_is_logged_and_keeps_state(tmp_path, caplog):
@@ -206,10 +252,10 @@ def test_refresh_failure_is_logged_and_keeps_state(tmp_path, caplog):
         return subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to access")
 
     worker = make_worker(tmp_path, runner=fail)
-    worker.sha = SHA_A
+    main_of(worker).sha = SHA_A
     with caplog.at_level(logging.ERROR, logger="fetcher"):
         worker.refresh()
-    assert worker.sha == SHA_A
+    assert main_of(worker).sha == SHA_A
     assert worker.last_ls_remote_done is not None
     assert "ls-remote failed" in caplog.text
     assert "unable to access" in caplog.text
@@ -248,7 +294,7 @@ def test_concurrent_refreshes_share_one_ls_remote(tmp_path):
     for thread in threads:
         thread.join(5)
     assert len(calls) == 1
-    assert worker.sha == SHA_B
+    assert main_of(worker).sha == SHA_B
     assert worker.wake.is_set()
 
 
@@ -257,13 +303,13 @@ def test_restart_fast_path_takes_the_object_in_s3(tmp_path):
     store.objects[f"pytorch_pytorch/{SHA_A}.tar.gz"] = {"digest": DIGEST, "size": 42, "mtime": 0}
     mirror = FakeMirror(tmp_path)
     worker = make_worker(tmp_path, store=store, mirror=mirror)
-    worker.observe(SHA_A, worker.next_seq())
+    see(worker, SHA_A)
     assert worker.step() is True
     assert mirror.calls == []
-    snap = worker.snapshot()
-    assert snap["ready"] is True
-    assert (snap["published_sha"], snap["sha256"], snap["size_bytes"]) == (SHA_A, DIGEST, 42)
-    assert snap["s3_key"] == f"pytorch_pytorch/{SHA_A}.tar.gz"
+    state = snap(worker)
+    assert state["ready"] is True
+    assert (state["published_sha"], state["sha256"], state["size_bytes"]) == (SHA_A, DIGEST, 42)
+    assert state["s3_key"] == f"pytorch_pytorch/{SHA_A}.tar.gz"
     assert worker.step() is False
 
 
@@ -271,106 +317,116 @@ def test_publish_builds_uploads_and_reads_back(tmp_path):
     store, mirror = FakeStore(), FakeMirror(tmp_path)
     store.upload_digest = "e" * 64
     worker = make_worker(tmp_path, store=store, mirror=mirror)
-    worker.observe(SHA_A, worker.next_seq())
+    see(worker, SHA_A)
     assert worker.step() is True
     key = f"pytorch_pytorch/{SHA_A}.tar.gz"
-    assert mirror.calls == ["fetch", ("build", SHA_A)]
+    assert mirror.calls == [("fetch", "main"), ("build", SHA_A)]
     upload = next(c for c in store.calls if c[0] == "upload")
     assert upload[1:] == (key, hashlib.sha256(b"archive-bytes").hexdigest(), SHA_A)
-    assert (worker.published_sha, worker.sha256, worker.size_bytes) == (SHA_A, "e" * 64, len(b"archive-bytes"))
+    assert (main_of(worker).published_sha, main_of(worker).sha256, main_of(worker).size_bytes) == (
+        SHA_A,
+        "e" * 64,
+        len(b"archive-bytes"),
+    )
     assert not (tmp_path / f"{SHA_A}.tmp").exists()
 
 
-def test_publish_without_metadata_after_upload_fails_and_cleans_up(tmp_path):
+def test_publish_without_metadata_after_upload_fails_and_cleans_up(tmp_path, caplog):
     store, mirror = FakeStore(), FakeMirror(tmp_path)
     store.head = lambda key: None
     worker = make_worker(tmp_path, store=store, mirror=mirror)
-    worker.observe(SHA_A, worker.next_seq())
-    with pytest.raises(RuntimeError, match="no archive-sha256"):
-        worker.step()
-    assert worker.published_sha is None
+    see(worker, SHA_A)
+    with caplog.at_level(logging.ERROR, logger="fetcher"):
+        assert worker.step() is True
+    assert "no archive-sha256" in caplog.text
+    assert main_of(worker).published_sha is None
     assert not (tmp_path / f"{SHA_A}.tmp").exists()
 
 
 def test_a_newer_fetched_tip_is_published_and_becomes_the_target(tmp_path):
     mirror = FakeMirror(tmp_path, fetch_sha=SHA_B)
     worker = make_worker(tmp_path, mirror=mirror)
-    worker.observe(SHA_A, worker.next_seq())
+    see(worker, SHA_A)
     assert worker.step() is False
-    assert (worker.sha, worker.published_sha) == (SHA_B, SHA_B)
-    assert worker.snapshot()["ready"] is True
+    assert (main_of(worker).sha, main_of(worker).published_sha) == (SHA_B, SHA_B)
+    assert snap(worker)["ready"] is True
 
 
 def test_a_fetched_tip_already_in_s3_is_not_rebuilt(tmp_path):
     store, mirror = FakeStore(), FakeMirror(tmp_path, fetch_sha=SHA_B)
     store.objects[f"pytorch_pytorch/{SHA_B}.tar.gz"] = {"digest": DIGEST, "size": 7, "mtime": 0}
     worker = make_worker(tmp_path, store=store, mirror=mirror)
-    worker.observe(SHA_A, worker.next_seq())
+    see(worker, SHA_A)
     assert worker.step() is False
-    assert mirror.calls == ["fetch"]
-    assert worker.published_sha == SHA_B
+    assert mirror.calls == [("fetch", "main")]
+    assert main_of(worker).published_sha == SHA_B
 
 
 def test_a_newer_target_during_a_build_is_published_next(tmp_path):
     mirror = FakeMirror(tmp_path)
     worker = make_worker(tmp_path, mirror=mirror)
-    worker.observe(SHA_A, worker.next_seq())
+    see(worker, SHA_A)
     build = mirror.build_archive
 
     def build_while_main_moves(sha):
-        worker.observe(SHA_C, worker.next_seq())
+        see(worker, SHA_C)
         mirror.fetch_sha = SHA_C
         return build(sha)
 
     mirror.build_archive = build_while_main_moves
     assert worker.step() is True
-    assert (worker.sha, worker.published_sha, worker.snapshot()["ready"]) == (SHA_C, SHA_A, False)
+    assert (main_of(worker).sha, main_of(worker).published_sha, snap(worker)["ready"]) == (SHA_C, SHA_A, False)
     mirror.build_archive = build
     assert worker.step() is True
-    assert (worker.published_sha, worker.snapshot()["ready"]) == (SHA_C, True)
+    assert (main_of(worker).published_sha, snap(worker)["ready"]) == (SHA_C, True)
 
 
 def test_three_git_failures_recreate_the_mirror(tmp_path):
-    mirror = FakeMirror(tmp_path)
-    mirror.fetch_error = GitError("fetch failed")
-    worker = make_worker(tmp_path, mirror=mirror)
-    worker.observe(SHA_A, worker.next_seq())
-    for _ in range(2):
-        with pytest.raises(GitError):
-            worker.step()
+    mirror, clock = FakeMirror(tmp_path), Clock()
+    mirror.errors["main"] = GitError("fetch failed")
+    worker = make_worker(tmp_path, mirror=mirror, clock=clock)
+    see(worker, SHA_A)
+
+    def attempt():
+        clock.t += worker.cfg.poll_interval
+        return worker.step()
+
+    assert (attempt(), attempt()) == (True, True)
     assert "remove" not in mirror.calls
-    with pytest.raises(GitError):
-        worker.step()
+    attempt()
     assert mirror.calls.count("remove") == 1
     assert worker.git_failures == 0
-    with pytest.raises(GitError):
-        worker.step()
-    mirror.fetch_error = None
-    assert worker.step() is True
-    assert worker.git_failures == 0
+    attempt()
+    assert worker.git_failures == 1
+    del mirror.errors["main"]
+    attempt()
+    assert (worker.git_failures, main_of(worker).published_sha) == (0, SHA_A)
 
 
 def test_verify_follows_the_object_in_s3_and_republishes_a_missing_one(tmp_path, caplog):
     store, clock = FakeStore(), Clock()
     worker = make_worker(tmp_path, store=store, clock=clock)
-    worker.observe(SHA_A, worker.next_seq())
+    see(worker, SHA_A)
     assert worker.step() is True
     clock.t += fetcher.VERIFY_INTERVAL_S
     assert worker.step() is False
     store.objects[f"pytorch_pytorch/{SHA_B}.tar.gz"] = {"digest": "e" * 64, "size": 9, "mtime": 0}
-    assert worker.verify(SHA_B) is False
-    assert (worker.published_sha, worker.sha256) == (SHA_A, store.objects[f"pytorch_pytorch/{SHA_A}.tar.gz"]["digest"])
+    assert worker.verify(main_of(worker), SHA_B) is False
+    assert (main_of(worker).published_sha, main_of(worker).sha256) == (
+        SHA_A,
+        store.objects[f"pytorch_pytorch/{SHA_A}.tar.gz"]["digest"],
+    )
     store.objects[f"pytorch_pytorch/{SHA_A}.tar.gz"] = {"digest": "f" * 64, "size": 5, "mtime": 0}
     clock.t += fetcher.VERIFY_INTERVAL_S
     with caplog.at_level(logging.WARNING, logger="fetcher"):
         assert worker.step() is False
-    assert (worker.published_sha, worker.sha256, worker.size_bytes) == (SHA_A, "f" * 64, 5)
+    assert (main_of(worker).published_sha, main_of(worker).sha256, main_of(worker).size_bytes) == (SHA_A, "f" * 64, 5)
     assert "changed in s3" in caplog.text
     store.objects.clear()
     clock.t += fetcher.VERIFY_INTERVAL_S
     assert worker.step() is True
-    assert worker.published_sha is None
-    assert worker.snapshot()["s3_key"] is None
+    assert main_of(worker).published_sha is None
+    assert snap(worker)["s3_key"] is None
     assert worker.step() is True
     assert f"pytorch_pytorch/{SHA_A}.tar.gz" in store.objects
 
@@ -378,8 +434,11 @@ def test_verify_follows_the_object_in_s3_and_republishes_a_missing_one(tmp_path,
 def test_gc_runs_once_a_day(tmp_path):
     mirror, clock = FakeMirror(tmp_path), Clock()
     worker = make_worker(tmp_path, mirror=mirror, clock=clock)
+    worker.refresh()
+    assert worker.step() is True
+    mirror.calls.clear()
     assert worker.step() is False
     clock.t += fetcher.GC_INTERVAL_S
     assert worker.step() is False
     assert worker.step() is False
-    assert mirror.calls == ["gc"]
+    assert mirror.calls == [("gc", frozenset({"refs/heads/main"}))]
