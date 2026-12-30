@@ -1,0 +1,24 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: git-object-cache
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: osdc-monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - git-object-cache
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: git-object-cache
+      app.kubernetes.io/component: metrics
+  endpoints:
+    - port: ops
+      path: /metrics
+      interval: 60s
+      metricRelabelings:
+        # Histogram buckets included: fill, lookup and pack latencies are read as percentiles.
+        - action: keep
+          sourceLabels: [__name__]
+          regex: "git_object_cache_.*"

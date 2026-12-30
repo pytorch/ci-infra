@@ -40,6 +40,7 @@ What kube-prometheus-stack provides: CRDs (`monitoring.coreos.com`), Prometheus 
 | ServiceMonitor | buildkit | buildkit | BuildKit builder pod metrics |
 | ServiceMonitor | buildkit-haproxy | buildkit | BuildKit HAProxy load balancer metrics |
 | ServiceMonitor | dcgm-exporter | monitoring | NVIDIA GPU metrics (DCGM) — file lives directly under `monitors/dcgm-servicemonitor.yaml`, not in the `servicemonitors/` subdir |
+| ServiceMonitor | git-object-cache | git-object-cache | Git object cache metrics, histogram buckets included |
 | ServiceMonitor | harbor | harbor-system | Harbor exporter metrics |
 | ServiceMonitor | karpenter | karpenter | Karpenter controller metrics |
 | ServiceMonitor | keda | keda | KEDA operator metrics (`keda_*` keep-list; `*_bucket` dropped) |
@@ -59,7 +60,7 @@ Cardinality control happens at three distinct layers — knowing which layer a r
 2. **ServiceMonitor `metricRelabelings`** (`modules/monitoring/kubernetes/monitors/servicemonitors/*.yaml`): per-target keep/drop rules. Examples: apiserver keeps only `apiserver_request_total|apiserver_request_terminations_total`; karpenter keeps a focused list and drops histograms; harbor/buildkit drop `go_.*|process_.*|promhttp_.*`. CoreDNS/API server low-value metrics are dropped here. **node-exporter** uses a tight keep-allowlist: only `node_memory_MemAvailable_bytes`, `node_memory_MemTotal_bytes`, `node_nf_conntrack_entries`, `node_nf_conntrack_entries_limit` survive — so CPU/disk/network device metrics are NOT in Mimir by design. (cAdvisor relabel rules would also live here — but the kubelet ServiceMonitor is currently off under IPv6-only EKS, so no cAdvisor metrics reach Alloy.)
 3. **Alloy `cost_control` relabel** (`modules/monitoring/helm/alloy-values.yaml`, `prometheus.relabel "cost_control"`): final pass before `remote_write`. Five rule groups:
    - **KSM low-value**: `kube_.*_created`, `kube_.*_metadata_resource_version`, `kube_secret_.*`, `kube_configmap_.*`, `kube_endpoint_.*`, `kube_lease_.*` — blanket drop
-   - **Control-plane-only scoping**: `kube_pod_container_status_restarts_total`, `container_memory_working_set_bytes`, `container_memory_rss` — kept ONLY for `arc-systems|karpenter|harbor-system|monitoring|logging|buildkit`. Two-step replace+drop pattern (RE2 has no lookahead). Note: the two `container_memory_*` metrics are sourced from cAdvisor via the kubelet ServiceMonitor — currently disabled under IPv6-only EKS — so this scoping rule is effectively a no-op for those two metrics until a custom IPv6-aware kubelet ServiceMonitor lands
+   - **Control-plane-only scoping**: `kube_pod_container_status_restarts_total`, `container_memory_working_set_bytes`, `container_memory_rss` — kept ONLY for `arc-systems|karpenter|harbor-system|monitoring|logging|buildkit|git-object-cache`. Two-step replace+drop pattern (RE2 has no lookahead). Note: the two `container_memory_*` metrics are sourced from cAdvisor via the kubelet ServiceMonitor — currently disabled under IPv6-only EKS — so this scoping rule is effectively a no-op for those two metrics until a custom IPv6-aware kubelet ServiceMonitor lands
    - **Misc high-cardinality**: `kubernetes_feature_enabled` — blanket drop
    - **ARC histogram buckets**: `gha_job_(execution|startup)_duration_seconds_bucket` — dropped (sum/count kept)
    - **Runtime internals**: `go_.*`, `process_.*`, `promhttp_.*`, `prometheus_operator_.*` — blanket drop
@@ -71,6 +72,7 @@ PrometheusRule CRDs in `kubernetes/alerts/` are NOT evaluated locally (no Promet
 Alert groups present:
 - `arc-alerts.yaml`
 - `gpu-alerts.yaml`
+- `git-object-cache-alerts.yaml`
 - `harbor-cache-recovery-alerts.yaml`
 - `infrastructure-alerts.yaml`
 - `network-pressure-alerts.yaml` (group `ipv6-network-pressure`: `NodeConntrackHighWarn` >80%, `NodeConntrackHighCritical` >95%, `NodeConntrackMetricMissing` — relevant under IPv6-only EKS where pod→IPv4-internet egress goes through VPC CNI's IPv4 SNAT, which is conntrack-heavy)

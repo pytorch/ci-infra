@@ -27,6 +27,7 @@ EXPECTED_SERVICE_MONITORS: dict[str, str | None] = {
     "arc-controller": "arc",
     "buildkit": "buildkit",
     "buildkit-haproxy": "buildkit",
+    "git-object-cache": "git-object-cache",
     "harbor": None,
     "karpenter": "karpenter",
     "keda": "keda",
@@ -305,6 +306,7 @@ class TestMonitoringRemoteVerification:
 SCRAPE_TARGETS: dict[str, tuple[str, str | None]] = {
     "buildkit": ("buildkitd-pods", "buildkit"),
     "buildkit-haproxy": ("buildkitd-lb-metrics", "buildkit"),
+    "git-object-cache": ("git-object-cache-metrics", "git-object-cache"),
     "karpenter": ("karpenter", "karpenter"),
     "keda": ("keda-operator", "keda"),
     "node-compactor": ("node-compactor", None),

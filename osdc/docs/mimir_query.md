@@ -203,7 +203,7 @@ node_nf_conntrack_entries{cluster="meta-prod-aws-ue2"} / node_nf_conntrack_entri
 kube_pod_info{cluster="meta-prod-aws-ue2"}
 
 # Container restarts in last 24h — control-plane namespaces only
-# (kube_pod_container_status_restarts_total is filtered to arc-systems|karpenter|harbor-system|monitoring|logging|buildkit by Alloy)
+# (kube_pod_container_status_restarts_total is filtered to arc-systems|karpenter|harbor-system|monitoring|logging|buildkit|git-object-cache by Alloy)
 topk(10, increase(kube_pod_container_status_restarts_total{cluster="meta-prod-aws-ue2"}[24h]))
 
 # Pods that exited with a non-Completed reason (last terminated)

@@ -10,3 +10,4 @@ resources:
   - harbor-cache-recovery-alerts.yaml
   - nodelocaldns-alerts.yaml
   - network-pressure-alerts.yaml
+  - git-object-cache-alerts.yaml

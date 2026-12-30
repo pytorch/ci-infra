@@ -1,0 +1,255 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: git-object-cache-alerts
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: osdc-monitoring
+spec:
+  groups:
+    - name: git-object-cache
+      rules:
+        # Clients fall back to GitHub whenever the cache cannot answer, so no alert here means
+        # that jobs fail: checkouts get slower, and GitHub sees the traffic the cache absorbs.
+        - alert: GitObjectCacheDown
+          # One unreachable replica is GitObjectCacheReplicasDegraded: probes use the scraped port.
+          expr: max by (cluster) (up{job="git-object-cache-metrics"}) == 0
+          for: 5m
+          labels:
+            severity: critical
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "git-object-cache is down ({{ $labels.cluster }})"
+            description: >-
+              No git-object-cache replica in {{ $labels.cluster }} has answered a
+              scrape for over 5 minutes. Clients fall back to GitHub, and the
+              alerts on the cache's own metrics are blind. If the replicas are
+              ready, look at Alloy and at NetworkPolicy git-object-cache-ingress.
+              Triage: kubectl -n git-object-cache get pods -o wide;
+              kubectl -n git-object-cache logs statefulset/git-object-cache --tail=100
+
+        - alert: GitObjectCacheReplicasDegraded
+          expr: |
+            max by (cluster) (
+              kube_statefulset_status_replicas_ready{namespace="git-object-cache", statefulset="git-object-cache"}
+            )
+              < on (cluster)
+            max by (cluster) (
+              kube_statefulset_replicas{namespace="git-object-cache", statefulset="git-object-cache"}
+            )
+          for: 10m
+          labels:
+            severity: warning
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "git-object-cache has replicas that are not ready ({{ $labels.cluster }})"
+            description: >-
+              Only {{ $value }} git-object-cache replicas in {{ $labels.cluster }}
+              are ready, fewer than configured, for over 10 minutes. Clients use
+              the ready ones, and fall back to GitHub when none is left. Triage:
+              kubectl -n git-object-cache get pods -o wide;
+              kubectl -n git-object-cache describe pods -l app.kubernetes.io/name=git-object-cache
+
+        - alert: GitObjectCacheUnavailable
+          # Scaling to zero is how the cache is turned off, so it must not fire then.
+          expr: |
+            max by (cluster) (
+              kube_statefulset_status_replicas_ready{namespace="git-object-cache", statefulset="git-object-cache"}
+            ) == 0
+              and on (cluster)
+            max by (cluster) (
+              kube_statefulset_replicas{namespace="git-object-cache", statefulset="git-object-cache"}
+            ) > 0
+          for: 5m
+          labels:
+            severity: critical
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "git-object-cache has no ready replica ({{ $labels.cluster }})"
+            description: >-
+              No git-object-cache replica in {{ $labels.cluster }} has been ready
+              for over 5 minutes, so every client falls back to GitHub. A replica
+              is also unready while it cannot read ConfigMap
+              git-object-cache-visibility from the API server. Triage:
+              kubectl -n git-object-cache get pods,pvc;
+              kubectl -n git-object-cache logs statefulset/git-object-cache --tail=100
+
+        - alert: GitObjectCacheDiskPressureWarning
+          # A full volume is normal: the collector evicts only what it needs to keep 256 MiB
+          # available, which is what every fill reserves (FILL_RESERVE_BYTES in goc_disk.py).
+          # Lasting under it means that eviction does not keep up and fills are refused.
+          expr: min by (cluster, pod) (git_object_cache_disk_available_bytes) < 268435456
+          for: 10m
+          labels:
+            severity: warning
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "{{ $labels.pod }} has no room for new fills ({{ $labels.cluster }})"
+            description: >-
+              Eviction on {{ $labels.pod }} in {{ $labels.cluster }} has left less
+              than the 256 MiB a fill reserves for over 10 minutes
+              ({{ $value | humanize1024 }}B available). It refuses new fills, so
+              clients that ask it for new commits fall back to GitHub. What it
+              holds is still served. Triage: git_object_cache_disk_bytes by area;
+              kubectl -n git-object-cache logs {{ $labels.pod }} --tail=200 | grep collector.
+              To grow the volumes, see modules/git-object-cache/README.md.
+
+        - alert: GitObjectCacheDiskHeadroomExhausted
+          expr: min by (cluster, pod) (git_object_cache_disk_available_bytes) <= 0
+          for: 5m
+          labels:
+            severity: critical
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "{{ $labels.pod }} has used up its disk headroom ({{ $labels.cluster }})"
+            description: >-
+              {{ $labels.pod }} in {{ $labels.cluster }} has had nothing available
+              above the free space it keeps for publications for over 5 minutes.
+              New fills are refused and running ones can be stopped, so clients
+              fall back to GitHub for new commits, and main goes stale once its
+              refreshes no longer fit. Triage: git_object_cache_disk_bytes by area;
+              kubectl -n git-object-cache logs {{ $labels.pod }} --tail=200 | grep collector.
+              To grow the volumes or discard a replica's data, see
+              modules/git-object-cache/README.md.
+
+        - alert: GitObjectCacheMainStale
+          expr: max by (cluster, repo) (git_object_cache_main_age_seconds) > 1800
+          for: 10m
+          labels:
+            severity: warning
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "Cached main of {{ $labels.repo }} is stale ({{ $labels.cluster }})"
+            description: >-
+              A git-object-cache replica in {{ $labels.cluster }} last confirmed
+              main of {{ $labels.repo }} with GitHub {{ $value | humanizeDuration }}
+              ago. It normally does so about every 30 seconds. While GitHub cannot
+              be asked, clients get this older main. Triage:
+              git_object_cache_main_refresh_state and
+              git_object_cache_upstream_requests_total by outcome;
+              kubectl -n git-object-cache logs statefulset/git-object-cache --tail=200
+
+        - alert: GitObjectCacheMainNearExpiry
+          # max_stale_main_seconds is 43200 (12 h): this leaves the responder close to four hours.
+          expr: max by (cluster, repo) (git_object_cache_main_age_seconds) > 28800
+          for: 10m
+          labels:
+            severity: critical
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "Cached main of {{ $labels.repo }} is about to expire ({{ $labels.cluster }})"
+            description: >-
+              A git-object-cache replica in {{ $labels.cluster }} last confirmed
+              main of {{ $labels.repo }} with GitHub {{ $value | humanizeDuration }}
+              ago. After 12 hours the cache stops serving it and clients fall back
+              to GitHub for main. Triage: check whether GitHub is reachable and
+              throttling (git_object_cache_cooldown_seconds,
+              git_object_cache_upstream_requests_total by outcome);
+              kubectl -n git-object-cache logs statefulset/git-object-cache --tail=200
+
+        - alert: GitObjectCacheUpstreamThrottled
+          # The gauge is 0 between the end of a cooldown and the next try, and a scrape can hit
+          # that gap: the window bridges it, and `for` is longer than the window by the 10
+          # minutes throttling must last.
+          expr: max by (cluster, repo) (max_over_time(git_object_cache_cooldown_seconds[5m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "GitHub keeps throttling git-object-cache for {{ $labels.repo }} ({{ $labels.cluster }})"
+            description: >-
+              GitHub has been throttling the git-object-cache of
+              {{ $labels.cluster }} for {{ $labels.repo }} for over 10 minutes.
+              Published commits are still served, new ones are not fetched, so
+              clients fall back to GitHub for them and may be throttled too.
+              Triage: git_object_cache_upstream_requests_total by repo, op and
+              outcome; kubectl -n git-object-cache logs statefulset/git-object-cache --tail=200
+
+        - alert: GitObjectCacheVisibilityUnverifiable
+          # Every replica reads the record at least once a second, so any API server blip counts
+          # some failures. A share that stays up for longer than the rate window does not.
+          expr: |
+            max by (cluster) (
+              sum by (cluster, pod) (rate(git_object_cache_visibility_checks_total{outcome="unverifiable"}[5m]))
+                /
+              sum by (cluster, pod) (rate(git_object_cache_visibility_checks_total[5m]))
+            ) > 0.1
+          for: 10m
+          labels:
+            severity: critical
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "git-object-cache cannot verify which repositories are public ({{ $labels.cluster }})"
+            description: >-
+              {{ $value | humanizePercentage }} of the visibility checks of a
+              git-object-cache replica in {{ $labels.cluster }} have failed for
+              over 10 minutes. It serves nothing it cannot verify, so clients fall
+              back to GitHub. Either the API server does not answer, or ConfigMap
+              git-object-cache-visibility is missing, damaged or went back in time
+              (see Recovery in modules/git-object-cache/README.md). Triage:
+              kubectl -n git-object-cache get configmap git-object-cache-visibility -o yaml;
+              kubectl -n git-object-cache logs statefulset/git-object-cache --tail=200 | grep visibility
+
+        - alert: GitObjectCacheCertExpiringSoon
+          # Renewed with 15 of its 30 days left, so under 10 days means 5 days of failed renewals
+          # or a replica that does not load the renewed certificate.
+          expr: min by (cluster) (git_object_cache_tls_expiry_timestamp) - time() < 864000
+          for: 1h
+          labels:
+            severity: critical
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "git-object-cache's certificate expires soon ({{ $labels.cluster }})"
+            description: >-
+              The certificate a git-object-cache replica in {{ $labels.cluster }}
+              serves expires in {{ $value | humanizeDuration }}. Once it has,
+              clients cannot verify the servers and fall back to GitHub. Triage:
+              kubectl -n git-object-cache get cronjob,jobs;
+              kubectl -n git-object-cache logs -l app.kubernetes.io/name=git-object-cache-cert-rotator --tail=50
+
+        - alert: GitObjectCacheCertRotatorFailing
+          # The last run that finished failed. Failed Jobs are kept long after a later run
+          # succeeded, so their mere presence says nothing. kube_job_status_failed counts failed
+          # pods, also of a Job that succeeded on a retry; kube_job_failed is the Job's own verdict.
+          expr: |
+            max by (cluster) (
+              topk by (cluster) (1,
+                kube_job_status_start_time{
+                  namespace="git-object-cache", job_name=~"git-object-cache-cert-(rotator-.*|bootstrap)"
+                }
+                and on (cluster, namespace, job_name) (
+                  kube_job_failed{namespace="git-object-cache", condition="true"} == 1
+                    or
+                  kube_job_complete{namespace="git-object-cache", condition="true"} == 1
+                )
+              )
+              and on (cluster, namespace, job_name)
+              kube_job_failed{namespace="git-object-cache", condition="true"} == 1
+            ) > 0
+          for: 15m
+          labels:
+            severity: warning
+            team: pytorch-dev-infra
+            priority: P3
+          annotations:
+            summary: "git-object-cache's certificate rotation is failing ({{ $labels.cluster }})"
+            description: >-
+              The last certificate run of git-object-cache in
+              {{ $labels.cluster }} failed after its retries. Nothing is broken
+              yet: certificates are renewed 15 days before they expire, and the
+              job runs every 6 hours. If it keeps failing they expire, and clients
+              fall back to GitHub. Triage:
+              kubectl -n git-object-cache get jobs;
+              kubectl -n git-object-cache logs -l app.kubernetes.io/name=git-object-cache-cert-rotator --tail=50.
+              Recovery is under Certificates in modules/git-object-cache/README.md.

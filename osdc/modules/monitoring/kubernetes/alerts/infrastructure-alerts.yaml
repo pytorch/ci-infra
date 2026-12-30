@@ -57,7 +57,7 @@ spec:
           # containers would multiply breadth by depth and lose the pod/container
           # labels the description below renders.
           expr: |
-            increase(kube_pod_container_status_restarts_total{namespace=~"arc-systems|karpenter|harbor-system|monitoring|logging|buildkit"}[1h]) > 10
+            increase(kube_pod_container_status_restarts_total{namespace=~"arc-systems|karpenter|harbor-system|monitoring|logging|buildkit|git-object-cache"}[1h]) > 10
           for: 15m
           labels:
             severity: critical
