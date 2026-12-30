@@ -8,10 +8,10 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 import goc_visibility
 import pytest
+from goc_fixtures_store import FileVisibilityStore
 from goc_kube import KubeConflict, KubeError, KubeNotFound
 from goc_metrics import Metrics
 from goc_visibility import (
-    FileVisibilityStore,
     KubeVisibilityStore,
     LatestMain,
     VisibilityPoller,

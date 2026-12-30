@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 
+from goc_config import UPLOAD_PACK_TYPE
 from goc_git import config_env, exec_path, git_env, kill_group
 from goc_pack_cache import PACK_CONFIG
 from goc_pack_coordinator import HOOK_PATH
@@ -273,7 +274,7 @@ class GitBackend:
             GIT_PROJECT_ROOT=str(served.git_dir.parent),
             PATH_INFO=f"/{served.git_dir.name}/{'git-upload-pack' if posting else 'info/refs'}",
             QUERY_STRING="" if posting else "service=git-upload-pack",
-            CONTENT_TYPE="application/x-git-upload-pack-request" if posting else "",
+            CONTENT_TYPE=UPLOAD_PACK_TYPE if posting else "",
             CONTENT_LENGTH=str(request.size) if posting else "",
             **config_env(settings),
             **self._hook_env(served.repo_id, served.name, served.handle),

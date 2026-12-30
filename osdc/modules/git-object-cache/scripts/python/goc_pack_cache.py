@@ -294,10 +294,6 @@ class PackCache:
             for key in [key for key, entry in self._entries.items() if entry.repo_id == repo_id]:
                 self._entries.pop(key).unlink()
 
-    def total_bytes(self) -> int:
-        with self._lock:
-            return sum(entry.size for entry in self._entries.values())
-
 
 def _sha256(pack: BinaryIO) -> str:
     """The SHA-256 of a whole unbuffered file, whose descriptor is left at its start."""

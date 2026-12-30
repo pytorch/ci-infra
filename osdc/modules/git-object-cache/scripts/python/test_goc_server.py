@@ -21,10 +21,10 @@ import pytest
 from goc_certs import cert_pem, make_ca, make_leaf
 from goc_config import GENERATION_HEADER, Limits, Root, ServiceConfig
 from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
+from goc_fixtures_store import FileVisibilityStore
 from goc_git import git_env, run_git
 from goc_peers import WARM_PATH, PeerNotifier
 from goc_server import Service
-from goc_visibility import FileVisibilityStore
 from test_goc_backend import NAME, children, noise, wait_until
 from test_goc_http import OID, RPC, reach_the_pack, want
 
@@ -253,7 +253,7 @@ class TestInterruptions:
         wait_until(lambda: not children())
         if cause == "withdrawn elsewhere":
             wait_until(lambda: "pt" not in service.state.repos or not service.state.repos["pt"].packs)
-            assert service._packs.total_bytes() == 0
+            assert not list((service.store.data_dir / "packs").glob("pt/*/*"))
         assert cluster.lookup(service, main)["status"] == "miss"
 
     def test_stop_lets_a_running_transfer_end(self, cluster):

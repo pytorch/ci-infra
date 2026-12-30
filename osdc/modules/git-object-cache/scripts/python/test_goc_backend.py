@@ -19,6 +19,7 @@ from goc_backend import Admission, AdmissionError, CutError, GitBackend, GitRequ
 from goc_config import GENERATION_HEADER, Limits, Root, ServiceConfig
 from goc_disk import DiskBudget
 from goc_fixtures import RepoBuilder, make_tls
+from goc_fixtures_store import FileVisibilityStore
 from goc_git import git_env, run_git
 from goc_metrics import Metrics
 from goc_pack_cache import PACK_CONFIG, PackCache
@@ -26,7 +27,6 @@ from goc_pack_coordinator import PackCoordinator
 from goc_refs import Refs
 from goc_state import ReplicaState, RepoState
 from goc_storage import RepoStore
-from goc_visibility import FileVisibilityStore
 from goc_wire import Rejection
 
 GIB = 1024**3

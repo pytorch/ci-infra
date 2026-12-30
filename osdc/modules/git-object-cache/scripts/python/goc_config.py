@@ -24,6 +24,7 @@ PROFILE_MAIN = "pin-main"
 PROFILE_TAGS = "pin-main-tags"
 PROFILES = (PROFILE_PIN, PROFILE_MAIN, PROFILE_TAGS)
 GENERATION_HEADER = "X-OSDC-Git-Generation"
+UPLOAD_PACK_TYPE = "application/x-git-upload-pack-request"
 
 # Repo ids and generation handles.
 HANDLE_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -109,8 +110,10 @@ class Limits:
     max_recursion_depth: int = 6
     max_gitmodules_bytes: int = 1024**2
     dependency_retention_s: int = 14 * 86400
+    dependency_check_interval_s: int = 900
     max_packs_per_repo: int = 32
     gc_interval_s: int = 60
+    max_client_connections: int = 1024
     max_concurrent_git: int = 64
     git_transfer_timeout_s: int = 600
     max_upload_pack_request_bytes: int = 16 * 1024**2

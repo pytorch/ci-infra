@@ -21,7 +21,7 @@ MODULE = Path(__file__).resolve().parents[2]
 OSDC = MODULE.parents[1]
 MANIFESTS = MODULE / "kubernetes"
 ARC_RUNNERS = OSDC / "modules" / "arc-runners"
-NOT_IN_IMAGE = {"goc_fixtures.py", "goc_bench.py", "goc_bench_load.py"}
+NOT_IN_IMAGE = {"goc_fixtures.py", "goc_fixtures_store.py", "goc_bench.py", "goc_bench_load.py"}
 IMAGE_RE = re.compile(r"harbor:30002/osdc/git-object-cache:([0-9a-f]{12})@sha256:[0-9a-f]{64}")
 DIGEST = f"sha256:{7:064x}"
 

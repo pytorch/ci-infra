@@ -41,7 +41,7 @@ die() {
 
 # The image holds exactly these files and the Dockerfile, and its tag hashes the same ones.
 runtime_files() {
-  find "$PYTHON_DIR" -maxdepth 1 -name 'goc_*.py' ! -name goc_fixtures.py ! -name 'goc_bench*.py' -print0
+  find "$PYTHON_DIR" -maxdepth 1 -name 'goc_*.py' ! -name 'goc_fixtures*.py' ! -name 'goc_bench*.py' -print0
 }
 
 # --- Cleanup trap ---

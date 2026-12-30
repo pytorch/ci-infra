@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from goc_config import OID_RE
+from goc_config import OID_RE, UPLOAD_PACK_TYPE
 from goc_git import GitError, git_version, run_git
 from goc_metrics import repo_label
 from goc_observer import OK, OP_DISCOVERY, TRANSIENT, Exchange, Observer
@@ -105,7 +105,7 @@ class Upstream:
         request = command + b"0001" + arguments + b"0000"
         headers = {
             "Accept": "application/x-git-upload-pack-result",
-            "Content-Type": "application/x-git-upload-pack-request",
+            "Content-Type": UPLOAD_PACK_TYPE,
             "Content-Length": str(len(request)),
             "Git-Protocol": "version=2",
             "User-Agent": agent,

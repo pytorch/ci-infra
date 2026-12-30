@@ -12,6 +12,7 @@ from goc_barerepo import pack_dir
 from goc_config import Limits, Root, ServiceConfig, dependency_repo_id
 from goc_disk import DiskBudget
 from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
+from goc_fixtures_store import FileVisibilityStore
 from goc_git import GitError, run_git
 from goc_lookup import LookupService
 from goc_metrics import Metrics
@@ -21,7 +22,7 @@ from goc_scheduler import FillScheduler
 from goc_state import Dependency, ReplicaState
 from goc_storage import RepoStore
 from goc_upstream import Upstream
-from goc_visibility import FileVisibilityStore, VisibilityUnavailableError
+from goc_visibility import VisibilityUnavailableError
 
 ROOT = "acme/root"
 LIB = "acme/lib"

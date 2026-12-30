@@ -57,6 +57,8 @@ class Generation:
     expires_at: float
     epoch: int
     main_oid: str | None
+    # Every pack the view was made with: one that lost some of them cannot serve what it promised.
+    packs: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -87,6 +89,8 @@ class RepoState:
     generations: dict[str, Generation] = field(default_factory=dict)
     pins: dict[str, Pin] = field(default_factory=dict)
     main: MainObservation | None = None
+    # How the last attempt to confirm main ended: fresh, transient or backoff. Empty before any.
+    refresh: str = ""
     tags_verified_at: int = 0
     tags_wanted_until: float = 0.0
     cooldown_until: float = 0.0
@@ -110,6 +114,10 @@ class ReplicaState:
     repos: dict[str, RepoState] = field(default_factory=dict)
     # root repo_id -> canonical dependency name -> Dependency (`name` keeps upstream's spelling)
     registry: dict[str, dict[str, Dependency]] = field(default_factory=dict)
+    # canonical name -> the highest epoch seen in this incarnation: a record behind it was rolled back
+    epochs: dict[str, int] = field(default_factory=dict)
+    # canonical name -> why: withdrawals upstream confirmed that the visibility record does not hold yet
+    withdrawing: dict[str, str] = field(default_factory=dict)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def eligible(self, record: VisibilityRecord, repo_id: str) -> RepoState | None:
@@ -118,6 +126,8 @@ class ReplicaState:
             repo = self.repos.get(repo_id)
             seen = record.repos.get(repo.name) if repo else None
             if not repo or not repo.current or not seen or self.incarnation != record.incarnation:
+                return None
+            if repo.name in self.withdrawing or seen.epoch < self.epochs.get(repo.name, 0):
                 return None
             return repo if seen.public and seen.epoch == repo.epoch else None
 
@@ -131,6 +141,8 @@ class ReplicaState:
                     root: {name: dataclasses.asdict(dep) for name, dep in deps.items()}
                     for root, deps in self.registry.items()
                 },
+                "epochs": self.epochs,
+                "withdrawing": self.withdrawing,
             }
             atomic_write(self.path, json.dumps(doc, separators=(",", ":")).encode())
 
@@ -149,6 +161,8 @@ class ReplicaState:
                     root: {name: Dependency(**dep) for name, dep in deps.items()}
                     for root, deps in doc["registry"].items()
                 },
+                epochs=doc["epochs"],
+                withdrawing=doc["withdrawing"],
             )
         except FileNotFoundError:
             return cls(path=path)

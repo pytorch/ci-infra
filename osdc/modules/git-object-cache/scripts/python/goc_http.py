@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from goc_backend import GitRequest
-from goc_config import API_VERSION, GENERATION_HEADER, HANDLE_RE, OID_RE, PROFILES
+from goc_config import API_VERSION, GENERATION_HEADER, HANDLE_RE, OID_RE, PROFILES, UPLOAD_PACK_TYPE
 from goc_metrics import repo_label
 from goc_wire import DisconnectedError, Handler, Rejection
 
@@ -24,7 +24,6 @@ LOOKUP_RE = re.compile(rf"/v{API_VERSION}/lookup/([^/?]*)/([^/?]*)(?:\?(.*))?")
 GIT_RE = re.compile(
     rf"/v{API_VERSION}/git/({HANDLE_RE.pattern})\.git/(info/refs\?service=git-upload-pack|git-upload-pack)"
 )
-UPLOAD_PACK_TYPE = "application/x-git-upload-pack-request"
 GIT_PROTOCOLS = ("version=1", "version=2")
 
 

@@ -9,7 +9,6 @@ data back in.
 from __future__ import annotations
 
 import dataclasses
-import fcntl
 import json
 import logging
 import threading
@@ -23,11 +22,9 @@ from typing import TYPE_CHECKING
 
 from goc_config import OID_RE
 from goc_kube import KubeClient, KubeConflict
-from goc_state import atomic_write
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
-    from pathlib import Path
 
     from goc_metrics import Metrics
 
@@ -87,7 +84,7 @@ class VisibilityRecord:
     repos: Mapping[str, RepoRecord] = field(default_factory=dict)
 
 
-def _encode(record: VisibilityRecord) -> str:
+def encode_record(record: VisibilityRecord) -> str:
     repos = {}
     for name, repo in record.repos.items():
         repos[name] = dataclasses.asdict(repo)
@@ -97,7 +94,7 @@ def _encode(record: VisibilityRecord) -> str:
     return json.dumps(doc, separators=(",", ":"))
 
 
-def _decode(text: str | bytes, uid: str = "") -> VisibilityRecord:
+def decode_record(text: str | bytes, uid: str = "") -> VisibilityRecord:
     doc = json.loads(text)
     if doc["version"] != RECORD_VERSION:
         raise ValueError(f"version {doc['version']!r}, want {RECORD_VERSION}")
@@ -281,34 +278,6 @@ class VisibilityStore(ABC):
         return entry is not None and entry.latest_main is not None and entry.latest_main.oid == oid
 
 
-class FileVisibilityStore(VisibilityStore):
-    """The record in a file that replicas on one machine share."""
-
-    def __init__(
-        self, path: Path, replica: str, clock: Clock = time.time, hold_s: int = 300, *, metrics: Metrics | None = None
-    ):
-        super().__init__(replica, clock, hold_s, metrics)
-        self._path = path
-
-    def _read(self) -> tuple[VisibilityRecord | None, bytes | None]:
-        data = self._content()
-        return (None if data is None else _decode(data)), data
-
-    def _write(self, record: VisibilityRecord, version: object) -> bool:
-        with self._path.with_name(f"{self._path.name}.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if self._content() != version:
-                return False
-            atomic_write(self._path, _encode(record).encode())
-            return True
-
-    def _content(self) -> bytes | None:
-        try:
-            return self._path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-
 class KubeVisibilityStore(VisibilityStore):
     """The record in a ConfigMap, which must exist: creating it here would hide that it was deleted."""
 
@@ -330,11 +299,11 @@ class KubeVisibilityStore(VisibilityStore):
     def _read(self) -> tuple[VisibilityRecord | None, dict]:
         configmap = self._kube.request("GET", self._url)
         text = (configmap.get("data") or {}).get(RECORD_KEY)
-        return (None if text is None else _decode(text, configmap["metadata"]["uid"])), configmap
+        return (None if text is None else decode_record(text, configmap["metadata"]["uid"])), configmap
 
     def _write(self, record: VisibilityRecord, version: dict) -> bool:
         # `version` is the whole object read, so the API checks its resourceVersion and keeps its labels.
-        data = {**(version.get("data") or {}), RECORD_KEY: _encode(record)}
+        data = {**(version.get("data") or {}), RECORD_KEY: encode_record(record)}
         try:
             self._kube.request("PUT", self._url, {**version, "data": data})
         except KubeConflict:
