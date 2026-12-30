@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("git-object-cache")
 
+# What a fill may count on when it starts. The collector keeps at least this much available.
+FILL_RESERVE_BYTES = 256 * 1024**2
 # How long after its expiry a view stays, for a client that was handed it just before.
 EXPIRY_GRACE_S = 60
 

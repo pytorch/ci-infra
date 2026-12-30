@@ -66,6 +66,7 @@ class Call:
     repo: str
     max_bytes: int
     deadline: float
+    has_room: Callable[[], bool]
     exchanges: list[Exchange] = field(default_factory=list)
     sockets: set[socket.socket] = field(default_factory=set)
     running: int = 0
@@ -153,8 +154,10 @@ class Observer:
         return f"http://127.0.0.1:{self._listener.server_port}/{token}/{call.name}.git"
 
     @contextmanager
-    def call(self, repo: str, name: str, max_bytes: int, timeout_s: float) -> Iterator[tuple[str, Call]]:
-        call = Call(name, repo, max_bytes, time.monotonic() + timeout_s)
+    def call(
+        self, repo: str, name: str, max_bytes: int, timeout_s: float, has_room: Callable[[], bool] = lambda: True
+    ) -> Iterator[tuple[str, Call]]:
+        call = Call(name, repo, max_bytes, time.monotonic() + timeout_s, has_room)
         token = secrets.token_urlsafe(24)
         with self._lock:
             self._calls[token] = call
@@ -231,6 +234,8 @@ class Observer:
                     result.received += len(chunk)
                     if result.received > call.max_bytes or time.monotonic() > call.deadline:
                         raise http.client.HTTPException(f"cut after {result.received} bytes: too large or too slow")
+                    if not call.has_room():
+                        raise http.client.HTTPException(f"cut after {result.received} bytes: no room for the rest")
                     write(chunk)
                 if response.length:
                     raise http.client.IncompleteRead(b"", response.length)

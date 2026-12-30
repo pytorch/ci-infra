@@ -122,13 +122,24 @@ class Upstream:
         except ValueError as exc:
             raise UpstreamError(TRANSIENT, f"{name}: unusable ls-refs answer: {exc}") from exc
 
-    def fetch(self, repo_id: str, name: str, git_dir: Path, wants: Sequence[str]) -> None:
-        """Fetch these exact oids, and what they reach, into the bare repository `git_dir`."""
+    def fetch(
+        self,
+        repo_id: str,
+        name: str,
+        git_dir: Path,
+        wants: Sequence[str],
+        has_room: Callable[[], bool] = lambda: True,
+    ) -> None:
+        """Fetch these exact oids, and what they reach, into the bare repository `git_dir`. The
+        transfer is cut, a transient failure, once `has_room` says no."""
         limits = self._config.limits
         label = repo_label(self._config, repo_id)
         refspecs = "".join(f"{oid}:refs/new/{n}\n" for n, oid in enumerate(wants))
         try:
-            with self._observer.call(label, name, limits.max_fetch_bytes, limits.fill_timeout_s) as (token, call):
+            with self._observer.call(label, name, limits.max_fetch_bytes, limits.fill_timeout_s, has_room) as (
+                token,
+                call,
+            ):
                 run_git(
                     git_dir,
                     *("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--stdin"),

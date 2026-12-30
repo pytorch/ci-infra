@@ -14,6 +14,7 @@ import time
 from typing import TYPE_CHECKING
 
 from goc_barerepo import StorageError
+from goc_disk import FILL_RESERVE_BYTES
 from goc_metrics import repo_label
 from goc_observer import THROTTLED, WITHDRAWN
 from goc_state import RepoState
@@ -35,7 +36,6 @@ if TYPE_CHECKING:  # pragma: no cover (imports for annotations only)
 log = logging.getLogger("git-object-cache")
 
 ERROR = "error"
-FILL_RESERVE_BYTES = 256 * 1024**2
 MAX_FAILURES = 30
 
 
@@ -125,7 +125,8 @@ class FillGuard:
     def fetched(self, repo: RepoState, wants: Iterable[str], before: RepoRecord | None) -> Iterator[Path]:
         """A quarantine with these commits, for the caller to publish: the record still admits them."""
         with self._budget.reserve(FILL_RESERVE_BYTES), self._store.quarantine(repo.repo_id) as quarantine:
-            self._upstream.fetch(repo.repo_id, repo.name, quarantine, list(dict.fromkeys(wants)))
+            wanted = list(dict.fromkeys(wants))
+            self._upstream.fetch(repo.repo_id, repo.name, quarantine, wanted, lambda: self._budget.available() >= 0)
             self._visibility.admit(repo.name, before)
             yield quarantine
 
