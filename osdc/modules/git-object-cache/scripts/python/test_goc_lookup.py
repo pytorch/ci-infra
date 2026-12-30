@@ -120,7 +120,7 @@ def test_a_stale_main_is_a_hit_inside_the_window_only(world, fault):
     world.github.fail(ROOT, **fault)
     state = "transient" if fault["status"] == 502 else "backoff"
     assert a.lookup(world.oid, "pin-main")["main"]["refresh"] == "fresh"
-    for age in (61, 3601, 43200):
+    for age in (30, 61, 3601, 43200):
         a.tick(observed_at + age - world.clock.now)
         answer = a.lookup(world.oid, "pin-main")
         assert answer["main"] == {"oid": world.main, "observedAt": observed_at, "refresh": state}
@@ -137,6 +137,61 @@ def test_no_stale_main_is_served_when_the_window_is_zero(world):
     assert a.lookup(world.oid, "pin-main")["status"] == "hit"
     world.clock.now += 1
     empty(a.lookup(world.oid, "pin-main"), "miss")
+    world.github.recover(ROOT)
+    a.tick(300)
+    assert a.lookup(world.oid, "pin-main")["status"] == "hit"
+    world.github.fail(ROOT, status=502)
+    a.tick(30)
+    empty(a.lookup(world.oid, "pin-main"), "miss")
+
+
+def test_a_refresh_that_is_only_late_is_no_reason_to_serve_a_stale_main(world):
+    a = pinned(world)
+    a.scheduler.busy = True
+    a.tick(61)
+    for _ in range(2):
+        empty(a.lookup(world.oid, "pin-main"), "miss")
+    assert a.lookup(world.oid)["status"] == "hit"
+    a.scheduler.busy = False
+    asked = world.asked()
+    empty(a.lookup(world.oid, "pin-main"), "miss")
+    assert world.asked() == asked + 1
+    assert a.lookup(world.oid, "pin-main")["main"]["refresh"] == "fresh"
+
+
+def test_a_failure_of_the_replica_itself_is_no_reason_to_serve_a_stale_main(world, monkeypatch):
+    a = pinned(world)
+    world.root.tag("v1", world.root.commit({"r.txt": b"r\n"}, ref="refs/heads/work", parent=world.main))
+    monkeypatch.setattr("goc_fillguard.FILL_RESERVE_BYTES", 200 * 1024**3)
+    a.tick(30)
+    assert a.fills("error") == 1
+    empty(a.lookup(world.oid, "pin-main"), "miss")
+
+
+def test_a_replica_that_just_started_serves_no_stale_main_before_it_tried(world):
+    a = pinned(world)
+    world.github.fail(ROOT, status=502)
+    a.tick(30)
+    assert a.lookup(world.oid, "pin-main")["main"]["refresh"] == "transient"
+    a = world.restart(a)
+    a.scheduler.busy = True
+    empty(a.lookup(world.oid, "pin-main"), "miss")
+    a.scheduler.busy = False
+    a.tick()
+    assert a.lookup(world.oid, "pin-main")["main"]["refresh"] == "transient"
+
+
+def test_a_root_without_main_serves_pins_and_misses_every_main(world):
+    world.root.set_ref("refs/heads/trunk", world.main)
+    world.default_branch("trunk")
+    world.root.delete_ref(MAIN_REF)
+    a = world.replica()
+    a.tick()
+    asked = world.asked()
+    assert a.lookup(world.main)["status"] == "hit"
+    for profile in PROFILES[1:]:
+        empty(a.lookup(world.main, profile), "miss")
+    assert world.asked() == asked
 
 
 def test_a_stale_main_asks_for_a_refresh(world):
@@ -195,6 +250,21 @@ def test_pin_main_tags_needs_every_tag_verified(world):
     assert a.lookup(world.oid, "pin-main")["tagsComplete"] is False
 
 
+def test_a_new_tag_that_cannot_be_fetched_ends_the_claim_to_have_them_all(world):
+    a = pinned(world)
+    a.lookup(world.oid, "pin-main-tags")
+    assert a.lookup(world.oid, "pin-main-tags")["status"] == "hit"
+    world.root.tag("trunk/2", world.root.commit({"b.txt": b"b\n"}, ref="refs/heads/work", parent=world.main))
+    world.github.fail(ROOT, status=502, op="upload-pack")
+    a.tick(30)
+    empty(a.lookup(world.oid, "pin-main-tags"), "miss")
+    answer = a.lookup(world.oid, "pin-main")
+    assert (answer["status"], answer["main"]["refresh"], answer["tagsComplete"]) == ("hit", "transient", False)
+    world.github.recover(ROOT)
+    a.tick(30)
+    assert a.lookup(world.oid, "pin-main-tags")["status"] == "hit"
+
+
 def test_a_deleted_tag_moves_the_commit_to_a_view_without_it(world):
     world.root.tag("trunk/1", world.main)
     a = pinned(world)
@@ -248,7 +318,7 @@ def test_the_jobs_of_one_commit_share_a_view_while_others_are_filled(world):
         handles.add(a.lookup(world.oid, PROFILES[asked % 2])["generation"])
         asked += 1
     thread.join(WAIT_S)
-    assert len(a.repo().pins) == 9
+    assert len(a.repo().pins) == 10
     assert len(handles) == 1
     assert handles != {a.repo().current}
 
@@ -270,15 +340,16 @@ def test_an_outage_longer_than_a_view_lives_gives_a_fresh_handle_and_the_old_tim
     observed_at = world.clock.now
     first = a.lookup(world.oid, "pin-main")
     world.github.fail(ROOT, status=503)
-    world.clock.now += 1801
+    a.tick(1801)
     second = a.lookup(world.oid, "pin-main")
-    assert second["generation"] != first["generation"]
+    assert second["generation"] not in {None, first["generation"]}
     a = world.restart(a)
+    a.tick()
     assert a.lookup(world.oid, "pin-main") == second
-    world.clock.now += 3601
     a = world.restart(a)
+    a.tick(3601)
     third = a.lookup(world.oid, "pin-main")
-    assert third["generation"] not in {first["generation"], second["generation"]}
+    assert third["generation"] not in {None, first["generation"], second["generation"]}
     assert third["main"] == {"oid": world.main, "observedAt": observed_at, "refresh": "transient"}
     assert a.repo().generations[third["generation"]].expires_at == world.clock.now + 3600
     assert a.served(world.oid)
@@ -342,6 +413,13 @@ def test_a_root_lists_its_dependencies_whatever_the_status(with_lib):
         assert (answer["status"], answer["dependencies"]) == (status, listed)
     a.scheduler.busy = True
     assert a.lookup("2" * 40)["dependencies"] == listed
+
+
+def test_the_published_main_hits_at_once(world):
+    a = world.warm()
+    a.scheduler.busy = True
+    for profile in PROFILES[:2]:
+        assert a.lookup(world.main, profile)["status"] == "hit"
 
 
 def test_a_dependency_is_served_and_lists_nothing(with_lib):

@@ -1,14 +1,15 @@
-"""Tests of goc_publisher.py, goc_fillguard.py and goc_registry.py: replicas that share one
+"""Tests of goc_publisher.py, goc_refresh.py, goc_fillguard.py and goc_registry.py: replicas that share one
 visibility record fill themselves from a real git upstream, on clocks the tests move."""
 
 import threading
 import time
+from dataclasses import replace
 from email.utils import formatdate
 from pathlib import Path
 
 import goc_publisher
 import pytest
-from goc_barerepo import pack_dir
+from goc_barerepo import StorageError, pack_dir
 from goc_config import Limits, Root, ServiceConfig, dependency_repo_id
 from goc_disk import DiskBudget
 from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
@@ -18,15 +19,16 @@ from goc_lookup import LookupService
 from goc_metrics import Metrics
 from goc_publisher import Publisher
 from goc_refs import MAIN_REF
-from goc_scheduler import FillScheduler
+from goc_scheduler import BACKGROUND, FillScheduler
 from goc_state import Dependency, ReplicaState
 from goc_storage import RepoStore
-from goc_upstream import Upstream
+from goc_upstream import Upstream, UpstreamError
 from goc_visibility import VisibilityUnavailableError
 
 ROOT = "acme/root"
 LIB = "acme/lib"
 LIB_ID = dependency_repo_id(LIB)
+TRUNK, RELEASE = "refs/heads/trunk", "refs/heads/release/1.0"
 MISSING = "1" * 40
 OTHER_MISSING = "2" * 40
 WAIT_S = 20
@@ -156,11 +158,26 @@ class Replica:
             return False
         return True
 
+    def refuse_writes(self):
+        """Have the API server take no change of the visibility record, while it can be read. Returns
+        the withdrawals saved and the readers ended by the time of each change."""
+        before = []
+
+        def refused(*_):
+            before.append((set(ReplicaState.load(self.state.path).withdrawing), list(self.cancelled)))
+            raise OSError("forbidden")
+
+        self.visibility._write = refused
+        return before
+
+    def accept_writes(self):
+        del self.visibility._write
+
+    def gauge(self, name, **labels):
+        return self.metrics.registry.get_sample_value(f"git_object_cache_{name}", labels)
+
     def fills(self, outcome, repo="root"):
-        return (
-            self.metrics.registry.get_sample_value("git_object_cache_fills_total", {"repo": repo, "outcome": outcome})
-            or 0
-        )
+        return self.gauge("fills_total", repo=repo, outcome=outcome) or 0
 
 
 class World:
@@ -201,6 +218,9 @@ class World:
     def asked(self, name=ROOT):
         """Requests that reached the repository upstream."""
         return self.github.count(name, "ls-refs") + self.github.count(name, "discovery")
+
+    def default_branch(self, name):
+        run_git(self.root.git_dir, "symbolic-ref", "HEAD", f"refs/heads/{name}")
 
     def forgotten(self, name=ROOT):
         """Make the repository private."""
@@ -309,6 +329,27 @@ def test_deleted_tags_vanish_and_a_filtered_refresh_between_forgets_the_check(wo
     assert a.repo().tags_verified_at == world.clock.now
 
 
+@pytest.mark.parametrize("every_tag", [True, False])
+def test_a_changed_tag_ends_the_check_before_it_is_fetched(world, every_tag):
+    world.root.tag("v1", world.main)
+    a = world.warm()
+    a.publisher.want_tags("root")
+    a.tick(30)
+    assert a.repo().tags_verified_at == world.clock.now
+    if not every_tag:
+        a.repo().tags_wanted_until = 0
+    world.root.tag("v2", world.root.commit({"b.txt": b"b\n"}, ref="refs/heads/work", parent=world.main))
+    world.github.fail(ROOT, status=502, op="upload-pack")
+    a.tick(30)
+    assert a.fills("transient") == 1
+    assert a.repo().tags_verified_at == 0
+    assert ReplicaState.load(a.state.path).repos["root"].tags_verified_at == 0
+    world.github.recover(ROOT)
+    a.tick(30)
+    assert "refs/tags/v2" in a.refs()
+    assert a.repo().tags_verified_at == (world.clock.now if every_tag else 0)
+
+
 def test_a_root_with_complete_tags_lists_every_tag_always(world):
     world.root.tag("nightly", world.main)
     a = world.warm(roots=(Root("root", ROOT, complete_tags=True),))
@@ -335,13 +376,125 @@ def test_failed_refreshes_back_off_and_leave_the_observation_alone(world):
     assert a.repo().main.observed_at == int(world.clock.now)
 
 
-def test_a_root_without_main_is_a_failure(world, caplog):
-    world.root.set_ref("refs/heads/trunk", world.main)
+def test_an_upstream_that_lists_no_refs_changes_nothing(world, caplog):
+    a = world.warm()
     world.root.delete_ref(MAIN_REF)
+    a.tick(30)
+    assert a.fills("error") == 1
+    assert "lists no refs" in caplog.text
+    assert a.refs() == {MAIN_REF: world.main}
+
+
+@pytest.mark.parametrize("with_main", [True, False])
+def test_the_default_branch_is_upstream_s_head(world, with_main):
+    lib = world.repo(LIB)
+    pin = lib.commit({"l.txt": b"lib\n"})
+    trunk = world.root.commit(
+        {}, ref=TRUNK, parent=world.main, submodules={"lib": ("https://github.com/acme/lib", pin)}
+    )
+    world.default_branch("trunk")
+    if not with_main:
+        world.root.delete_ref(MAIN_REF)
     a = world.replica()
     a.tick()
-    assert a.fills("error") == 1
-    assert "has no refs/heads/main" in caplog.text
+    assert a.refs() == {TRUNK: trunk, **({MAIN_REF: world.main} if with_main else {})}
+    view = a.store.view_dir("root", a.repo().current)
+    assert run_git(view, "symbolic-ref", "HEAD").decode().strip() == TRUNK
+    assert [entry["name"] for entry in listed(a)] == [LIB]
+    assert trunk in a.repo().pins
+    assert (a.repo().main.oid if a.repo().main else None) == (world.main if with_main else None)
+    latest = a.visibility.read_authoritative().repos[ROOT].latest_main
+    assert (latest.oid if latest else None) == (world.main if with_main else None)
+    a.tick(30)
+    assert (a.fills("published"), a.fills("unchanged")) == (1, 1)
+
+
+def test_a_default_branch_that_switches_is_followed(world):
+    lib = world.repo(LIB)
+    pin = lib.commit({"l.txt": b"lib\n"})
+    release = world.root.commit(
+        {}, ref=RELEASE, parent=world.main, submodules={"lib": ("https://github.com/acme/lib", pin)}
+    )
+    a = world.warm()
+    refs = {MAIN_REF: world.main, RELEASE: release}
+    assert (a.refs(), listed(a)) == (refs, [])
+    asked = world.github.count(ROOT, "upload-pack")
+    world.default_branch("release/1.0")
+    a.tick(30)
+    assert (a.store.refs(a.repo()).head, a.refs()) == (RELEASE, refs)
+    assert [entry["name"] for entry in listed(a)] == [LIB]
+    assert a.repo().main.oid == world.main
+    world.default_branch("main")
+    a.tick(30)
+    assert a.store.refs(a.repo()).head == MAIN_REF
+    assert world.github.count(ROOT, "upload-pack") == asked
+
+
+def test_nothing_is_discovered_while_the_default_branch_is_unknown(nested, monkeypatch):
+    a = nested.replica()
+    probe = a.upstream.ls_refs
+    monkeypatch.setattr(a.upstream, "ls_refs", lambda *args: replace(probe(*args), head=None))
+    a.tick()
+    assert a.refs() == {MAIN_REF: nested.main}
+    assert a.repo().main.oid == nested.main
+    assert not a.state.registry
+    monkeypatch.undo()
+    a.tick(30)
+    assert len(listed(a)) == 2
+
+
+def test_the_published_heads_are_pins_and_come_back_from_the_store(world):
+    release = world.root.commit({"r.txt": b"release\n"}, ref=RELEASE, parent=world.main)
+    world.root.tag("v1", world.root.commit({"t.txt": b"t\n"}, ref="refs/heads/other", parent=world.main))
+    a = world.warm()
+    assert set(a.repo().pins) == {world.main, release}
+    shared = a.repo().pins[release]
+    del a.repo().pins[world.main]
+    asked = world.asked()
+    a.tick(30)
+    assert set(a.repo().pins) == {world.main, release}
+    assert a.repo().pins[release] == shared
+    assert world.asked() == asked + 1
+
+
+@pytest.mark.parametrize("first", ["refresh", "pin"])
+def test_a_refresh_and_a_client_fetch_the_new_main_once(world, first):
+    a = world.replica(scheduler=FillScheduler)
+    a.publisher.refresh_due()
+    until(lambda: a.state.repos.get("root") and a.repo().refresh == "fresh")
+    before = world.github.count(ROOT, "upload-pack")
+    newer = world.root.commit({"a.txt": b"two\n"})
+    gate = world.github.gate(ROOT)
+    asks = {
+        "refresh": lambda: a.publisher.request_refresh("root"),
+        "pin": lambda: a.publisher.request_pin("root", newer),
+    }
+    asks.pop(first)()
+    assert gate.arrived.wait(WAIT_S)
+    for ask in asks.values():
+        ask()
+    until(lambda: a.publisher._fill_guard._fetching.get(("root", newer), [None, 0])[1] == 2)
+    gate.set()
+    until(lambda: a.gauge("fills_running") == 0)
+    assert newer in a.repo().pins
+    assert a.repo().main.oid == newer
+    assert world.github.count(ROOT, "upload-pack") == before + 1
+
+
+def test_a_refresh_that_waited_for_a_throttled_fill_asks_nothing(world, monkeypatch):
+    a = world.warm()
+    world.root.commit({"a.txt": b"two\n"})
+    probe = a.upstream.ls_refs
+
+    def throttled_meanwhile(*args):
+        a.repo().cooldown_until = world.clock.now + 100
+        return probe(*args)
+
+    monkeypatch.setattr(a.upstream, "ls_refs", throttled_meanwhile)
+    before = world.github.count(ROOT, "upload-pack")
+    a.tick(30)
+    assert world.github.count(ROOT, "upload-pack") == before
+    assert (a.fills("cooldown"), a.repo().refresh, a.repo().main.oid) == (1, "backoff", world.main)
 
 
 @pytest.mark.parametrize("form", ["seconds", "http-date"])
@@ -412,17 +565,95 @@ def test_a_refresh_queued_before_a_cooldown_asks_nothing(world, monkeypatch):
 
 def test_the_gauges_show_the_main_s_age_and_state(world):
     a = world.warm()
+
+    def states():
+        return [a.gauge("main_refresh_state", repo="root", state=state) for state in ("fresh", "backoff", "transient")]
+
+    assert states() == [1, 0, 0]
     world.github.fail(ROOT, status=429, headers={"Retry-After": "500"})
-
-    def value(name, **labels):
-        return a.metrics.registry.get_sample_value(f"git_object_cache_{name}", {"repo": "root", **labels})
-
-    assert value("main_refresh_state", state="fresh") == 1
-    a.tick(100)
+    a.tick(30)
+    assert states() == [0, 1, 0]
+    assert a.gauge("main_age_seconds", repo="root") == 30
+    assert a.gauge("cooldown_seconds", repo="root") == 500
+    world.github.recover(ROOT)
+    world.github.fail(ROOT, status=502)
+    a.tick(500)
+    assert states() == [0, 0, 1]
+    world.github.recover(ROOT)
+    a.scheduler.busy = True
+    a.tick(300)
+    assert states() == [0, 0, 1]
+    a.scheduler.busy = False
     a.tick()
-    assert value("main_age_seconds") == 100
-    assert value("cooldown_seconds") == 500
-    assert [value("main_refresh_state", state=state) for state in ("fresh", "backoff", "transient")] == [0, 1, 0]
+    a.scheduler.busy = True
+    a.tick(60)
+    assert states() == [1, 0, 0]
+    a.tick(1)
+    assert states() == [0, 0, 0]
+
+
+def test_a_cooldown_that_a_fill_began_holds_the_refresh_back(world):
+    a = world.warm()
+    world.github.fail(ROOT, status=429, headers={"Retry-After": "120"}, op="upload-pack")
+    a.publisher.request_pin("root", world.pull(1))
+    asked = world.asked()
+    a.tick(29)
+    a.publisher.request_refresh("root")
+    assert a.repo().refresh == "fresh"
+    a.tick(1)
+    assert a.repo().refresh == "backoff"
+    assert world.asked() == asked
+    a.tick(90)
+    assert a.repo().refresh == "fresh"
+
+
+@pytest.mark.parametrize("fault", ["full disk", "transfer cut for lack of room", "damaged object"])
+def test_a_local_failure_is_not_upstream_s(world, monkeypatch, fault):
+    a = world.warm()
+    world.root.commit({"a.txt": b"two\n"}, ref=RELEASE)
+    if fault == "full disk":
+        a.publisher._fill_guard._budget.usage = lambda: (100 * GIB, 0)
+    elif fault == "damaged object":
+        monkeypatch.setattr("goc_storage.verify", lambda *_: (_ for _ in ()).throw(StorageError("incomplete history")))
+    else:
+
+        def cut(_repo_id, _name, _git_dir, _wants, has_room):
+            a.publisher._fill_guard._budget.usage = lambda: (100 * GIB, 0)
+            assert not has_room()
+            a.publisher._fill_guard._budget.usage = lambda: (100 * GIB, 90 * GIB)
+            raise UpstreamError("transient", "cut")
+
+        monkeypatch.setattr(a.upstream, "fetch", cut)
+    a.tick(30)
+    assert a.fills("error") == 1
+    assert a.repo().refresh == ""
+    assert a.repo().failures == 1
+
+
+def test_a_commit_found_in_the_store_does_not_end_the_back_off(world):
+    first = world.main
+    world.root.commit({"a.txt": b"two\n"})
+    a = world.warm()
+    world.github.fail(ROOT, status=502)
+    a.tick(30)
+    asked = world.asked()
+    assert a.publisher.request_pin("root", first) == "pending"
+    assert first in a.repo().pins
+    assert a.repo().failures == 1
+    a.publisher.request_refresh("root")
+    assert world.asked() == asked
+
+
+def test_a_restart_forgets_a_failure_and_keeps_a_success(world):
+    a = world.warm()
+    a = world.restart(a)
+    assert a.repo().refresh == "fresh"
+    world.github.fail(ROOT, status=502)
+    a.tick(30)
+    a = world.restart(a)
+    assert a.repo().refresh == ""
+    a.tick()
+    assert a.repo().refresh == "transient"
 
 
 # The main other replicas saw
@@ -584,11 +815,36 @@ def test_a_root_never_published_is_refreshed_before_it_takes_pins(world):
     a.scheduler.busy = False
     assert a.publisher.request_pin("root", oid) == "pending"
     assert a.repo().main.oid == world.main
-    assert not a.repo().pins
-    assert a.publisher.request_pin("root", oid) == "pending"
-    assert oid in a.repo().pins
+    assert set(a.repo().pins) == {world.main, oid}
     a.scheduler.busy = True
     assert a.publisher.request_pin("root", world.pull(2)) == "busy"
+
+
+def test_commits_asked_for_before_the_first_refresh_are_filled_after_it(world):
+    a = world.replica(max_pending_fills=2)
+    a.scheduler.busy = True
+    first, told, late = (world.pull(n) for n in range(3))
+    for _ in range(2):
+        assert a.publisher.request_pin("root", first) == "busy"
+        assert a.publisher.request_pin("root", told, from_peer=True) == "busy"
+        assert a.publisher.request_pin("root", late) == "busy"
+    assert a.notified == [("root", first)]
+    a.scheduler.busy = False
+    a.tick()
+    assert set(a.repo().pins) == {world.main, first, told}
+    assert a.notified == [("root", first)]
+
+
+def test_an_early_commit_with_no_room_in_the_queue_waits_for_the_next_refresh(world):
+    a = world.replica()
+    oid = world.pull(1)
+    submit, running = a.scheduler.submit, a.scheduler.running
+    a.scheduler.submit = lambda key, *job: "busy" if running else submit(key, *job)
+    assert a.publisher.request_pin("root", oid) == "pending"
+    assert set(a.repo().pins) == {world.main}
+    a.scheduler.submit = submit
+    a.tick(30)
+    assert oid in a.repo().pins
 
 
 def test_a_root_never_published_misses_while_it_backs_off(world):
@@ -639,7 +895,7 @@ def test_a_withdrawal_reaches_a_replica_that_only_sees_failures(world):
     world.forgotten()
     a.tick()
     assert a.fills("withdrawn") == 1
-    assert a.cancelled == [ROOT]
+    assert set(a.cancelled) == {ROOT}
     assert a.repo().current is None
     assert b.repo().current
     assert b.eligible() is None
@@ -680,16 +936,7 @@ def test_a_fill_that_a_withdrawal_overtakes_publishes_nothing(world):
 def test_a_poll_never_waits_for_a_publication(world):
     a = world.warm()
     a.visibility.withdraw(ROOT, "gone")
-    held, release = threading.Event(), threading.Event()
-
-    def publication():
-        with a.store.repo_lock("root"):
-            held.set()
-            release.wait(WAIT_S)
-
-    thread = threading.Thread(target=publication)
-    thread.start()
-    held.wait(WAIT_S)
+    end = held_lock(a)
     a.poll()
     assert a.cancelled == [ROOT]
     assert a.repo().current
@@ -697,8 +944,7 @@ def test_a_poll_never_waits_for_a_publication(world):
     world.clock.now += 300
     a.publisher.request_pin("root", world.pull(1))
     assert a.fills("error") == 1
-    release.set()
-    thread.join(WAIT_S)
+    end()
     a.poll()
     assert a.repo().current is None
 
@@ -730,23 +976,206 @@ def test_a_repository_that_was_never_public_is_not_asked_about_all_the_time(worl
     assert a.publisher.request_pin("root", world.main) == "miss"
     a.tick(299)
     assert world.asked() == 1
-    assert ROOT not in a.visibility.read_authoritative().repos
+    entry = a.visibility.read_authoritative().repos[ROOT]
+    assert (entry.public, entry.epoch) == (False, 1)
     world.public_again()
     a.tick(1)
     assert a.eligible()
 
 
-def test_data_goes_even_when_the_withdrawal_cannot_be_recorded(world, monkeypatch):
+@pytest.mark.parametrize("again", [False, True], ids=["first fill", "after the hold"])
+def test_a_success_older_than_the_peer_s_withdrawal_admits_nothing(world, monkeypatch, again):
+    a, b = world.replica("a"), world.replica("b")
+
+    def gone(*_):
+        raise UpstreamError("withdrawn", "HTTP 404")
+
+    monkeypatch.setattr(b.upstream, "ls_refs", gone)
+    if again:
+        b.tick()
+        world.clock.now += 300
+    probe = a.upstream.ls_refs
+
+    def overtaken(*args):
+        listed = probe(*args)
+        b.tick()
+        return listed
+
+    monkeypatch.setattr(a.upstream, "ls_refs", overtaken)
+    a.tick()
+    assert a.fills("withdrawn") == 1
+    entry = a.visibility.read_authoritative().repos[ROOT]
+    assert (entry.public, entry.epoch) == (False, 1)
+    assert a.eligible() is None
+    assert a.repo().current is None
+
+
+def test_a_withdrawal_that_cannot_be_recorded_ends_the_serving_here_and_is_recorded_later(world):
+    a, b = world.warm("a"), world.warm("b")
+    world.forgotten()
+    before = a.refuse_writes()
+    a.tick(30)
+    assert before == [({ROOT}, [ROOT])]
+    assert a.fills("error") == 1
+    assert a.repo().current is None
+    assert not a.store.store_dir("root").exists()
+    assert b.lookup(world.main)["status"] == "hit"
+
+    a = world.restart(a)
+    a.refuse_writes()
+    world.public_again()
+    asked = world.asked()
+    a.tick(1)
+    a.tick(31)
+    assert a.lookup(world.main)["status"] == "miss"
+    assert world.asked() == asked
+    assert not a.cancelled
+    assert b.eligible()
+
+    a.accept_writes()
+    a.tick(1)
+    entry = b.visibility.read_authoritative().repos[ROOT]
+    assert (entry.public, entry.epoch, entry.updated_by) == (False, 1, "a")
+    assert "HTTP 401" in entry.reason
+    assert b.lookup(world.main)["status"] == "miss"
+    assert not a.state.withdrawing
+    assert not ReplicaState.load(a.state.path).withdrawing
+    a.tick(300)
+    assert a.lookup(world.main)["status"] == "hit"
+
+
+def test_a_withdrawal_ends_the_serving_even_when_the_state_cannot_be_saved(world, monkeypatch):
     a = world.warm()
     world.forgotten()
 
-    def unavailable(*_):
-        raise VisibilityUnavailableError("down")
+    def full():
+        raise OSError("disk full")
 
-    monkeypatch.setattr(a.visibility, "withdraw", unavailable)
-    a.tick(30)
+    monkeypatch.setattr(a.state, "save", full)
+    a.refuse_writes()
+    a.publisher.request_pin("root", MISSING)
+    assert a.cancelled
+    assert a.eligible() is None
+
+
+def held_lock(replica, repo_id="root"):
+    """Hold a repository as a publication does, on another thread. Returns what ends it."""
+    held, release = threading.Event(), threading.Event()
+
+    def publication():
+        with replica.store.repo_lock(repo_id):
+            held.set()
+            release.wait(WAIT_S)
+
+    thread = threading.Thread(target=publication)
+    thread.start()
+    held.wait(WAIT_S)
+
+    def end():
+        release.set()
+        thread.join(WAIT_S)
+
+    return end
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_withdrawal_during_a_publication_is_recorded_once_and_cleaned_up_after_it(world, refused):
+    a = world.warm()
+    world.forgotten()
+    end = held_lock(a)
+    if refused:
+        a.refuse_writes()
+    a.publisher.request_pin("root", MISSING)
+    assert a.repo().current
+    assert a.eligible() is None
+    if refused:
+        a.tick(1)
+        a.accept_writes()
+    a.tick(1)
+    recorded = a.visibility.read_authoritative().repos[ROOT]
+    assert (recorded.public, recorded.epoch) == (False, 1)
+    a.tick(1)
+    a.tick(1)
+    assert a.visibility.read_authoritative().repos[ROOT] == recorded
+    assert set(a.state.withdrawing) == {ROOT}
+    end()
+    a.tick(1)
     assert a.repo().current is None
+    assert not a.state.withdrawing
+
+
+@pytest.mark.parametrize("kind", ["withdrawn", "throttled"])
+def test_an_answer_for_a_repository_purged_meanwhile_is_kept(nested, monkeypatch, kind):
+    a = nested.warm()
+
+    def purged_meanwhile(*_):
+        a.publisher._fill_guard.forget(a.repo(LIB_ID))
+        raise UpstreamError(kind, "HTTP 404")
+
+    monkeypatch.setattr(a.upstream, "fetch", purged_meanwhile)
+    a.publisher.request_pin(LIB_ID, MISSING)
+    assert a.fills(kind, "dependency") == 1
+    assert LIB_ID not in a.state.repos
+    assert a.visibility.read_authoritative().repos[LIB].public == (kind == "throttled")
+    assert not a.state.withdrawing
+
+
+def test_a_withdrawal_that_cannot_be_recorded_does_not_stop_the_others(world, monkeypatch, caplog):
+    a = world.warm()
+    a.state.withdrawing.update({"a/first": "HTTP 404", "b/second": "HTTP 451"})
+    withdraw = a.visibility.withdraw
+
+    def refused(name, reason):
+        if name == "a/first":
+            raise VisibilityUnavailableError("down")
+        return withdraw(name, reason)
+
+    monkeypatch.setattr(a.visibility, "withdraw", refused)
+    a.tick(30)
+    assert a.state.withdrawing == {"a/first": "HTTP 404"}
+    assert "a/first: the withdrawal is still to be recorded" in caplog.text
+    assert a.visibility.read_authoritative().repos["b/second"].reason == "HTTP 451"
+    assert a.fills("unchanged") == 1
+
+
+def test_a_record_restored_to_an_older_epoch_is_refused_after_a_restart(world):
+    a = world.warm()
+    path = world.path / "visibility.json"
+    older = path.read_text()
+    a.visibility.withdraw(ROOT, "HTTP 404")
+    a.poll()
+    a.tick(300)
+    assert a.repo().epoch == 1
+    assert a.eligible()
+
+    path.write_text(older)
+    a = world.restart(a)
+    asked = world.asked()
+    a.tick(30)
+    a.publisher.request_pin("root", world.main)
+    assert a.visibility.read_authoritative().repos[ROOT].public
+    assert a.lookup(world.main)["status"] == "miss"
+    assert world.asked() == asked
     assert a.fills("error") == 1
+
+    path.unlink()
+    a = world.restart(a)
+    assert a.state.epochs == {}
+    a.tick()
+    assert a.lookup(world.main)["status"] == "hit"
+
+
+def test_a_recreated_record_is_followed_once_no_publication_holds_the_data(world):
+    a = world.warm()
+    end = held_lock(a)
+    (world.path / "visibility.json").unlink()
+    a.poll()
+    assert a.repo().current
+    assert a.eligible() is None
+    end()
+    a.poll()
+    assert a.repo().current is None
+    assert a.state.incarnation == a.visibility.read_authoritative().incarnation
 
 
 def test_a_recreated_record_purges_everything(world):
@@ -806,10 +1235,10 @@ def test_the_published_main_registers_its_submodules_and_theirs(nested):
     assert a.refs(deep_id) == {MAIN_REF: nested.deep_newer}
     assert a.publisher.repo_name(deep_id) == "other/deep"
     again = nested.restart(a)
-    asked = nested.asked(LIB)
+    before = nested.github.count(LIB, "upload-pack")
     again.tick(30)
     assert listed(again) == listed(a)
-    assert nested.asked(LIB) == asked
+    assert nested.github.count(LIB, "upload-pack") == before
 
 
 def test_a_walk_queued_before_a_purge_does_nothing(nested, monkeypatch):
@@ -867,8 +1296,16 @@ def test_a_commit_whose_gitmodules_git_refuses_stays_out(world):
     oid = world.root.commit({}, ref="refs/pull/1/head", submodules={"m": ("--upload-pack=touch /tmp/x", MISSING)})
     a.publisher.request_pin("root", oid)
     assert a.publisher.request_pin("root", oid) == "miss"
-    assert not a.repo().pins
+    assert oid not in a.repo().pins
     assert a.eligible()
+
+
+def test_a_branch_git_refuses_is_no_reason_for_a_stale_main(world):
+    a = world.warm()
+    world.root.commit({}, ref="refs/heads/release/1.0", submodules={"m": ("--upload-pack=touch /tmp/x", MISSING)})
+    a.tick(30)
+    assert a.repo().refresh == ""
+    assert a.fills("invalid") == 1
 
 
 def test_a_withdrawn_dependency_is_not_listed_and_recovers(nested):
@@ -884,6 +1321,85 @@ def test_a_withdrawn_dependency_is_not_listed_and_recovers(nested):
     nested.clock.now += 300
     a.publisher.request_pin(LIB_ID, nested.lib_oid)
     assert listed(a)[0]["pins"] == [nested.lib_oid]
+
+
+def test_a_warm_dependency_that_goes_private_is_noticed_and_comes_back_by_itself(nested):
+    a = nested.warm("a")
+    a.tick(1)
+    assert nested.github.count(LIB, "ls-refs") == 1
+    b = nested.warm("b")
+    nested.forgotten(LIB)
+    a.tick(899)
+    b.tick()
+    for replica in (a, b):
+        assert replica.eligible(LIB_ID) is None
+        assert replica.repo(LIB_ID).current is None
+        answer = replica.lookup(nested.main)
+        assert (answer["status"], [dep["name"] for dep in answer["dependencies"]]) == ("hit", ["Other/Deep"])
+    nested.public_again(LIB)
+    a.tick(900)
+    b.tick()
+    for replica in (a, b):
+        dependencies = replica.lookup(nested.main)["dependencies"]
+        assert {dep["repoId"]: dep["pins"] for dep in dependencies}[LIB_ID] == sorted([nested.lib_oid, nested.lib_old])
+        assert replica.repo(LIB_ID).epoch == 1
+
+
+def test_a_check_changes_nothing_but_on_a_clear_answer(nested):
+    a = nested.warm()
+    nested.github.fail(LIB, status=502, times=1)
+    a.tick(900)
+    assert a.fills("transient", "dependency") == 1
+    assert a.eligible(LIB_ID)
+    nested.github.fail(LIB, status=429, headers={"Retry-After": "5000"}, times=1)
+    a.tick(900)
+    assert a.eligible(LIB_ID)
+    until_time = nested.clock.now + 5000
+    assert ReplicaState.load(a.state.path).repos[LIB_ID].cooldown_until == until_time
+    asked = nested.asked(LIB)
+    a.tick(900)
+    assert a.fills("cooldown", "dependency") == 1
+    assert nested.asked(LIB) == asked
+
+
+def test_every_dependency_is_checked_after_a_start_a_few_at_a_time(nested):
+    roots = (Root("root", ROOT), Root("other", "acme/other"))
+    nested.repo("acme/other").commit(
+        {},
+        submodules={
+            "lib": ("https://github.com/acme/lib", nested.lib_old),
+            "root": (f"https://github.com/{ROOT}", nested.main),
+        },
+    )
+    a = nested.warm(roots=roots)
+    a.tick(1)
+    assert set(a.state.registry["other"]) == {LIB, ROOT, "other/deep"}
+    nested.forgotten()
+    a = nested.restart(a, roots=roots, max_background_fills=1)
+    a.scheduler.busy = True
+    a.tick()
+    a.scheduler.busy = False
+    a.scheduler.submitted.clear()
+    for _ in range(3):
+        a.tick(1)
+    checks = [(key, priority) for key, priority in a.scheduler.submitted if key[1] == "check"]
+    assert sorted(checks) == sorted(
+        ((repo_id, "check"), BACKGROUND) for repo_id in (LIB_ID, dependency_repo_id("other/deep"))
+    )
+    assert a.eligible() is None
+
+
+def test_checks_leave_the_queue_to_the_clients(nested):
+    a = nested.restart(nested.warm(), max_background_fills=1)
+    held = []
+    a.scheduler.submit = lambda key, _priority, job: held.append((key[1], job)) or "started"
+    for _ in range(3):
+        a.tick(1)
+    checks = [job for kind, job in held if kind == "check"]
+    assert len(checks) == 1
+    checks[0]()
+    a.tick(1)
+    assert [kind for kind, _ in held].count("check") == 2
 
 
 def test_the_listed_pins_are_the_latest_used(nested):
@@ -960,6 +1476,22 @@ def test_a_root_that_is_another_s_submodule_waits_for_its_own_refresh(nested):
     assert a.repo("lib").current is None
 
 
+def test_the_names_of_a_root_are_one_dependency_that_carries_them(nested):
+    renamed = nested.repo("acme/lib-renamed")
+    oid = renamed.commit({"l.txt": b"renamed\n"})
+    nested.root.commit(
+        {},
+        submodules={
+            "old": ("https://github.com/acme/lib", oid),
+            "new": ("https://github.com/ACME/Lib-Renamed", oid),
+        },
+    )
+    a = nested.replica(roots=(Root("lib", "Acme/Lib-Renamed", ("Acme/Lib",)), Root("root", ROOT)))
+    a.tick()
+    assert listed(a) == [{"repoId": "lib", "name": "Acme/Lib-Renamed", "aliases": ["Acme/Lib"], "pins": [oid]}]
+    assert set(a.state.registry["root"]) == {"acme/lib-renamed"}
+
+
 def test_the_first_fills_of_a_dependency_wait_for_one_another(nested):
     a = nested.warm()
     record = nested.restart(a, scheduler=FillScheduler)
@@ -973,7 +1505,7 @@ def test_the_first_fills_of_a_dependency_wait_for_one_another(nested):
     until(lambda: {nested.lib_oid, nested.lib_old} <= set(record.state.repos.get(LIB_ID).pins))
     assert nested.github.count(LIB, "ls-refs") == before + 1
     assert nested.github.count(LIB, "upload-pack") <= 3
-    until(lambda: not record.publisher._fetching)
+    until(lambda: not record.publisher._fill_guard._fetching)
 
 
 def test_a_walk_and_a_client_fetch_the_same_commit_once(nested):
@@ -1004,6 +1536,15 @@ def test_a_dependency_that_became_a_root_starts_anew_under_its_id(nested):
     a.tick(30)
     assert a.repo("lib").main.oid == nested.lib_oid
     assert listed(a)[0]["repoId"] == "lib"
+
+
+def test_restored_names_of_what_became_one_root_are_merged(nested):
+    a = nested.warm()
+    roots = (Root("root", ROOT), Root("lib", LIB, ("Other/Deep",)))
+    a.state.registry["root"][LIB].last_seen -= 100
+    a.state.save()
+    a = nested.restart(a, roots=roots)
+    assert a.state.registry["root"] == {LIB: Dependency("lib", "Other/Deep", nested.clock.now)}
 
 
 def test_an_id_given_to_another_repository_loses_its_data(nested):

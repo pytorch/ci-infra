@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from goc_metrics import Metrics
 
 NOT_FOUND = "not_found"
+INVALID = "invalid"
 LS_REFS_TIMEOUT_S = 60
 LS_REFS_MAX_BYTES = 64 * 1024**2
 FETCH_CONFIG = {
@@ -33,7 +34,8 @@ FETCH_CONFIG = {
 
 
 class UpstreamError(RuntimeError):
-    """`kind` is withdrawn, throttled, transient or not_found. `retry_at` is upstream's own deadline."""
+    """`kind` is withdrawn, throttled, transient or not_found, or invalid when upstream did its part
+    and git failed here, such as on objects it refuses. `retry_at` is upstream's own deadline."""
 
     def __init__(self, kind: str, message: str = "", retry_at: float | None = None):
         super().__init__(message or kind)
@@ -155,7 +157,7 @@ class Upstream:
                 raise _http_error(name, failed) from exc
             if any(f"not our ref {oid}" in exc.stderr for oid in wants):
                 raise UpstreamError(NOT_FOUND, f"{name}: upstream does not have the commit") from exc
-            raise UpstreamError(TRANSIENT, f"{name}: {exc}") from exc
+            raise UpstreamError(TRANSIENT if failed else INVALID, f"{name}: {exc}") from exc
 
 
 def _http_error(name: str, exchange: Exchange) -> UpstreamError:

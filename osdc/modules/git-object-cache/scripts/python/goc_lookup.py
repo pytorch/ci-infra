@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING
 from goc_barerepo import StorageError
 from goc_config import API_VERSION, PROFILE_PIN, PROFILE_TAGS
 from goc_metrics import repo_label
-from goc_publisher import FRESH, MISS, PENDING, refresh_state
+from goc_observer import TRANSIENT
+from goc_publisher import MISS, PENDING
+from goc_refresh import BACKOFF, FRESH, refresh_state
 from goc_state import Pin
 from goc_visibility import VisibilityUnavailableError
 
@@ -101,7 +103,7 @@ class LookupService:
         root = self._config.root_by_id(repo_id)
         entry = record.repos.get(name)
         if entry and not entry.public:
-            # Refreshes probe a withdrawn root again. Nothing but a client's ask does it for a dependency.
+            # Refreshes probe a withdrawn root again. A dependency wanted now need not wait for its next check.
             if not root and self._clock() - entry.updated_at >= self._limits.withdrawal_hold_s:
                 self._publisher.request_pin(repo_id, oid)
             return MISS, None, []
@@ -127,14 +129,19 @@ class LookupService:
             main = repo.main
             refresh = refresh_state(repo, now, self._limits)
             tags_verified = self._tags_verified(repo, now)
+        if main is None:
+            # A dependency, or a root whose upstream has no such branch.
+            return None
         every_tag = profile == PROFILE_TAGS
-        published = main is not None and latest is not None and latest.oid == main.oid
+        published = latest is not None and latest.oid == main.oid
         usable = published and 0 < main.observed_at <= now + MAX_CLOCK_SKEW_S
         ready = usable and refresh == FRESH and (tags_verified or not every_tag)
         if not ready:
             self._publisher.request_refresh(repo.repo_id)
-            stale_ok = usable and not every_tag and now - main.observed_at <= self._config.max_stale_main_s
-            if not stale_ok:
+            # Zero forbids a stale main, whatever its age.
+            allowed = self._config.max_stale_main_s
+            tolerable = refresh in (TRANSIENT, BACKOFF) and allowed > 0 and now - main.observed_at <= allowed
+            if every_tag or not (usable and tolerable):
                 return None
         handle = self._handle(repo, oid, main.oid, same_refs=every_tag)
         if handle is None:

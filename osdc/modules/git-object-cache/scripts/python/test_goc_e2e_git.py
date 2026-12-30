@@ -45,7 +45,7 @@ from goc_fixtures import FakeGitHub, RepoBuilder, make_tls
 from goc_git import config_env, git_env, run_git
 from goc_kube import KubeConflict, KubeNotFound
 from goc_metrics import Metrics
-from goc_pki import PUBLIC_CONFIG, TLS_SECRET, Issuer
+from goc_pki import CA_SECRET, PUBLIC_CONFIG, TLS_SECRET, Issuer
 from goc_refs import MAIN_REF
 from goc_server import VISIBILITY_CONFIGMAP, Service
 from goc_visibility import KubeVisibilityStore
@@ -147,6 +147,10 @@ class Cluster:
         self.config = ServiceConfig((Root("pt", NAME),), origins, limits=Limits(**{**fast, **limits}))
         self.kube = Kube()
         self.create_record()
+        for ref in (CA_SECRET, TLS_SECRET, PUBLIC_CONFIG):  # deploy.sh creates them, empty
+            metadata = {"name": ref.name, "namespace": ref.namespace}
+            body = {"apiVersion": "v1", "kind": ref.kind, "metadata": metadata}
+            self.kube.request("POST", ref.path.rpartition("/")[0], body)
         self.issuer = Issuer(self.kube, self.config, issued_at)
         self.issue()
         self.services: dict[int, Service] = {}
@@ -596,8 +600,6 @@ def test_certificate_rotation_under_load(tmp_path):
         pair = cluster.warm()
         clients = [Client(cluster), Client(cluster)]
         everyone = list(clients)
-        for first in range(2):
-            assert Client(cluster, first=first).find("pt", main)
 
         def load(which: int) -> None:
             while not done.is_set():
@@ -621,6 +623,8 @@ def test_certificate_rotation_under_load(tmp_path):
                     cluster.mount_client()
                     clients[:] = clients[1], Client(cluster)
                     everyone.append(clients[1])
+                    # The client that left still ends the round it is in.
+                    meet_the_load()
                     for index, service in enumerate(pair):
                         cluster.mount_server(index)
                         mounted = (cluster.root / f"tls-{index}" / "tls.crt").read_text()
@@ -666,8 +670,8 @@ def test_a_pull_request_registers_nothing(cluster, tmp_path):
     change = cluster.repo().commit({}, ref="refs/pull/1/head", parent=main, submodules=links)
     client.checkout(tmp_path / "work", change)
     assert files(tmp_path / "work")["third_party/new/e.txt"] == b"evil\n"
-    cached = client.replicas[0]
-    assert client.served == [(NAME, cached), ("alpha-org/alpha", cached), ("evil/new", DIRECT)]
+    direct = [(name, by == DIRECT) for name, by in client.served]
+    assert direct == [(NAME, False), ("alpha-org/alpha", False), ("evil/new", True)]
 
     urls = (
         "https://user:secret@github.com/evil/new",

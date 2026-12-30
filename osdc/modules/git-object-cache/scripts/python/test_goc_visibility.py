@@ -346,17 +346,44 @@ def test_withdraw_raises_the_epoch_once(backend):
     store.observe_main(NAME, M1, 1, 0)
     gone = store.withdraw(NAME, "HTTP 404 " + "x" * 1000)
     assert (gone.public, gone.epoch, gone.latest_main, len(gone.reason)) == (False, 1, None, 200)
-    text = backend.text
-    assert backend.store("git-b").withdraw(NAME, "HTTP 451") == gone
-    assert backend.text == text
+    again = backend.store("git-b").withdraw(NAME, "HTTP 451")
+    assert (again.public, again.epoch, again.reason) == (False, 1, "HTTP 451")
+    assert entry(store) == again
 
 
-def test_withdrawing_an_unknown_repo_writes_nothing(backend):
+def test_a_withdrawal_beats_the_late_first_fill_of_a_peer(backend):
+    a, b = backend.store("git-a"), backend.store("git-b")
+    before = entry(a)
+    gone = b.withdraw(NAME, "HTTP 404")
+    assert (before, gone.public, gone.epoch) == (None, False, 1)
+    with pytest.raises(WithdrawnError, match="withdrawn at epoch 1"):
+        a.admit(NAME, before)
+    assert entry(a) == gone
+
+
+@pytest.mark.parametrize("ahead", [-20, 0, 20])
+def test_a_repeated_withdrawal_beats_an_older_success_and_starts_the_hold_again(backend, ahead):
+    clock = Clock()
+    a, b = backend.store("git-a", clock), backend.store("git-b", Clock(clock.now + HOLD_S + ahead))
+    a.admit(NAME, None)
+    a.withdraw(NAME, "HTTP 404")
+    clock.now += HOLD_S
+    before = entry(a)
+    again = b.withdraw(NAME, "HTTP 404")
+    assert (again.epoch, again.updated_at) == (1, clock.now + ahead)
+    with pytest.raises(WithdrawnError):
+        a.admit(NAME, before)
+    clock.now += ahead + HOLD_S - 1
+    with pytest.raises(WithdrawnError):
+        a.admit(NAME, again)
+    clock.now += 1
+    assert a.admit(NAME, again).public
+
+
+def test_withdrawals_in_the_same_second_differ(backend):
     store = backend.store()
-    store.read_authoritative()
-    text = backend.text
-    assert store.withdraw(NAME, "HTTP 404") is None
-    assert backend.text == text
+    first, second = store.withdraw(NAME, "HTTP 404"), store.withdraw(NAME, "HTTP 404")
+    assert (second.epoch, second.updated_at) == (first.epoch, first.updated_at + 1)
 
 
 def test_a_late_fill_never_undoes_a_withdrawal(backend):

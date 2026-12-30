@@ -61,7 +61,8 @@ class LatestMain:
 
 @dataclass(frozen=True)
 class RepoRecord:
-    """`updated_at`, `updated_by` and `reason` are of the last change of `public`."""
+    """`updated_at`, `updated_by` and `reason` are of the last change of `public`, or of the last
+    answer that confirmed a withdrawal."""
 
     name: str
     public: bool
@@ -213,18 +214,18 @@ class VisibilityStore(ABC):
                 self._newest = record
         return record, version
 
-    def _change(self, name: str, change: Change) -> tuple[RepoRecord | None, bool]:
-        """The repository's entry after `change`, and whether that wrote anything."""
+    def _change(self, name: str, change: Change) -> RepoRecord | None:
+        """The repository's entry after `change`, which returns the one it is given to write nothing."""
         with self._changing:
             for attempt in range(CAS_ATTEMPTS):
                 record, version = self._load()
                 old = record.repos.get(name)
                 new = change(old)
                 if new is old:
-                    return old, False
+                    return old
                 with _or_unavailable("change"):
                     if self._write(replace(record, repos={**record.repos, name: new}), version):
-                        return new, True
+                        return new
                 time.sleep(CAS_BACKOFF_S * attempt)
         raise VisibilityUnavailableError(f"the visibility record of {name} kept changing")
 
@@ -244,19 +245,25 @@ class VisibilityStore(ABC):
                 return RepoRecord(name, True, old.epoch, None, now, self._replica, "anonymous access again")
             raise WithdrawnError(f"{name} was withdrawn at epoch {old.epoch}: {old.reason}")
 
-        return self._change(name, change)[0]
+        return self._change(name, change)
 
-    def withdraw(self, name: str, reason: str) -> RepoRecord | None:
-        """Record that upstream no longer serves the repository to anonymous clients."""
+    def withdraw(self, name: str, reason: str) -> RepoRecord:
+        """Record that upstream does not serve the repository to anonymous clients. The entry changes
+        even when it says so already: a request that succeeded before this answer admits nothing."""
+        first = False
 
-        def change(old: RepoRecord | None) -> RepoRecord | None:
-            if old is None or not old.public:
-                return old
-            now = int(self._clock())
-            return RepoRecord(name, False, old.epoch + 1, None, now, self._replica, reason[:REASON_LIMIT])
+        def change(old: RepoRecord | None) -> RepoRecord:
+            nonlocal first
+            first = old is None or old.public
+            epoch, now = old.epoch if old else 0, int(self._clock())
+            if first:
+                epoch += 1
+            else:
+                now = max(now, old.updated_at + 1)
+            return RepoRecord(name, False, epoch, None, now, self._replica, reason[:REASON_LIMIT])
 
-        entry, written = self._change(name, change)
-        if written:
+        entry = self._change(name, change)
+        if first:
             log.warning("%s withdrawn at epoch %d: %s", name, entry.epoch, entry.reason)
             if self._metrics:
                 self._metrics.withdrawals.inc()
@@ -274,7 +281,7 @@ class VisibilityStore(ABC):
                 return old
             return replace(old, latest_main=LatestMain(oid, observed_at, after_seq + 1, self._replica))
 
-        entry, _ = self._change(name, change)
+        entry = self._change(name, change)
         return entry is not None and entry.latest_main is not None and entry.latest_main.oid == oid
 
 

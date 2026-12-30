@@ -103,13 +103,6 @@ def pinned(cluster: Cluster, oid: str) -> bool:
     return all(oid in service.state.repos["pt"].pins for service in cluster.services.values())
 
 
-def pin(cluster: Cluster, *oids: str) -> None:
-    """Have both replicas hold these commits for their clients."""
-    for oid in oids:
-        for first in range(2):
-            assert Client(cluster, first=first).find("pt", oid)
-
-
 def quiet(cluster: Cluster) -> None:
     for service in cluster.services.values():
         wait_until(lambda service=service: idle(service))
@@ -153,7 +146,6 @@ class TestThrottled:
         main = cluster.repo().commit({"README": b"one\n"})
         cluster.repo().tag("v1.0", main)
         pair = cluster.warm()
-        pin(cluster, main)
         client = Client(cluster, speed=20)
         before = {origin: client.ask(origin, "pt", main, "pin-main")["main"] for origin in client.replicas}
         cluster.fail(**self.ANSWER)
@@ -162,7 +154,6 @@ class TestThrottled:
         quiet(cluster)
         cluster.recover()
         asked = requests(cluster)
-        cluster.clock.ahead += 40
         unseen = cluster.repo().commit({"README": b"two\n"}, ref=PULL, parent=main)
         for origin in client.replicas:
             stale = client.ask(origin, "pt", main, "pin-main")
@@ -171,6 +162,7 @@ class TestThrottled:
             assert client.ask(origin, "pt", main, "pin-main-tags")["status"] == "miss"
         assert client.find("pt", unseen) is None
         assert client.waited < BUDGET_S
+        cluster.clock.ahead += 40
         for service in pair:
             service.publisher.refresh_due()
         quiet(cluster)
@@ -184,7 +176,6 @@ class TestThrottled:
     def test_a_fill(self, cluster, tmp_path):
         main = cluster.repo().commit({"README": b"one\n"})
         cluster.warm()
-        pin(cluster, main)
         changes = [
             cluster.repo().commit({"README": b"%d\n" % n}, ref=f"refs/pull/{n}/head", parent=main) for n in range(2)
         ]
@@ -229,7 +220,6 @@ class TestOverload:
         with Cluster(tmp_path, max_concurrent_git=1) as cluster:
             main = cluster.repo().commit({"README": b"one\n"})
             cluster.warm()
-            pin(cluster, main)
             client = Client(cluster)
             unsent = [f"POST {UPLOAD_PACK} HTTP/1.1", RPC, f"{GENERATION_HEADER}: g", "Content-Length: 9", "", ""]
             taken = []
@@ -302,8 +292,10 @@ class TestRestart:
         cluster.stop(0)
         cluster.stop(1)
         cluster.cut_off_replicas()
-        cluster.start(0)
-        assert client.ask(origin, "pt", main, "pin-main") == before
+        service = cluster.start(0)
+        wait_until(lambda: service.state.repos["pt"].refresh == "transient")
+        again = client.ask(origin, "pt", main, "pin-main")
+        assert again == before | {"main": before["main"] | {"refresh": "transient"}}
         client.checkout(tmp_path / "work", main)
         assert files(tmp_path / "work") == expected
         assert {by for _, by in client.served} == {origin}
@@ -311,8 +303,7 @@ class TestRestart:
         cluster.clock.ahead += 3700
         after = client.ask(origin, "pt", main, "pin-main")
         assert after["generation"] != before["generation"]
-        assert {**after["main"], "refresh": None} == {**before["main"], "refresh": None}
-        assert after["main"]["refresh"] != "fresh"
+        assert after["main"] == again["main"]
         assert client.read(origin, "pt", after["generation"], MAIN_REF) == {MAIN_REF: main}
         assert client.read(origin, "pt", before["generation"]) is None
         assert "410" in client.errors[-1]
@@ -364,7 +355,6 @@ class TestWithdrawal:
     def test_a_replica_that_sees_only_timeouts(self, cluster, tmp_path):
         main = cluster.repo().commit({"large": noise(LARGE)})
         cluster.warm()
-        pin(cluster, main)
         client = Client(cluster, first=1)
         with ThreadPoolExecutor(2) as pool, Valve(cluster, 1, limit=1_000_000) as valve:
             fetches = stalled_fetches(cluster, client, pool, valve, main, tmp_path)
@@ -406,7 +396,6 @@ class TestWithdrawal:
     def test_a_dependency(self, cluster):
         main, _ = commit_graph(cluster, {"README": b"one\n"})
         cluster.warm()
-        pin(cluster, main)
         client = Client(cluster, speed=20)
         held = {dep["name"].lower(): dep for dep in client.ask(client.replicas[1], "pt", main)["dependencies"]}
         gone = held.pop("alpha-org/alpha")
@@ -421,11 +410,28 @@ class TestWithdrawal:
             assert {dep["name"].lower() for dep in answer["dependencies"]} == set(held)
             assert client.ask(origin, gone["repoId"], gone["pins"][0])["status"] == "miss"
 
+    def test_a_dependency_that_nobody_asks_for(self, cluster):
+        main, _ = commit_graph(cluster, {"README": b"one\n"})
+        cluster.warm()
+        client = Client(cluster)
+
+        def listed(origin: str) -> bool:
+            return "alpha-org/alpha" in {dep["name"] for dep in client.ask(origin, "pt", main)["dependencies"]}
+
+        assert all(listed(origin) for origin in client.replicas)
+        cluster.fail("alpha-org/alpha", status=404)
+        cluster.clock.ahead += cluster.config.limits.dependency_check_interval_s
+        wait_until(lambda: not any(listed(origin) for origin in client.replicas))
+        # A walk still running would date its failure after the next jump of the clock.
+        quiet(cluster)
+        cluster.recover("alpha-org/alpha")
+        cluster.clock.ahead += cluster.config.limits.dependency_check_interval_s
+        wait_until(lambda: all(listed(origin) for origin in client.replicas))
+
 
 def test_a_recreated_record_takes_all_data_with_it(cluster):
     main = cluster.repo().commit({"README": b"one\n"})
     cluster.warm()
-    pin(cluster, main)
     client = Client(cluster)
     old = {origin: client.ask(origin, "pt", main)["generation"] for origin in client.replicas}
     path = cluster.record_path
@@ -437,7 +443,6 @@ def test_a_recreated_record_takes_all_data_with_it(cluster):
     for origin, generation in old.items():
         assert client.read(origin, "pt", generation) is None
     cluster.refresh()
-    pin(cluster, main)
     for origin, generation in old.items():
         assert client.ask(origin, "pt", main)["generation"] != generation
         assert client.read(origin, "pt", generation) is None
@@ -446,7 +451,6 @@ def test_a_recreated_record_takes_all_data_with_it(cluster):
 def test_losing_a_replica(cluster, tmp_path):
     main = cluster.repo().commit({"README": b"one\n"})
     cluster.warm()
-    pin(cluster, main)
     change = cluster.repo().commit({"README": b"two\n"}, ref=PULL, parent=main)
     client = Client(cluster)
     find = client.find

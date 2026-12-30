@@ -1,5 +1,5 @@
 """Which repositories a replica may hold: the configured roots, and the dependencies that the
-published main of a root refers to. Nothing a client asks for ever adds one."""
+published default branch of a root refers to. Nothing a client asks for ever adds one."""
 
 from __future__ import annotations
 
@@ -63,9 +63,7 @@ class Registry:
             repos = list(self._state.repos.values())
             renamed = {repo.repo_id for repo in repos if (repo.repo_id, repo.name) != self._identity(repo.name)}
             self._state.registry = {
-                root_id: {
-                    name: Dependency(self._identity(name)[0], dep.name, dep.last_seen) for name, dep in deps.items()
-                }
+                root_id: self._canonical(deps)
                 for root_id, deps in self._state.registry.items()
                 if self._config.root_by_id(root_id) and root_id not in renamed
             }
@@ -76,6 +74,24 @@ class Registry:
                 if repo.repo_id in renamed or (repo.current and self.repo_name(repo.repo_id) is None)
             ]
 
+    def _canonical(self, deps: dict[str, Dependency]) -> dict[str, Dependency]:
+        """These dependencies by today's identities. Names that now mean one repository become one entry."""
+        merged = {}
+        for name, dep in sorted(deps.items(), key=lambda item: item[1].last_seen):
+            repo_id, canonical = self._identity(name)
+            merged[canonical] = Dependency(repo_id, dep.name, dep.last_seen)
+        return merged
+
+    def all_dependencies(self) -> dict[str, str]:
+        """The repo ids and canonical names of the dependencies of every root, but for roots themselves."""
+        with self._state.lock:
+            return {
+                dep.repo_id: name
+                for deps in self._state.registry.values()
+                for name, dep in deps.items()
+                if not self._config.root_by_id(dep.repo_id)
+            }
+
     def dependencies(self, record: VisibilityRecord, root_id: str) -> list[dict]:
         """The root's dependencies that may be served under `record`, with their latest used pins."""
         listed = []
@@ -85,12 +101,14 @@ class Registry:
                 if repo:
                     pins = sorted(repo.pins, key=lambda oid: repo.pins[oid].last_used, reverse=True)
                     kept = sorted(pins[: self._limits.max_pins_per_dep])
-                    listed.append({"repoId": dep.repo_id, "name": dep.name, "aliases": [], "pins": kept})
+                    root = self._config.root_by_id(dep.repo_id)
+                    name, aliases = (root.name, list(root.aliases)) if root else (dep.name, [])
+                    listed.append({"repoId": dep.repo_id, "name": name, "aliases": aliases, "pins": kept})
         return listed
 
     def discover(self, root: Root, commit: str, hold: Callable[[str, str, str], bool]) -> bool:
-        """Register what `commit`, the root's published main, refers to. `hold(repo_id, name, oid)`
-        makes a commit local. False when some of them could not be."""
+        """Register what `commit`, the tip of the root's published default branch, refers to.
+        `hold(repo_id, name, oid)` makes a commit local. False when some of them could not be."""
         whole = True
 
         def ensure(sub: Submodule) -> Path | None:
@@ -100,15 +118,15 @@ class Registry:
             whole = whole and held
             with self._state.lock:
                 deps = self._state.registry.setdefault(root.repo_id, {})
-                if held or sub.name in deps:
-                    deps[sub.name] = Dependency(repo_id, sub.display, self._clock())
+                if held or name in deps:
+                    deps[name] = Dependency(repo_id, sub.display, self._clock())
             return self._store.store_dir(repo_id) if held else None
 
         walk(root.canonical, commit, self._store.store_dir(root.repo_id), ensure, self._limits)
         return whole
 
     def prune(self, root_id: str) -> list[RepoState]:
-        """Forget the root's dependencies its main stopped referring to long ago, and the oldest
+        """Forget the root's dependencies its default branch stopped referring to long ago, and the oldest
         past the bound. Returns the repositories nothing refers to any more."""
         oldest = self._clock() - self._limits.dependency_retention_s
         with self._state.lock:

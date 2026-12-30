@@ -343,6 +343,12 @@ def test_a_large_request_is_relayed_whole(repo, github, upstream, quarantine, me
     assert upstream_bytes(metrics, OP_FETCH, "sent") == sum(r.bytes_in for r in posts) > 65536
 
 
+def test_objects_git_refuses_are_not_a_failure_of_upstream(repo, upstream, quarantine, metrics):
+    bad = repo.commit({}, submodules={"m": ("--upload-pack=touch /tmp/x", MISSING)})
+    assert failure(lambda: upstream.fetch("pt", NAME, quarantine, [bad])) == ("invalid", None)
+    assert outcomes(metrics, OP_FETCH, "ok") == 1
+
+
 def test_a_commit_upstream_lacks_is_not_found(repo, upstream, quarantine, metrics):
     main = repo.commit({"a": b"1"})
     assert failure(lambda: upstream.fetch("pt", NAME, quarantine, [main, MISSING])) == ("not_found", None)

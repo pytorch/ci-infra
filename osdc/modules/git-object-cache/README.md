@@ -50,7 +50,7 @@ Each replica is one process with a volume of its own; they share only a small re
 
 - **Fill.** An unknown commit of a known repository is fetched from GitHub anonymously, by its exact id, into a quarantine; checked (object hashes, `fsck` rules, everything it reaches is there); then published as a new generation. One fetch per commit and replica, however many clients wait. It goes on when they stop waiting. The first replica asked tells the other one.
 - **Refresh.** Every 30 s each root's default branch, `main`, `release/*` and `v*` tags are listed, and fetched when they moved. All other tags are listed only while clients ask for `pin-main-tags`.
-- **Dependencies.** Submodules are discovered from the `.gitmodules` and gitlinks of each root's default branch, recursively, as data: nothing is checked out. Every 15 minutes each one is asked for again, so that one that is no longer public is noticed even when nobody needs a new commit of it. Only `https://github.com/<owner>/<repo>` counts. A pull request can bring new commits of known repositories, never a new repository.
+- **Dependencies.** Submodules are discovered from the `.gitmodules` and gitlinks of each root's default branch, recursively, as data: nothing is checked out. At least every 15 minutes GitHub is asked about each one again, so that one that is no longer public is noticed even when nobody needs a new commit of it. Only `https://github.com/<owner>/<repo>` counts. A pull request can bring new commits of known repositories, never a new repository.
 - **Generations.** A generation is a bare repository that hardlinks the packs committed when it was made. Repacking, eviction and later fetches cannot change it. The jobs of one commit get the same one.
 - **Pack reuse.** git asks a hook before it packs. Requests for the same objects of the same generation share one build, kept on disk and checked against its SHA-256 before every use. Shallow fetches and fetches that name objects the client has are packed by git as usual.
 - **Visibility.** ConfigMap `git-object-cache-visibility` records which repositories are public, each with an epoch, and the newest `main` any replica saw. It is read before every lookup, Git request and pack. Once a replica sees that GitHub stopped serving a repository anonymously (401, 404, 410 or 451 that is not a rate limit), both replicas withdraw it within about a second, running transfers included, and delete its data. A withdrawal that cannot be recorded is kept and retried, and that replica stops serving the repository meanwhile. Data of an older epoch never comes back.
@@ -103,7 +103,7 @@ Take the client label and the mount away from the job pods, or, at once: `kubect
 - **A replica's data is suspect**: scale to 0, delete its claim (`data-git-object-cache-<n>`), scale back. It fetches everything again.
 - **The visibility record is lost**: deploy again to create an empty one. Every replica then discards its data and fetches it again, since nothing tells what had been withdrawn.
 - **The visibility record went back in time** (an etcd restore): replicas refuse it, for it may have forgotten a withdrawal. Delete ConfigMap `git-object-cache-visibility` and deploy again: every replica discards its data and fetches it again.
-- **A repository was withdrawn by mistake**: nothing to do; it is tried again after 5 minutes.
+- **A repository was withdrawn by mistake**: nothing to do. It is tried again after 5 minutes; a submodule that no job asks for by then comes back within about 20.
 
 ### Certificates
 
