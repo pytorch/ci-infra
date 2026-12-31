@@ -661,7 +661,7 @@ false). Only `ciforge-pinned` opts in. To override the trusted revision, supply 
 This check never restricts `ref`: fork PRs remain valid review targets.
 
 The agent resolves that exact branch on the authorized repository. A matching tip
-needs only depth 1. Otherwise fetch up to depth 512 and require the SHA to be an
+needs only depth 1. Otherwise fetch up to depth 128 and require the SHA to be an
 ancestor. If history is too shallow, the branch was deleted or rewritten, or the
 commit is reachable only via a fork, tag or pull ref, fail rather than substitute main.
 Replan against a recent revision if needed. All trusted files and the optional checkout

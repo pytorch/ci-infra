@@ -84,7 +84,7 @@ TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?
 MAX_TRUSTED_BYTES = 8 * 1024 * 1024
 MAX_TRUSTED_FILES = 512
 TRUSTED_TIMEOUT_S = 120
-TRUSTED_HISTORY_DEPTH = 512
+TRUSTED_HISTORY_DEPTH = 128
 # Where a manifest's trusted_checkout puts the whole trusted revision, under the home
 # directory. dispatcher/harness.py CHECKOUT_DIR holds the same name.
 TRUSTED_CHECKOUT_DIR = "trusted"
