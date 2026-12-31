@@ -111,7 +111,7 @@ def build_body(env: dict) -> dict:
         body["task_file"] = os.path.basename(task_file)
     else:
         body["task"] = task
-    for key in ("repo", "ref", "base", "trusted_sha"):
+    for key in ("repo", "ref", "base", "trusted_sha", "trusted_ref"):
         value = env.get(f"INPUT_{key.upper()}", "").strip()
         if value:
             body[key] = value

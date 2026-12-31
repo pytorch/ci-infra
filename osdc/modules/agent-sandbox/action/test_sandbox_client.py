@@ -128,8 +128,9 @@ def test_trusted_sha_must_be_confirmed(fake, tmp_path, reported):
     sha = "a" * 40
     if reported:
         fake["run"][0][1]["result"]["trusted_sha"] = reported
-    assert run(env_for(fake, tmp_path, trusted_sha=sha)) == (0 if reported == sha else 1)
+    assert run(env_for(fake, tmp_path, trusted_sha=sha, trusted_ref="refs/heads/main")) == (0 if reported == sha else 1)
     assert fake["requests"][-1][1]["trusted_sha"] == sha
+    assert fake["requests"][-1][1]["trusted_ref"] == "refs/heads/main"
 
 
 def test_a_finished_task_writes_its_outputs(fake, tmp_path, capsys):

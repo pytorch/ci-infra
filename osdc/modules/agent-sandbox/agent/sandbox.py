@@ -84,6 +84,7 @@ TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?
 MAX_TRUSTED_BYTES = 8 * 1024 * 1024
 MAX_TRUSTED_FILES = 512
 TRUSTED_TIMEOUT_S = 120
+TRUSTED_HISTORY_DEPTH = 512
 # Where a manifest's trusted_checkout puts the whole trusted revision, under the home
 # directory. dispatcher/harness.py CHECKOUT_DIR holds the same name.
 TRUSTED_CHECKOUT_DIR = "trusted"
@@ -145,13 +146,13 @@ def _git_env() -> dict:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
 
-def _fetch(repo: str, dest: str, ref: str, deadline: float = math.inf) -> None:
-    """Depth-1 fetch of `ref` from `repo` into `dest`, retried after FETCH_RETRY_DELAYS_S
+def _fetch(repo: str, dest: str, ref: str, deadline: float = math.inf, *, depth: int = 1) -> None:
+    """Shallow fetch of `ref` from `repo` into `dest`, retried after FETCH_RETRY_DELAYS_S
     while the next attempt would start within FETCH_RETRY_WINDOW_S.
     Each attempt gets CLONE_TIMEOUT_S, cut to what is left before `deadline`; the last
     attempt's error is raised. Every failure is retried, a missing ref too: telling a
     network error from a permanent one by git's stderr is guesswork."""
-    cmd = ["git", "-C", dest, "fetch", "-q", "--depth", "1", "--", _repo_url(repo), ref]
+    cmd = ["git", "-C", dest, "fetch", "-q", "--depth", str(depth), "--", _repo_url(repo), ref]
     start_by = min(deadline, time.monotonic() + FETCH_RETRY_WINDOW_S)
     for delay in (*FETCH_RETRY_DELAYS_S, None):
         try:
@@ -280,12 +281,20 @@ def diff_against(repo: str, dest: str, base: str) -> tuple[list[str], int, str, 
 
 
 def install_trusted_files(
-    repo: str, dest: str, entries: list[dict], home: str, checkout: bool = False, trusted_sha: str = ""
+    repo: str,
+    dest: str,
+    entries: list[dict],
+    home: str,
+    checkout: bool = False,
+    trusted_sha: str = "",
+    trusted_ref: str = "",
 ) -> tuple[list[str], str]:
     """Install files and optional ~/trusted from one commit, independently of the
     reviewed checkout. An authorized override replaces HEAD, not the target ref."""
     if not isinstance(trusted_sha, str) or (trusted_sha and not SHA_RE.fullmatch(trusted_sha)):
         raise ValueError("invalid trusted_sha")
+    if not isinstance(trusted_ref, str) or bool(trusted_ref) != bool(trusted_sha):
+        raise ValueError("supply trusted_ref and trusted_sha together")
     env = _git_env()
     deadline = time.monotonic() + TRUSTED_TIMEOUT_S
 
@@ -297,10 +306,33 @@ def install_trusted_files(
             ["git", "-C", dest, *args], check=True, capture_output=True, timeout=min(timeout, left), env=env
         ).stdout
 
-    _fetch(repo, dest, trusted_sha or "HEAD", deadline)
-    tip = git("rev-parse", "FETCH_HEAD^{commit}").decode().strip()
-    if trusted_sha and tip != trusted_sha:
-        raise ValueError("fetched trusted revision does not match trusted_sha")
+    if trusted_sha:
+        # Only an exact upstream branch can establish trust. A fork SHA can be
+        # fetchable via the reviewed checkout, a pull ref or a CIFlow tag.
+        if not trusted_ref.startswith("refs/heads/") or not plain_ref(trusted_ref):
+            raise ValueError("invalid trusted_ref")
+        git("check-ref-format", trusted_ref)
+        refs = git("ls-remote", "--heads", "--", _repo_url(repo), trusted_ref)
+        oid, _, name = refs.partition(b"\t")
+        if name != trusted_ref.encode() + b"\n" or not SHA_RE.fullmatch(oid.decode()):
+            raise ValueError("trusted_ref must match an upstream branch")
+        # Pin the observed tip even if the remote branch moves during the fetch.
+        head = oid.decode()
+        depth = 1 if head == trusted_sha else TRUSTED_HISTORY_DEPTH
+        _fetch(repo, dest, head, deadline, depth=depth)
+        if git("rev-parse", "FETCH_HEAD^{commit}").decode().strip() != head:
+            raise ValueError("fetched commit does not match trusted_ref")
+        if trusted_sha != head:
+            try:
+                if git("cat-file", "-t", trusted_sha).strip() != b"commit":
+                    raise ValueError("trusted_sha must identify a commit")
+                git("merge-base", "--is-ancestor", trusted_sha, head)
+            except subprocess.CalledProcessError as exc:
+                raise ValueError(f"cannot verify trusted_sha on trusted_ref within depth {depth}") from exc
+        tip = trusted_sha
+    else:
+        _fetch(repo, dest, "HEAD", deadline)
+        tip = git("rev-parse", "FETCH_HEAD").decode().strip()
     source = trusted_sha or "the default branch"
     # Every file of every entry, with its size (-l), before any is read.
     plan, total = [], 0
@@ -737,7 +769,13 @@ def run_task(spec: dict) -> dict:
             checkout = _trusted_checkout_field(spec)
             if trusted or checkout:
                 installed, tip = install_trusted_files(
-                    repo, workdir, trusted, os.path.expanduser("~"), checkout, spec.get("trusted_sha", "")
+                    repo,
+                    workdir,
+                    trusted,
+                    os.path.expanduser("~"),
+                    checkout,
+                    spec.get("trusted_sha", ""),
+                    spec.get("trusted_ref", ""),
                 )
                 # The default branch can move between the caller's run and this fetch.
                 result["trusted_sha"] = tip

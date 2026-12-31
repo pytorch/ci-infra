@@ -654,17 +654,22 @@ before any is read, within two minutes, and a task whose
 trusted files cannot be installed stops with `errors.trusted_files` rather than run
 without them.
 
-A deployed delegation can set `delegate.allow_trusted_sha_override: true` (default
-false). Only `ciforge-pinned` opts in. The action or `/run` may then pass `trusted_sha`,
-a full lowercase commit SHA, instead of fetching the default branch. All trusted files
-and the optional checkout use that single commit. The synchronous action checks the
-reported `trusted_sha`; a missing commit or mismatch fails rather than falling back.
+A deployed delegation can set `delegate.allow_trusted_checkout_override: true` (default
+false). Only `ciforge-pinned` opts in. To override the trusted revision, supply both
+`trusted_ref` (a full upstream branch such as `refs/heads/main`) and `trusted_sha`
+(a full lowercase commit SHA) to the action or `/run`. Omit both for the default path.
+This check never restricts `ref`: fork PRs remain valid review targets.
 
-This trusts **all callers admitted under that delegation** to select any fetchable
-commit in the authorized repository, including fork commits. The caller must validate
-provenance. Do not enable it for a repository whose workflows, bot-created refs or
-inputs can let untrusted contributors select a revision. A client-authored manifest
-cannot grant this permission. Deploy the agent and dispatcher before using the input.
+The agent resolves that exact branch on the authorized repository. A matching tip
+needs only depth 1. Otherwise fetch up to depth 512 and require the SHA to be an
+ancestor. If history is too shallow, the branch was deleted or rewritten, or the
+commit is reachable only via a fork, tag or pull ref, fail rather than substitute main.
+Replan against a recent revision if needed. All trusted files and the optional checkout
+use the verified commit. The synchronous action checks `result.trusted_sha`.
+
+Only opt in where upstream branch writers and automation are trusted. An upstream
+branch that mirrors an external PR would also authorize its commits. A client-authored
+manifest cannot grant this permission. Deploy the agent and dispatcher before enabling it.
 
 `sandbox.trusted_checkout: true` checks the **whole** trusted revision out at
 `~/trusted` (`/home/sandbox/trusted`), for example to read `REVIEW.md` guides.

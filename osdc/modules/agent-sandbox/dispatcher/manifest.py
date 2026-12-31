@@ -249,7 +249,7 @@ class Delegation:
     runner_environments: frozenset[str]
     # A directory of the client repository (delegate.path).
     path: str
-    allow_trusted_sha_override: bool = False
+    allow_trusted_checkout_override: bool = False
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -481,10 +481,10 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             raise ManifestError(
                 f"{name}.clients.triggers: a delegating manifest admits only {sorted(DELEGATION_TRIGGERS)}"
             )
-        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path", "allow_trusted_sha_override"}, {"path"})
-        allow_override = delegate.get("allow_trusted_sha_override", False)
+        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path", "allow_trusted_checkout_override"}, {"path"})
+        allow_override = delegate.get("allow_trusted_checkout_override", False)
         if not isinstance(allow_override, bool):
-            raise ManifestError(f"{name}.delegate.allow_trusted_sha_override must be a boolean")
+            raise ManifestError(f"{name}.delegate.allow_trusted_checkout_override must be a boolean")
         return Delegation(
             name=name,
             owner=_string(top["owner"], f"{name}.owner"),
@@ -492,7 +492,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             triggers=triggers,
             workflows=workflows,
             runner_environments=runners,
-            allow_trusted_sha_override=allow_override,
+            allow_trusted_checkout_override=allow_override,
             path=_string(delegate["path"], f"{name}.delegate.path", TRUSTED_PATH_RE),
         )
 
