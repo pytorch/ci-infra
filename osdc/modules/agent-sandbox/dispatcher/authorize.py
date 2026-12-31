@@ -76,9 +76,11 @@ class Grant:
     input_limits: manifest_schema.InputLimits = field(default_factory=manifest_schema.InputLimits)
     # How much the task may return as files.
     output_limits: manifest_schema.OutputLimits = field(default_factory=manifest_schema.OutputLimits)
-    # Files the task takes from the default branch of `clone_repo` (manifest.TrustedFile).
+    # One source for both the files and the checkout. Empty selects the default branch.
+    trusted_sha: str = ""
+    trusted_ref: str = ""
     trusted_files: tuple = ()
-    # Whether the task checks that default branch out whole at ~/trusted.
+    # Whether the task checks that revision out whole at ~/trusted.
     trusted_checkout: bool = False
     # Seconds the run has, from the request to the result.
     deadline_s: int = manifest_schema.DEFAULT_DEADLINE_S
@@ -225,7 +227,10 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     if manifest is None:
         raise Denied(f"unknown capability manifest {head!r}")
     sha = ""
+    allow_override = False
     if isinstance(manifest, manifest_schema.Delegation):
+        # Read this only from the deployed policy, never the client-authored manifest.
+        allow_override = manifest.allow_trusted_checkout_override
         if not delegated:
             raise Denied(f"manifest {head} delegates: name a manifest pinned under it, {head}/<name>")
         manifest, client, sha = _pinned(manifest, pinned_name, claims)
@@ -251,6 +256,18 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     pr = request.get("pr", 0)
     if isinstance(pr, bool) or not isinstance(pr, int) or pr < 0:
         raise Denied("'pr' must be a non-negative integer")
+    trusted_sha = request.get("trusted_sha", "")
+    if not isinstance(trusted_sha, str) or (trusted_sha and not _SHA_RE.fullmatch(trusted_sha)):
+        raise Denied("trusted_sha must be a full lowercase commit SHA")
+    trusted_ref = request.get("trusted_ref", "")
+    if not isinstance(trusted_ref, str) or bool(trusted_ref) != bool(trusted_sha):
+        raise Denied("supply trusted_ref and trusted_sha together")
+    if trusted_ref and not re.fullmatch(r"refs/heads/[A-Za-z0-9._/-]+", trusted_ref):
+        raise Denied("trusted_ref must name an upstream branch under refs/heads/")
+    if trusted_sha and not allow_override:
+        raise Denied("trusted_sha requires an opted-in delegation")
+    if trusted_sha and not (manifest.trusted_files or manifest.trusted_checkout):
+        raise Denied("trusted_sha requires trusted_files or trusted_checkout")
     harness_args = tuple(request.get("harness_args", ()))
     if harness_args and manifest.harness == "builtin":
         raise Denied(f"manifest {manifest.name} runs the built-in agent, which takes no harness_args")
@@ -276,6 +293,8 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         effects=manifest.effects,
         input_limits=manifest.input_limits,
         output_limits=manifest.output_limits,
+        trusted_sha=trusted_sha,
+        trusted_ref=trusted_ref,
         trusted_files=manifest.trusted_files,
         trusted_checkout=manifest.trusted_checkout,
         deadline_s=manifest.deadline_s,

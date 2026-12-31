@@ -451,6 +451,11 @@ def test_the_grant_carries_the_manifests_deadline():
     assert authorize_fn(claims(), request(), custom).deadline_s == 2100
 
 
+def test_static_manifest_cannot_override_the_trusted_revision():
+    with pytest.raises(Denied, match="opted-in delegation"):
+        authorize_fn(claims(), request(trusted_sha="a" * 40, trusted_ref="refs/heads/main"), MANIFESTS)
+
+
 def test_the_grant_carries_the_manifests_trusted_checkout():
     assert authorize_fn(claims(), request(), MANIFESTS).trusted_checkout is False
     custom = {

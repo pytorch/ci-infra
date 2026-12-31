@@ -156,10 +156,7 @@ class McpService:
 
 @dataclass(frozen=True)
 class TrustedFile:
-    """A file or directory taken from the DEFAULT branch of the cloned repository, never
-    from the ref under review, and put at `to` under the task's home directory: the
-    pr-review skills, say, at .claude/skills/pr-review. Reviewed code on the default
-    branch is what the manifest trusts; a pull request cannot change it."""
+    """Install from the trusted revision under the task home, independently of the reviewed ref."""
 
     path: str
     to: str
@@ -219,9 +216,9 @@ class Manifest:
     input_limits: InputLimits = InputLimits()
     # Files a task may return (sandbox.output_files).
     output_limits: OutputLimits = OutputLimits()
-    # Files the task gets from the default branch (sandbox.trusted_files).
+    # Files the task gets from the trusted revision (sandbox.trusted_files).
     trusted_files: tuple[TrustedFile, ...] = ()
-    # Whether the whole default branch is checked out at ~/trusted
+    # Whether the whole trusted revision is checked out at ~/trusted
     # (sandbox.trusted_checkout; harness.TRUSTED_CHECKOUT).
     trusted_checkout: bool = False
     # Seconds from the request to the result, waiting for a pod included
@@ -252,6 +249,7 @@ class Delegation:
     runner_environments: frozenset[str]
     # A directory of the client repository (delegate.path).
     path: str
+    allow_trusted_checkout_override: bool = False
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -401,7 +399,7 @@ def _trusted_files(value, where: str) -> tuple[TrustedFile, ...]:
 
 
 def _trusted_checkout(value, trusted_files: tuple[TrustedFile, ...], where: str) -> bool:
-    """Whether to check the default branch out at ~/trusted. A trusted file may not land
+    """Whether to check the trusted revision out at ~/trusted. A trusted file may not land
     there too: one would write over the other."""
     if not isinstance(value, bool):
         raise ManifestError(f"{where}: expected true or false, got {type(value).__name__}")
@@ -483,7 +481,10 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             raise ManifestError(
                 f"{name}.clients.triggers: a delegating manifest admits only {sorted(DELEGATION_TRIGGERS)}"
             )
-        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path"}, {"path"})
+        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path", "allow_trusted_checkout_override"}, {"path"})
+        allow_override = delegate.get("allow_trusted_checkout_override", False)
+        if not isinstance(allow_override, bool):
+            raise ManifestError(f"{name}.delegate.allow_trusted_checkout_override must be a boolean")
         return Delegation(
             name=name,
             owner=_string(top["owner"], f"{name}.owner"),
@@ -491,6 +492,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             triggers=triggers,
             workflows=workflows,
             runner_environments=runners,
+            allow_trusted_checkout_override=allow_override,
             path=_string(delegate["path"], f"{name}.delegate.path", TRUSTED_PATH_RE),
         )
 

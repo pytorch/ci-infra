@@ -356,7 +356,11 @@ class TestTrustedFilesEnv:
         assert kube.task_env(a_grant(), 0)["SANDBOX_TRUSTED_CHECKOUT"] == ""
 
     def test_the_manifests_trusted_checkout_reaches_the_task(self):
-        grant = dataclasses.replace(a_grant(), harness="claude-code", trusted_checkout=True)
+        grant = dataclasses.replace(
+            a_grant(), harness="claude-code", trusted_checkout=True, trusted_sha="a" * 40, trusted_ref="refs/heads/main"
+        )
+        assert kube.task_env(grant, 0)["SANDBOX_TRUSTED_REF"] == "refs/heads/main"
+        assert kube.task_env(grant, 0)["SANDBOX_TRUSTED_SHA"] == "a" * 40
         assert kube.task_env(grant, 0)["SANDBOX_TRUSTED_CHECKOUT"] == "1"
 
 
@@ -443,7 +447,9 @@ class TestGitProxy:
             "BEDROCK_DEFAULT_MODEL_ID",
             "SANDBOX_SIZE",  # the size's name, from its template
             "SANDBOX_TRUSTED_FILES",  # repository paths from the manifest, no content
-            "SANDBOX_TRUSTED_CHECKOUT",  # "1" when the manifest checks out the default branch
+            "SANDBOX_TRUSTED_REF",
+            "SANDBOX_TRUSTED_SHA",  # commit ID, not a credential
+            "SANDBOX_TRUSTED_CHECKOUT",  # "1" for a trusted worktree
             "SANDBOX_HARNESS",  # the manifest's harness name
             "SANDBOX_HARNESS_ARGS",  # the caller's harness arguments, checked by harness.py
             "SANDBOX_MCP_SERVICES",  # granted MCP service NAMES; the gateway holds the credentials
@@ -931,6 +937,18 @@ class TestHTTPSurface:
         assert exc.value.code == 400
         assert not fake_k8s["claims"]
         assert tasks.slots_in_use() == 0
+
+    def test_invalid_trusted_ref_is_rejected_before_admission(self, server, fake_k8s):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"{server}/run", {"task": "hi", "trusted_ref": "refs/heads/../tags/main"})
+        assert exc.value.code == 400
+        assert not fake_k8s["claims"]
+
+    def test_trusted_sha_without_a_manifest_is_denied(self, server, fake_k8s):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post(f"{server}/run", {"task": "hi", "trusted_sha": "a" * 40})
+        assert exc.value.code == 403
+        assert not fake_k8s["claims"]
 
     def test_harness_args_without_a_manifest_are_403(self, server, fake_k8s):
         with pytest.raises(urllib.error.HTTPError) as exc:

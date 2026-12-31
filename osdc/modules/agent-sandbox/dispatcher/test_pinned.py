@@ -104,6 +104,41 @@ def with_pinned(**changes):
     return Repo({("pytorch/ciforge", SHA, ".github/agent-sandbox/pr-review-eval.yaml"): document})
 
 
+def test_only_the_deployed_delegation_can_enable_trusted_sha(monkeypatch):
+    candidate = "b" * 40
+    assert {
+        name
+        for name, m in MANIFESTS.items()
+        if isinstance(m, manifest.Delegation) and m.allow_trusted_checkout_override
+    } == {"ciforge-pinned"}
+    repo = with_pinned(sandbox={**PINNED["sandbox"], "trusted_checkout": True})
+    grant = run(repo, ref="c" * 40, trusted_sha=candidate, trusted_ref="refs/heads/topic")
+    assert grant.trusted_ref == "refs/heads/topic"
+    assert (grant.manifest_sha, grant.ref, grant.trusted_sha) == (SHA, "c" * 40, candidate)
+    doc = {**DELEGATION, "name": "ciforge-pinned"}
+    monkeypatch.setitem(MANIFESTS, "ciforge-pinned", manifest.parse(doc, "ciforge-pinned"))
+    assert not run(repo).trusted_sha
+    with pytest.raises(Denied, match="opted-in delegation"):
+        run(repo, trusted_sha=candidate, trusted_ref="refs/heads/main")
+
+
+def test_override_rejects_invalid_policy_and_revisions():
+    doc = copy.deepcopy(DELEGATION)
+    doc["delegate"]["allow_trusted_checkout_override"] = "false"
+    with pytest.raises(manifest.ManifestError, match="boolean"):
+        manifest.parse(doc, "example")
+    for bad in ["main", "a" * 7, "A" * 40, None, True]:
+        with pytest.raises(Denied, match="full lowercase"):
+            run(trusted_sha=bad)
+    with pytest.raises(Denied, match="trusted_files or trusted_checkout"):
+        run(trusted_sha=SHA, trusted_ref="refs/heads/main")
+    for bad in ["", None, "refs/pull/1/head", "refs/tags/ciflow/trunk/1", "refs/heads/main:other"]:
+        with pytest.raises(Denied, match="trusted_ref"):
+            run(trusted_sha=SHA, trusted_ref=bad)
+    with pytest.raises(Denied, match="together"):
+        run(trusted_ref="refs/heads/main")
+
+
 # --- the delegating schema -------------------------------------------------------------
 
 

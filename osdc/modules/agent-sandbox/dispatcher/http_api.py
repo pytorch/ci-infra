@@ -246,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
         # 'repo' is not required. With a token it chooses among the repositories the
         # manifest allows (authorize.py refuses any other); without one the repository is
         # fixed, and a `repo` that differs is refused below rather than quietly replaced.
-        for key in ("manifest", "repo", "ref", "base", "task", "model"):
+        for key in ("manifest", "repo", "ref", "base", "task", "model", "trusted_ref", "trusted_sha"):
             if key in spec and not isinstance(spec[key], str):
                 raise ValueError(f"'{key}' must be a string")
             # JSON's \ud800 escape decodes to a lone surrogate, which has no UTF-8 form —
@@ -257,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(f"'{key}' must be valid Unicode text") from None
         if spec.get("ref") and not plain_ref(spec["ref"]):
             raise ValueError("'ref' must be a branch, tag or full commit sha, not a refspec")
+        if spec.get("trusted_ref") and not plain_ref(spec["trusted_ref"]):
+            raise ValueError("invalid trusted_ref")
         if spec.get("base") and not SHA_RE.fullmatch(spec["base"]):
             raise ValueError("'base' must be a full 40-character lowercase commit sha")
         if "wait" in spec and not isinstance(spec["wait"], bool):
@@ -310,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
             # result would say so. Keyed on presence, so `"manifest": ""` is refused too.
             if "manifest" in spec:
                 raise oidc.InvalidToken("a request that names a manifest must carry a token")
+            if spec.get("trusted_sha") or spec.get("trusted_ref"):
+                raise authorize.Denied("trusted_sha and trusted_ref need a manifest")
             if spec.get("harness_args"):
                 raise authorize.Denied("harness_args needs a manifest that runs a harness")
             return authorize.Grant(
