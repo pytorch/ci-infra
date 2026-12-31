@@ -451,19 +451,9 @@ def test_the_grant_carries_the_manifests_deadline():
     assert authorize_fn(claims(), request(), custom).deadline_s == 2100
 
 
-def test_a_static_manifest_cannot_authorize_a_trusted_files_sha():
-    m = dataclasses.replace(
-        MANIFESTS["ciforge-experiments"],
-        triggers=frozenset({"workflow_dispatch"}),
-        trusted_files=(manifest.TrustedFile("skill", "skill", True),),
-    )
-    custom = {m.name: m}
-    assert authorize_fn(claims(), request(), custom).trusted_files_sha == ""
-    with pytest.raises(Denied, match="requires a pinned manifest"):
-        authorize_fn(claims(), request(trusted_files_sha="a" * 40), custom)
-    for bad in ["main", "a" * 7, "A" * 40, None, True]:
-        with pytest.raises(Denied, match="trusted_files_sha"):
-            authorize_fn(claims(), request(trusted_files_sha=bad), custom)
+def test_static_manifest_cannot_override_the_trusted_revision():
+    with pytest.raises(Denied, match="opted-in delegation"):
+        authorize_fn(claims(), request(trusted_sha="a" * 40), MANIFESTS)
 
 
 def test_the_grant_carries_the_manifests_trusted_checkout():

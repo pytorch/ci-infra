@@ -104,15 +104,31 @@ def with_pinned(**changes):
     return Repo({("pytorch/ciforge", SHA, ".github/agent-sandbox/pr-review-eval.yaml"): document})
 
 
-def test_pinned_file_override_is_independent_of_the_workflow_and_target():
+def test_only_the_deployed_delegation_can_enable_trusted_sha(monkeypatch):
     candidate = "b" * 40
-    with pytest.raises(Denied, match="does not allow trusted_files_sha"):
-        run(trusted_files_sha=candidate)
-    files = [{"path": "skill", "to": "skill", "allow_sha_override": True}]
-    repo = with_pinned(sandbox={**PINNED["sandbox"], "trusted_files": files})
-    pinned._CACHE.clear()
-    grant = run(repo, ref="c" * 40, trusted_files_sha=candidate)
-    assert (grant.manifest_sha, grant.ref, grant.trusted_files_sha) == (SHA, "c" * 40, candidate)
+    assert {
+        name for name, m in MANIFESTS.items() if isinstance(m, manifest.Delegation) and m.allow_trusted_sha_override
+    } == {"ciforge-pinned"}
+    repo = with_pinned(sandbox={**PINNED["sandbox"], "trusted_checkout": True})
+    grant = run(repo, ref="c" * 40, trusted_sha=candidate)
+    assert (grant.manifest_sha, grant.ref, grant.trusted_sha) == (SHA, "c" * 40, candidate)
+    doc = {**DELEGATION, "name": "ciforge-pinned"}
+    monkeypatch.setitem(MANIFESTS, "ciforge-pinned", manifest.parse(doc, "ciforge-pinned"))
+    assert not run(repo).trusted_sha
+    with pytest.raises(Denied, match="opted-in delegation"):
+        run(repo, trusted_sha=candidate)
+
+
+def test_override_rejects_invalid_policy_and_revisions():
+    doc = copy.deepcopy(DELEGATION)
+    doc["delegate"]["allow_trusted_sha_override"] = "false"
+    with pytest.raises(manifest.ManifestError, match="boolean"):
+        manifest.parse(doc, "example")
+    for bad in ["main", "a" * 7, "A" * 40, None, True]:
+        with pytest.raises(Denied, match="full lowercase"):
+            run(trusted_sha=bad)
+    with pytest.raises(Denied, match="trusted_files or trusted_checkout"):
+        run(trusted_sha=SHA)
 
 
 # --- the delegating schema -------------------------------------------------------------

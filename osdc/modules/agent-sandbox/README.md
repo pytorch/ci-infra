@@ -82,7 +82,7 @@ action retries.
   result always fits the 1 MiB log it travels in. `head_sha` is the commit actually
   checked out: a branch or a pull request head can move, so pin to it, not to what you
   asked for. Likewise `trusted_sha`, present once the manifest's trusted files or
-  trusted checkout are installed, is the default-branch commit they came from.
+  trusted checkout are installed, is the commit they came from (default branch unless overridden).
 
   The model works in a loop (`agent/agent_loop.py`) with three read-only tools over the
   checked-out commit — `list_dir`, `read_file`, `search` — until it answers, or 24 turns
@@ -646,41 +646,29 @@ is empty. Keeping the working directory apart from the checkout means settings t
 reviewed code ships for an agent harness (its own `.claude/`, say) are not picked up as
 the harness's own.
 
-A manifest can name **trusted files**: paths taken from the **default branch** of the
-repository the task clones by default, independently of the ref under review, and copied under the task's
-home directory (`/home/sandbox`). The pod makes one more depth-1 fetch, of the default
-branch, into the same repository and copies the named files out of git's object store, so
-the checkout stays the commit under review. This is how a review gets its skills: the
-pull request can change `.agents/skills/pr-review` in its own tree, but the copy at
-`~/.claude/skills/pr-review` is the one the repository has accepted. Only regular files
+A manifest can name **trusted files** copied under the task home (`/home/sandbox`).
+By default a separate depth-1 fetch of the repository default branch supplies them,
+independent of the checkout under review. Only regular files
 are copied (a symlink or submodule is refused), at most 512 files and 8 MiB in all, checked
 before any is read, within two minutes, and a task whose
 trusted files cannot be installed stops with `errors.trusted_files` rather than run
 without them.
 
-A manual evaluation can pin selected files without changing the checkout under review.
-Set `allow_sha_override: true` on each eligible `sandbox.trusted_files` entry (default
-false). Overrides require a pinned manifest with `workflow_dispatch` as its sole trigger.
-Pass `trusted_files_sha` to the action or `/run` as a full lowercase commit SHA in the
-selected repository. Omit it to keep all files on the default branch. A supplied SHA
-requires an opted-in entry; all other files and `~/trusted` stay on the default branch.
-The task returns `trusted_files_sha` separately from the default branch `trusted_sha`.
-Deploy the dispatcher and agent before enabling this input.
+A deployed delegation can set `delegate.allow_trusted_sha_override: true` (default
+false). Only `ciforge-pinned` opts in. The action or `/run` may then pass `trusted_sha`,
+a full lowercase commit SHA, instead of fetching the default branch. All trusted files
+and the optional checkout use that single commit. The synchronous action checks the
+reported `trusted_sha`; a missing commit or mismatch fails rather than falling back.
 
-Each task checks `git ls-remote --heads` against the authorized repository before
-installation. A tag (including CIFlow), pull ref or historical commit alone cannot
-authorize a SHA. If no branch still points to it, replan. The installer never follows
-a moving branch or substitutes the default branch. A failed listing or more than 8 MiB
-of branch data fails the task.
+This trusts **all callers admitted under that delegation** to select any fetchable
+commit in the authorized repository, including fork commits. The caller must validate
+provenance. Do not enable it for a repository whose workflows, bot-created refs or
+inputs can let untrusted contributors select a revision. A client-authored manifest
+cannot grant this permission. Deploy the agent and dispatcher before using the input.
 
-**Trust boundary:** only opt in where upstream branch writers and automation are
-trusted. A branch check does not identify a human or rule out bots mirroring fork code.
-Keep untrusted caller refs out of the delegation and never take the SHA from PR content.
-
-`sandbox.trusted_checkout: true` checks the **whole** default branch out at
-`~/trusted` (`/home/sandbox/trusted`), for an agent that
-searches what the repository has accepted: a review's `REVIEW.md` guides wherever they
-live, say. It is the default branch's current tip, a git worktree of the same repository
+`sandbox.trusted_checkout: true` checks the **whole** trusted revision out at
+`~/trusted` (`/home/sandbox/trusted`), for example to read `REVIEW.md` guides.
+It is a git worktree of the same repository
 written from the same fetch, so the checkout under review is untouched; the file caps
 above do not apply to it (pytorch main, 21,838 files and 253 MB, took 1.37–2.10s over
 three runs in one task pod, after the fetch). Symlinks are written as plain files holding

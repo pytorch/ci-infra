@@ -111,7 +111,7 @@ def build_body(env: dict) -> dict:
         body["task_file"] = os.path.basename(task_file)
     else:
         body["task"] = task
-    for key in ("repo", "ref", "base", "trusted_files_sha"):
+    for key in ("repo", "ref", "base", "trusted_sha"):
         value = env.get(f"INPUT_{key.upper()}", "").strip()
         if value:
             body[key] = value
@@ -298,8 +298,8 @@ def main(env: dict | None = None, opener=None, token_opener=None) -> int:
     # from so a reader can tell "the dispatcher could not run it" from "the clone failed".
     errors = {**_errors(payload.get("errors"), "dispatcher"), **_errors(result.get("errors"), "task")}
     # An older dispatcher can ignore an unknown field. Never report that as a successful evaluation.
-    if status == 200 and body.get("trusted_files_sha") and result.get("trusted_files_sha") != body["trusted_files_sha"]:
-        errors["trusted_files_sha"] = "task did not confirm the requested trusted_files_sha"
+    if status == 200 and body.get("trusted_sha") and result.get("trusted_sha") != body["trusted_sha"]:
+        errors["trusted_sha"] = "task did not confirm the requested trusted_sha"
     # Diagnostics, not a failed run, matching what screening lets through: rejected or
     # dropped proposals (the accepted effects are still valid) and output files that
     # could not all be collected (that happens after the agent proposed). Failing here

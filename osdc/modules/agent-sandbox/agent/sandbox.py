@@ -84,8 +84,7 @@ TRUSTED_PATH_RE = re.compile(r"(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\.{1,2}(?
 MAX_TRUSTED_BYTES = 8 * 1024 * 1024
 MAX_TRUSTED_FILES = 512
 TRUSTED_TIMEOUT_S = 120
-MAX_HEADS_BYTES = 8 * 1024 * 1024
-# Where a manifest's trusted_checkout puts the whole default branch, under the home
+# Where a manifest's trusted_checkout puts the whole trusted revision, under the home
 # directory. dispatcher/harness.py CHECKOUT_DIR holds the same name.
 TRUSTED_CHECKOUT_DIR = "trusted"
 # Regular files only: a symlink or a submodule in a trusted path is refused, not followed.
@@ -281,12 +280,12 @@ def diff_against(repo: str, dest: str, base: str) -> tuple[list[str], int, str, 
 
 
 def install_trusted_files(
-    repo: str, dest: str, entries: list[dict], home: str, checkout: bool = False
+    repo: str, dest: str, entries: list[dict], home: str, checkout: bool = False, trusted_sha: str = ""
 ) -> tuple[list[str], str]:
-    """Install files from the default branch or the dispatcher-selected commit per entry.
-    Return installed destinations and the default branch tip. Only that tip can supply
-    the whole trusted checkout. Read both trees without changing the reviewed checkout.
-    """
+    """Install files and optional ~/trusted from one commit, independently of the
+    reviewed checkout. An authorized override replaces HEAD, not the target ref."""
+    if not isinstance(trusted_sha, str) or (trusted_sha and not SHA_RE.fullmatch(trusted_sha)):
+        raise ValueError("invalid trusted_sha")
     env = _git_env()
     deadline = time.monotonic() + TRUSTED_TIMEOUT_S
 
@@ -298,44 +297,17 @@ def install_trusted_files(
             ["git", "-C", dest, *args], check=True, capture_output=True, timeout=min(timeout, left), env=env
         ).stdout
 
-    _fetch(repo, dest, "HEAD", deadline)
-    tip = git("rev-parse", "FETCH_HEAD").decode().strip()
-    # A fetchable object may be a fork commit reachable only via a PR or CI tag.
-    # Check the authorized remote, not local refs. Fetch by SHA even if the branch moves.
-    revisions = {entry["sha"] for entry in entries if "sha" in entry}
-    if revisions:
-        with tempfile.TemporaryFile() as heads:
-            subprocess.run(
-                ["git", "ls-remote", "--heads", "--", _repo_url(repo)],
-                check=True,
-                stdout=heads,
-                stderr=subprocess.PIPE,
-                env=env,
-                timeout=min(GIT_STEP_TIMEOUT_S, deadline - time.monotonic()),
-            )
-            if heads.tell() > MAX_HEADS_BYTES:
-                raise ValueError("trusted files branch listing too large")
-            heads.seek(0)
-            tips = set()
-            for line in heads:
-                oid, _, ref = line.partition(b"\t")
-                if not ref.startswith(b"refs/heads/") or not line.endswith(b"\n"):
-                    raise ValueError("invalid trusted files branch listing")
-                tips.add(oid)
-        if not all(sha.encode() in tips for sha in revisions):
-            raise ValueError("trusted_files_sha is not a current upstream branch head; replan the evaluation")
-    for revision in revisions - {tip}:
-        _fetch(repo, dest, revision, deadline)
-        if git("rev-parse", "FETCH_HEAD^{commit}").decode().strip() != revision:
-            raise ValueError("trusted files fetch did not return the requested commit")
+    _fetch(repo, dest, trusted_sha or "HEAD", deadline)
+    tip = git("rev-parse", "FETCH_HEAD^{commit}").decode().strip()
+    if trusted_sha and tip != trusted_sha:
+        raise ValueError("fetched trusted revision does not match trusted_sha")
+    source = trusted_sha or "the default branch"
     # Every file of every entry, with its size (-l), before any is read.
     plan, total = [], 0
     for entry in entries:
         path, to = entry["path"], entry["to"]
-        source = entry.get("sha", tip)
-        label = entry.get("sha", "the default branch")
         rows = []
-        for record in git("ls-tree", "-r", "-l", "-z", "--full-tree", source, "--", path).split(b"\0"):
+        for record in git("ls-tree", "-r", "-l", "-z", "--full-tree", tip, "--", path).split(b"\0"):
             if not record:
                 continue
             meta, _, raw_name = record.partition(b"\t")
@@ -344,14 +316,14 @@ def install_trusted_files(
             if name != path and not name.startswith(path + "/"):
                 continue
             if kind != b"blob" or mode not in _FILE_MODES:
-                raise ValueError(f"{name} on {label} is not a regular file")
+                raise ValueError(f"{name} on {source} is not a regular file")
             rel = name[len(path) :].lstrip("/")
             if rel and not TRUSTED_PATH_RE.fullmatch(rel):
                 raise ValueError(f"{name} is not a plain path")
             total += int(size)
             rows.append((rel, sha.decode(), _FILE_MODES[mode]))
         if not rows:
-            raise ValueError(f"{path} is not on {label} of {repo}")
+            raise ValueError(f"{path} is not on {source} of {repo}")
         plan += [(to, *row) for row in rows]
     if total > MAX_TRUSTED_BYTES:
         raise ValueError(f"trusted files total more than {MAX_TRUSTED_BYTES} bytes")
@@ -404,8 +376,7 @@ def _trusted_field(spec: dict) -> list[dict]:
         raise ValueError("SANDBOX_TRUSTED_FILES is nested too deeply") from None
     ok = isinstance(entries, list) and all(
         isinstance(e, dict)
-        and set(e) in ({"path", "to"}, {"path", "to", "sha"})
-        and ("sha" not in e or (isinstance(e["sha"], str) and SHA_RE.fullmatch(e["sha"])))
+        and set(e) == {"path", "to"}
         and all(isinstance(e[k], str) and TRUSTED_PATH_RE.fullmatch(e[k]) for k in ("path", "to"))
         for e in entries
     )
@@ -415,7 +386,7 @@ def _trusted_field(spec: dict) -> list[dict]:
 
 
 def _trusted_checkout_field(spec: dict) -> bool:
-    """Whether to check the default branch out, from SANDBOX_TRUSTED_CHECKOUT ("1" or
+    """Whether to check the trusted revision out, from SANDBOX_TRUSTED_CHECKOUT ("1" or
     absent). Raises ValueError for anything else."""
     raw = spec.get("trusted_checkout") or ""
     if raw not in ("", "1"):
@@ -765,13 +736,11 @@ def run_task(spec: dict) -> dict:
             trusted = _trusted_field(spec)
             checkout = _trusted_checkout_field(spec)
             if trusted or checkout:
-                installed, tip = install_trusted_files(repo, workdir, trusted, os.path.expanduser("~"), checkout)
+                installed, tip = install_trusted_files(
+                    repo, workdir, trusted, os.path.expanduser("~"), checkout, spec.get("trusted_sha", "")
+                )
                 # The default branch can move between the caller's run and this fetch.
                 result["trusted_sha"] = tip
-                for entry in trusted:
-                    if "sha" in entry:
-                        result["trusted_files_sha"] = entry["sha"]
-                        break
                 if trusted:
                     result["trusted_files"] = installed
                 if checkout:

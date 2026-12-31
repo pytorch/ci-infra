@@ -124,12 +124,12 @@ def outputs(tmp_path) -> dict:
 
 
 @pytest.mark.parametrize("reported", [None, "b" * 40, "a" * 40])
-def test_trusted_files_sha_must_be_confirmed(fake, tmp_path, reported):
+def test_trusted_sha_must_be_confirmed(fake, tmp_path, reported):
     sha = "a" * 40
     if reported:
-        fake["run"][0][1]["result"]["trusted_files_sha"] = reported
-    assert run(env_for(fake, tmp_path, trusted_files_sha=sha)) == (0 if reported == sha else 1)
-    assert fake["requests"][-1][1]["trusted_files_sha"] == sha
+        fake["run"][0][1]["result"]["trusted_sha"] = reported
+    assert run(env_for(fake, tmp_path, trusted_sha=sha)) == (0 if reported == sha else 1)
+    assert fake["requests"][-1][1]["trusted_sha"] == sha
 
 
 def test_a_finished_task_writes_its_outputs(fake, tmp_path, capsys):

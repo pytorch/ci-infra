@@ -156,12 +156,10 @@ class McpService:
 
 @dataclass(frozen=True)
 class TrustedFile:
-    """Install under the task home from the default branch unless a trusted caller
-    explicitly selects a commit for an opted-in entry. Never derive it from ref."""
+    """Install from the trusted revision under the task home, independently of the reviewed ref."""
 
     path: str
     to: str
-    allow_sha_override: bool = False
 
 
 @dataclass(frozen=True)
@@ -218,9 +216,9 @@ class Manifest:
     input_limits: InputLimits = InputLimits()
     # Files a task may return (sandbox.output_files).
     output_limits: OutputLimits = OutputLimits()
-    # Files the task gets from the default branch by default (sandbox.trusted_files).
+    # Files the task gets from the trusted revision (sandbox.trusted_files).
     trusted_files: tuple[TrustedFile, ...] = ()
-    # Whether the whole default branch is checked out at ~/trusted
+    # Whether the whole trusted revision is checked out at ~/trusted
     # (sandbox.trusted_checkout; harness.TRUSTED_CHECKOUT).
     trusted_checkout: bool = False
     # Seconds from the request to the result, waiting for a pod included
@@ -251,6 +249,7 @@ class Delegation:
     runner_environments: frozenset[str]
     # A directory of the client repository (delegate.path).
     path: str
+    allow_trusted_sha_override: bool = False
 
 
 def _mapping(value, where: str, allowed: set[str], required: set[str]) -> dict:
@@ -387,29 +386,20 @@ def _trusted_files(value, where: str) -> tuple[TrustedFile, ...]:
         raise ManifestError(f"{where}: at most {MAX_TRUSTED_FILES} entries")
     entries = []
     for i, entry in enumerate(value):
-        region = _mapping(entry, f"{where}[{i}]", {"path", "to", "allow_sha_override"}, {"path", "to"})
-        override = region.get("allow_sha_override", False)
-        if not isinstance(override, bool):
-            raise ManifestError(f"{where}[{i}].allow_sha_override must be a boolean")
+        region = _mapping(entry, f"{where}[{i}]", {"path", "to"}, {"path", "to"})
         entries.append(
             TrustedFile(
                 path=_string(region["path"], f"{where}[{i}].path", TRUSTED_PATH_RE),
                 to=_string(region["to"], f"{where}[{i}].to", TRUSTED_PATH_RE),
-                allow_sha_override=override,
             )
         )
     if len({e.to for e in entries}) != len(entries):
         raise ManifestError(f"{where}: two entries go to the same place")
-    for entry in entries:
-        if entry.allow_sha_override and any(
-            other.to.startswith(entry.to + "/") or entry.to.startswith(other.to + "/") for other in entries
-        ):
-            raise ManifestError(f"{where}: override destinations must not overlap other entries")
     return tuple(entries)
 
 
 def _trusted_checkout(value, trusted_files: tuple[TrustedFile, ...], where: str) -> bool:
-    """Whether to check the default branch out at ~/trusted. A trusted file may not land
+    """Whether to check the trusted revision out at ~/trusted. A trusted file may not land
     there too: one would write over the other."""
     if not isinstance(value, bool):
         raise ManifestError(f"{where}: expected true or false, got {type(value).__name__}")
@@ -491,7 +481,10 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             raise ManifestError(
                 f"{name}.clients.triggers: a delegating manifest admits only {sorted(DELEGATION_TRIGGERS)}"
             )
-        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path"}, {"path"})
+        delegate = _mapping(top["delegate"], f"{name}.delegate", {"path", "allow_trusted_sha_override"}, {"path"})
+        allow_override = delegate.get("allow_trusted_sha_override", False)
+        if not isinstance(allow_override, bool):
+            raise ManifestError(f"{name}.delegate.allow_trusted_sha_override must be a boolean")
         return Delegation(
             name=name,
             owner=_string(top["owner"], f"{name}.owner"),
@@ -499,6 +492,7 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
             triggers=triggers,
             workflows=workflows,
             runner_environments=runners,
+            allow_trusted_sha_override=allow_override,
             path=_string(delegate["path"], f"{name}.delegate.path", TRUSTED_PATH_RE),
         )
 
@@ -527,8 +521,6 @@ def parse(document, expected_name: str) -> Manifest | Delegation:
     input_limits = _input_limits(sandbox.get("input_files", {}), f"{name}.sandbox.input_files")
     output_limits = _output_limits(sandbox.get("output_files", {}), f"{name}.sandbox.output_files")
     trusted_files = _trusted_files(sandbox.get("trusted_files", []), f"{name}.sandbox.trusted_files")
-    if any(f.allow_sha_override for f in trusted_files) and triggers != {"workflow_dispatch"}:
-        raise ManifestError(f"{name}: allow_sha_override requires workflow_dispatch as the only trigger")
     trusted_checkout = _trusted_checkout(
         sandbox.get("trusted_checkout", False), trusted_files, f"{name}.sandbox.trusted_checkout"
     )

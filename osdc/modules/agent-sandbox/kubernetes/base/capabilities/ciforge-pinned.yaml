@@ -16,3 +16,5 @@ clients:
   triggers: [push, workflow_dispatch, schedule]
 delegate:
   path: .github/agent-sandbox
+  # Ciforge writers already control the prompt and pinned manifest. They select the trusted revision too.
+  allow_trusted_sha_override: true

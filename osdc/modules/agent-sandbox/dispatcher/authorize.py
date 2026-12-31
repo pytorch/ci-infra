@@ -76,10 +76,10 @@ class Grant:
     input_limits: manifest_schema.InputLimits = field(default_factory=manifest_schema.InputLimits)
     # How much the task may return as files.
     output_limits: manifest_schema.OutputLimits = field(default_factory=manifest_schema.OutputLimits)
-    # Only explicitly opted-in files can use a caller-selected commit.
-    trusted_files_sha: str = ""
+    # One source for both the files and the checkout. Empty selects the default branch.
+    trusted_sha: str = ""
     trusted_files: tuple = ()
-    # Whether the task checks that default branch out whole at ~/trusted.
+    # Whether the task checks that revision out whole at ~/trusted.
     trusted_checkout: bool = False
     # Seconds the run has, from the request to the result.
     deadline_s: int = manifest_schema.DEFAULT_DEADLINE_S
@@ -226,7 +226,10 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     if manifest is None:
         raise Denied(f"unknown capability manifest {head!r}")
     sha = ""
+    allow_override = False
     if isinstance(manifest, manifest_schema.Delegation):
+        # Read this only from the deployed policy, never the client-authored manifest.
+        allow_override = manifest.allow_trusted_sha_override
         if not delegated:
             raise Denied(f"manifest {head} delegates: name a manifest pinned under it, {head}/<name>")
         manifest, client, sha = _pinned(manifest, pinned_name, claims)
@@ -252,15 +255,13 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
     pr = request.get("pr", 0)
     if isinstance(pr, bool) or not isinstance(pr, int) or pr < 0:
         raise Denied("'pr' must be a non-negative integer")
-    files_sha = request.get("trusted_files_sha", "")
-    if not isinstance(files_sha, str) or (files_sha and not _SHA_RE.fullmatch(files_sha)):
-        raise Denied("trusted_files_sha must be a full lowercase commit SHA")
-    if files_sha and not sha:
-        # Only _pinned sets the authenticated workflow commit. A static manifest
-        # does not delegate trust to writers of the calling repository.
-        raise Denied("trusted_files_sha requires a pinned manifest")
-    if files_sha and not any(f.allow_sha_override for f in manifest.trusted_files):
-        raise Denied("manifest does not allow trusted_files_sha")
+    trusted_sha = request.get("trusted_sha", "")
+    if not isinstance(trusted_sha, str) or (trusted_sha and not _SHA_RE.fullmatch(trusted_sha)):
+        raise Denied("trusted_sha must be a full lowercase commit SHA")
+    if trusted_sha and not allow_override:
+        raise Denied("trusted_sha requires an opted-in delegation")
+    if trusted_sha and not (manifest.trusted_files or manifest.trusted_checkout):
+        raise Denied("trusted_sha requires trusted_files or trusted_checkout")
     harness_args = tuple(request.get("harness_args", ()))
     if harness_args and manifest.harness == "builtin":
         raise Denied(f"manifest {manifest.name} runs the built-in agent, which takes no harness_args")
@@ -286,8 +287,8 @@ def authorize(claims: dict, request: dict, manifests: dict) -> Grant:
         effects=manifest.effects,
         input_limits=manifest.input_limits,
         output_limits=manifest.output_limits,
+        trusted_sha=trusted_sha,
         trusted_files=manifest.trusted_files,
-        trusted_files_sha=files_sha,
         trusted_checkout=manifest.trusted_checkout,
         deadline_s=manifest.deadline_s,
         harness=manifest.harness,

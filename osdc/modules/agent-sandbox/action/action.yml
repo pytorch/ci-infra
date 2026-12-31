@@ -41,8 +41,8 @@ inputs:
     description: Optional full 40-character lowercase base commit sha; the task is given the diff from it to ref (pass the merge base)
     required: false
     default: ""
-  trusted_files_sha:
-    description: Full lowercase commit SHA for trusted_files entries opting into allow_sha_override. Only pass a revision trusted by the calling workflow.
+  trusted_sha:
+    description: Full lowercase commit SHA for all trusted files and the trusted checkout. Requires an opted-in delegation. Defaults to the repository HEAD.
     required: false
     default: ""
   harness-args:
@@ -121,7 +121,7 @@ runs:
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_REF: ${{ inputs.ref }}
         INPUT_BASE: ${{ inputs.base }}
-        INPUT_TRUSTED_FILES_SHA: ${{ inputs.trusted_files_sha }}
+        INPUT_TRUSTED_SHA: ${{ inputs.trusted_sha }}
         INPUT_HARNESS_ARGS: ${{ inputs.harness-args }}
         INPUT_INPUT_FILES: ${{ inputs.input-files }}
         INPUT_OUTPUTS_DIR: ${{ inputs.outputs-dir }}
