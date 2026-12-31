@@ -152,20 +152,39 @@ def _fetch(repo: str, dest: str, ref: str, deadline: float = math.inf, *, depth:
     Each attempt gets CLONE_TIMEOUT_S, cut to what is left before `deadline`; the last
     attempt's error is raised. Every failure is retried, a missing ref too: telling a
     network error from a permanent one by git's stderr is guesswork."""
-    cmd = ["git", "-C", dest, "fetch", "-q", "--depth", str(depth), "--", _repo_url(repo), ref]
+    _remote_git(
+        dest,
+        "fetch",
+        "-q",
+        "--depth",
+        str(depth),
+        "--",
+        _repo_url(repo),
+        ref,
+        deadline=deadline,
+        timeout=CLONE_TIMEOUT_S,
+    )
+
+
+def _remote_git(dest: str, *args: str, deadline: float, timeout: int = GIT_STEP_TIMEOUT_S) -> str:
+    """Retry failed remote operations, not successful lookups with no matching branch."""
+    cmd = ["git", "-C", dest, *args]
     start_by = min(deadline, time.monotonic() + FETCH_RETRY_WINDOW_S)
-    for delay in (*FETCH_RETRY_DELAYS_S, None):
+    delays = iter(FETCH_RETRY_DELAYS_S)
+    while True:
         try:
-            timeout = min(CLONE_TIMEOUT_S, deadline - time.monotonic())
-            subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=timeout, env=_git_env())
-            return
+            remaining = min(timeout, deadline - time.monotonic())
+            return subprocess.run(
+                cmd, check=True, capture_output=True, text=True, timeout=remaining, env=_git_env()
+            ).stdout
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            delay = next(delays, None)
             if delay is None or time.monotonic() + delay >= start_by:
                 raise
-        # A fetch killed at its timeout leaves shallow.lock behind, and the next one
-        # refuses to start. Nothing else runs git in this pod.
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(dest, ".git", "shallow.lock"))
+        # A fetch killed at its timeout leaves shallow.lock behind.
+        if args[0] == "fetch":
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(dest, ".git", "shallow.lock"))
         time.sleep(delay)
 
 
@@ -312,12 +331,17 @@ def install_trusted_files(
         if not trusted_ref.startswith("refs/heads/") or not plain_ref(trusted_ref):
             raise ValueError("invalid trusted_ref")
         git("check-ref-format", trusted_ref)
-        refs = git("ls-remote", "--heads", "--", _repo_url(repo), trusted_ref)
-        oid, _, name = refs.partition(b"\t")
-        if name != trusted_ref.encode() + b"\n" or not SHA_RE.fullmatch(oid.decode()):
+        refs = _remote_git(dest, "ls-remote", "--heads", "--", _repo_url(repo), trusted_ref, deadline=deadline)
+        # ls-remote also matches suffixes. Only the exact branch can authorize a SHA.
+        matches = []
+        for line in refs.split("\n"):
+            oid, _, name = line.partition("\t")
+            if name == trusted_ref:
+                matches.append(oid)
+        if len(matches) != 1 or not SHA_RE.fullmatch(matches[0]):
             raise ValueError("trusted_ref must match an upstream branch")
         # Pin the observed tip even if the remote branch moves during the fetch.
-        head = oid.decode()
+        head = matches[0]
         depth = 1 if head == trusted_sha else TRUSTED_HISTORY_DEPTH
         _fetch(repo, dest, head, deadline, depth=depth)
         if git("rev-parse", "FETCH_HEAD^{commit}").decode().strip() != head:
